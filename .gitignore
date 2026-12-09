@@ -23,6 +23,7 @@ apps/desktop/src-tauri/resources/*
 # local data / collections written at runtime
 .data/
 *.local
+.red/request/
 
 # os
 .DS_Store

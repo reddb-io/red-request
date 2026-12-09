@@ -84,3 +84,18 @@ pub fn sync_key(passphrase: &str, salt: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>
         .map_err(|error| anyhow!(error.to_string()))?;
     Ok(key)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sealed_secret_requires_original_key_and_context() -> Result<()> {
+        let key = [2; 32];
+        let sealed = encrypt(&key, b"test secret", b"token")?;
+        assert_eq!(&*decrypt(&key, &sealed, b"token")?, b"test secret");
+        assert!(decrypt(&key, &sealed, b"other").is_err());
+        assert!(decrypt(&[3; 32], &sealed, b"token").is_err());
+        Ok(())
+    }
+}

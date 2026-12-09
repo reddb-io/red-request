@@ -2,6 +2,11 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      native_preview:
+        description: Build and test the native Windows preview
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -9,6 +14,7 @@ concurrency:
 
 jobs:
   js:
+    if: inputs.native_preview != true
     name: typecheck · test · build
     runs-on: ubuntu-latest
     steps:
@@ -44,6 +50,7 @@ jobs:
         run: pnpm test
 
   rust-fmt:
+    if: inputs.native_preview != true
     name: rust fmt
     runs-on: ubuntu-latest
     steps:
@@ -54,3 +61,38 @@ jobs:
       - name: cargo fmt --check
         working-directory: apps/desktop/src-tauri
         run: cargo fmt --all --check
+
+  native-preview:
+    if: inputs.native_preview == true
+    name: Native Windows preview
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: rustfmt
+      - name: Install Protocol Buffers
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'protoc-33.0-win64.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'protoc-33.0'
+          Invoke-WebRequest -Uri 'https://github.com/protocolbuffers/protobuf/releases/download/v33.0/protoc-33.0-win64.zip' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '3742cd49c8b6bd78b6760540367eb0ff62fa70a1032e15dafe131bfaf296986a') {
+            throw 'Protocol Buffers archive checksum did not match'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination
+          (Join-Path $destination 'bin') | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - run: cargo fmt --package red-request-native --check
+      - run: cargo test --locked --no-default-features --lib --jobs 2
+      - run: cargo check --locked --features cloud-staging --jobs 2
+      - run: cargo build --locked --release --bin red-request --jobs 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: red-request-native-windows-x64
+          path: target/release/red-request.exe
+          if-no-files-found: error

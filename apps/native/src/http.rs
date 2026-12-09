@@ -19,17 +19,30 @@ pub struct Response {
     pub headers: String,
 }
 
-pub async fn send(request: Request, variables: BTreeMap<String, String>) -> Result<Response> {
-    let url = Url::parse(&interpolate(request.url.trim(), &variables)?)
+pub async fn send(request: Request, mut variables: BTreeMap<String, String>) -> Result<Response> {
+    variables.extend(request.variables);
+    let mut url = Url::parse(&interpolate(request.url.trim(), &variables)?)
         .context("Enter a valid HTTP or HTTPS URL")?;
     ensure!(
         matches!(url.scheme(), "http" | "https"),
         "Use an HTTP or HTTPS URL"
     );
 
+    for (name, value) in &request.query {
+        let name = interpolate(name, &variables)?;
+        let value = interpolate(value, &variables)?;
+        url.query_pairs_mut().append_pair(&name, &value);
+    }
+    let redirects = if request.redirects == 0 {
+        reqwest::redirect::Policy::none()
+    } else {
+        reqwest::redirect::Policy::limited(request.redirects.min(50))
+    };
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_millis(
+            request.timeout_ms.clamp(100, 600_000),
+        ))
+        .redirect(redirects)
         .build()?;
     let method =
         Method::from_bytes(request.method.trim().as_bytes()).context("Invalid HTTP method")?;

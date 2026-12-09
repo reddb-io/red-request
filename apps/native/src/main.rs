@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result, ensure};
 use red_request_native::{
     cloud::{self, Database, Environment, Session},
     http::{self, Response},
+    migration,
     model::{self, LocalWorkspace, Request, Store},
     secrets, sync,
 };
@@ -34,7 +35,7 @@ struct RequestEditor {
     url: Entity<InputState>,
     headers: Entity<EditorState>,
     body: Entity<EditorState>,
-    collection: Option<Uuid>,
+    original: Request,
 }
 
 impl RequestEditor {
@@ -58,7 +59,7 @@ impl RequestEditor {
                     .folding(false)
                     .default_value(request.body.as_str())
             }),
-            collection: request.collection,
+            original: request.clone(),
         }
     }
 
@@ -69,7 +70,7 @@ impl RequestEditor {
             url: self.url.read(cx).value().to_string(),
             headers: self.headers.read(cx).value().to_string(),
             body: self.body.read(cx).value().to_string(),
-            collection: self.collection,
+            ..self.original.clone()
         }
     }
 }
@@ -263,6 +264,64 @@ impl Desktop {
         self.report(result, cx);
     }
 
+    fn import_yaml(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose the Red Request exports folder".into()),
+        });
+        cx.spawn_in(window, async move |owner, cx| {
+            let chosen = paths
+                .await
+                .context("Import selection was interrupted")
+                .and_then(|result| result);
+            let _ = owner.update_in(cx, |app, window, cx| {
+                if app.cloud_task.is_some() {
+                    return;
+                }
+                let result = (|| {
+                    let Some(path) = chosen?.and_then(|paths| paths.into_iter().next()) else {
+                        return Ok(None);
+                    };
+                    app.save_editor(cx)?;
+                    let imported = migration::import(&path, &app.workspace)?;
+                    app.persist(imported.workspace)?;
+                    if app.current.is_none() {
+                        app.load_editor(
+                            app.workspace.data.requests.keys().next().copied(),
+                            window,
+                            cx,
+                        );
+                    }
+                    let mut status = format!("Imported {} requests", imported.requests);
+                    if !imported.skipped.is_empty() {
+                        status.push_str(&format!(" · {} skipped", imported.skipped.len()));
+                        let prompt = window.prompt(
+                            PromptLevel::Warning,
+                            "Some requests still require the legacy app",
+                            Some(&imported.skipped.join("\n")),
+                            &["OK"],
+                            cx,
+                        );
+                        cx.spawn(async move |_, _| {
+                            let _ = prompt.await;
+                        })
+                        .detach();
+                    }
+                    Ok::<_, anyhow::Error>(Some(status))
+                })();
+                match result {
+                    Ok(Some(status)) => app.status = status,
+                    Ok(None) => {}
+                    Err(error) => app.status = format!("{error:#}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn put_variable(&mut self, secret: bool, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.variable_name.read(cx).value().trim().to_owned();
         let result = (|| {
@@ -364,11 +423,11 @@ impl Desktop {
             let databases = session.databases().await?;
             Ok::<_, anyhow::Error>((session, databases))
         });
-        let abort = task.abort_handle();
+        let abort = AbortOnDrop(task.abort_handle());
         self.cloud_status = "Opening browser for RedDB Cloud sign-in…".into();
         self.cloud_task = Some(cx.spawn_in(window, async move |owner, cx| {
             // Dropping the UI task should also cancel the listener and token exchange.
-            let _abort_on_drop = AbortOnDrop(abort);
+            let _abort_on_drop = abort;
             if let Ok(url) = browser_url.await {
                 let _ = cx.update(|_, cx| cx.open_url(url.as_str()));
             }
@@ -401,10 +460,6 @@ impl Desktop {
     }
 
     fn sync_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_sync(false, window, cx);
-    }
-
-    fn start_sync(&mut self, automatic: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.cloud_task.is_some() {
             return;
         }
@@ -426,10 +481,8 @@ impl Desktop {
             entered
         };
         if passphrase.chars().count() < 12 {
-            if !automatic {
-                self.cloud_status = "Enter a sync passphrase of at least 12 characters.".into();
-                cx.notify();
-            }
+            self.cloud_status = "Enter a sync passphrase of at least 12 characters.".into();
+            cx.notify();
             return;
         }
         let snapshot = self.workspace.clone();
@@ -445,12 +498,12 @@ impl Desktop {
             )
             .await
         });
-        let abort = task.abort_handle();
+        let abort = AbortOnDrop(task.abort_handle());
         self.cloud_status = "Syncing with RedDB Cloud…".into();
         self.passphrase
             .update(cx, |field, cx| field.set_value("", window, cx));
         self.cloud_task = Some(cx.spawn_in(window, async move |owner, cx| {
-            let _abort_on_drop = AbortOnDrop(abort);
+            let _abort_on_drop = abort;
             let result = task
                 .await
                 .context("Sync was interrupted")
@@ -501,6 +554,12 @@ impl Desktop {
                         .on_click(
                             cx.listener(|app, _, window, cx| app.add_request(None, window, cx)),
                         ),
+                )
+                .child(
+                    self.skin
+                        .button("import-yaml", "Import", ButtonStyle::Outline, None)
+                        .disabled(busy || self.store.is_none())
+                        .on_click(cx.listener(|app, _, window, cx| app.import_yaml(window, cx))),
                 ),
         );
         let mut tree = div()
@@ -943,6 +1002,11 @@ impl Desktop {
     }
 
     fn cloud_page(&self, cx: &mut Context<Self>, busy: bool) -> Div {
+        let label = self
+            .cloud_connection
+            .as_ref()
+            .map(|connection| connection.session.environment_label())
+            .unwrap_or("RedDB Cloud");
         let mut panel = self
             .skin
             .panel()
@@ -950,7 +1014,11 @@ impl Desktop {
             .min_h_0()
             .p_4()
             .gap_3()
-            .child(self.skin.text(TextRole::Heading).child("RedDB Cloud sync"))
+            .child(
+                self.skin
+                    .text(TextRole::Heading)
+                    .child(format!("{label} sync")),
+            )
             .child(self.skin.text(TextRole::Body).child(
                 "Sync requests, collections, variables, and secrets with a database you choose.",
             ));
@@ -1166,7 +1234,23 @@ fn main() -> Result<()> {
                 ..Default::default()
             },
             cx,
-            |window, cx| cx.new(|cx| Desktop::new(skin, runtime, opened, window, cx)),
+            |window, cx| {
+                let desktop = cx.new(|cx| Desktop::new(skin, runtime, opened, window, cx));
+                let owner = desktop.downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    owner
+                        .update(cx, |app, cx| {
+                            let result = app.save_editor(cx);
+                            let saved = result.is_ok();
+                            if !saved {
+                                app.report(result, cx);
+                            }
+                            saved
+                        })
+                        .unwrap_or(true)
+                });
+                desktop
+            },
         ) {
             eprintln!("Could not open Red Request: {error}");
             cx.quit();

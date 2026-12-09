@@ -18,6 +18,8 @@ Built on the <a href="https://github.com/forattini-dev/recker"><code>recker</cod
 
 ## Install
 
+The [native GPUI preview](apps/native/README.md) runs independently from the current desktop release.
+
 ```bash
 # Linux / macOS — one line. Auto-detects your OS + arch; re-run any time to auto-upgrade.
 curl -fsSL https://raw.githubusercontent.com/reddb-io/red-request/main/install.sh | sh

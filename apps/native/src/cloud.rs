@@ -249,6 +249,14 @@ fn parse_callback(target: &str, expected_state: &str) -> Option<Result<String>> 
 }
 
 impl Session {
+    pub fn environment_label(&self) -> &'static str {
+        match self.environment {
+            Environment::Production => "RedDB Cloud",
+            #[cfg(all(debug_assertions, feature = "cloud-staging"))]
+            Environment::Staging => "RedDB Cloud staging",
+        }
+    }
+
     pub fn sync_target(&self, database: &Database) -> String {
         format!(
             "{}/{}/{}",

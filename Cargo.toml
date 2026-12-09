@@ -30,13 +30,14 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "linux-
 openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
 reddb-io-client = { version = "=1.52.0", features = ["redwire-tls"] }
 reddb-io-design-system-gpui = { path = "vendor/design-system/rust/reddb-io-design-system-gpui", optional = true }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart", "socks"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "io-util", "net", "time", "macros"] }
 url = "2"
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+yaml_serde = "0.10.7"
 zeroize = "1"
 
 [dev-dependencies]

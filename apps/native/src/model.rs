@@ -39,6 +39,10 @@ pub struct Request {
     pub url: String,
     pub headers: String,
     pub body: String,
+    pub query: Vec<(String, String)>,
+    pub variables: BTreeMap<String, String>,
+    pub timeout_ms: u64,
+    pub redirects: usize,
 }
 
 impl Default for Request {
@@ -50,6 +54,10 @@ impl Default for Request {
             url: String::new(),
             headers: String::new(),
             body: String::new(),
+            query: Vec::new(),
+            variables: BTreeMap::new(),
+            timeout_ms: 30_000,
+            redirects: 0,
         }
     }
 }
