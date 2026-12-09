@@ -1,0 +1,49 @@
+[package]
+name = "red-request-native"
+version = "0.66.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Native offline-first API client from RedDB.io"
+license = "MIT"
+
+[lib]
+path = "apps/native/src/lib.rs"
+
+[[bin]]
+name = "red-request"
+path = "apps/native/src/main.rs"
+required-features = ["desktop"]
+
+[features]
+default = ["desktop"]
+desktop = ["dep:reddb-io-design-system-gpui"]
+cloud-staging = []
+
+[dependencies]
+anyhow = "1"
+aes-gcm = "0.11"
+argon2 = "0.5"
+base64 = "0.22"
+directories = "6"
+getrandom = "0.4"
+keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent"] }
+openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
+reddb-io-client = { version = "=1.52.0", features = ["redwire-tls"] }
+reddb-io-design-system-gpui = { path = "vendor/design-system/rust/reddb-io-design-system-gpui", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart", "socks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "io-util", "net", "time", "macros"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0

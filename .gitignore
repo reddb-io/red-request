@@ -8,6 +8,7 @@ build/
 .svelte-kit/
 packages/ui/build/
 apps/desktop/src-tauri/target/
+/target/
 
 # tauri-generated ACL/capability schemas (regenerated on every build)
 apps/desktop/src-tauri/gen/schemas/

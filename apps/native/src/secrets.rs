@@ -1,0 +1,86 @@
+use aes_gcm::{
+    Aes256Gcm, Key, Nonce,
+    aead::{Aead, KeyInit, Payload},
+};
+use anyhow::{Context, Result, anyhow, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sealed {
+    pub iv: String,
+    pub ct: String,
+}
+
+pub fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|error| anyhow!(error.to_string()))?;
+    Ok(bytes)
+}
+
+pub fn local_key(create: bool) -> Result<Zeroizing<[u8; 32]>> {
+    let entry = keyring::Entry::new("io.reddb.request", "native-master-key")?;
+    match entry.get_password() {
+        Ok(encoded) => {
+            let encoded = Zeroizing::new(encoded);
+            let raw = Zeroizing::new(STANDARD.decode(encoded.as_bytes())?);
+            let mut key = Zeroizing::new([0; 32]);
+            ensure!(raw.len() == key.len(), "Invalid local key length");
+            key.copy_from_slice(&raw);
+            Ok(key)
+        }
+        Err(keyring::Error::NoEntry) if create => {
+            let key = Zeroizing::new(random()?);
+            let encoded = Zeroizing::new(STANDARD.encode(*key));
+            entry
+                .set_password(&encoded)
+                .context("Save Red Request key in OS keychain")?;
+            Ok(key)
+        }
+        Err(error) => Err(error).context("Read Red Request key from OS keychain"),
+    }
+}
+
+pub fn encrypt(key: &[u8; 32], plaintext: &[u8], context: &[u8]) -> Result<Sealed> {
+    let nonce = random::<12>()?;
+    let ciphertext = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*key))
+        .encrypt(
+            &Nonce::from(nonce),
+            Payload {
+                msg: plaintext,
+                aad: context,
+            },
+        )
+        .map_err(|_| anyhow!("Encryption failed"))?;
+    Ok(Sealed {
+        iv: STANDARD.encode(nonce),
+        ct: STANDARD.encode(ciphertext),
+    })
+}
+
+pub fn decrypt(key: &[u8; 32], sealed: &Sealed, context: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let nonce: [u8; 12] = STANDARD
+        .decode(&sealed.iv)?
+        .try_into()
+        .map_err(|_| anyhow!("Invalid encryption nonce"))?;
+    let ciphertext = STANDARD.decode(&sealed.ct)?;
+    let plaintext = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*key))
+        .decrypt(
+            &Nonce::from(nonce),
+            Payload {
+                msg: &ciphertext,
+                aad: context,
+            },
+        )
+        .map_err(|_| anyhow!("Could not unlock the encrypted data"))?;
+    Ok(Zeroizing::new(plaintext))
+}
+
+pub fn sync_key(passphrase: &str, salt: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>> {
+    let mut key = Zeroizing::new([0; 32]);
+    argon2::Argon2::default()
+        .hash_password_into(passphrase.as_bytes(), salt, &mut *key)
+        .map_err(|error| anyhow!(error.to_string()))?;
+    Ok(key)
+}
