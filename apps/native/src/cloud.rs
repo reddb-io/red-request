@@ -45,14 +45,6 @@ impl Environment {
         }
     }
 
-    fn client_id(self) -> &'static str {
-        match self {
-            Self::Production => "red-request",
-            #[cfg(all(debug_assertions, feature = "cloud-staging"))]
-            Self::Staging => "red-request-staging",
-        }
-    }
-
     fn accepts_database_host(self, hostname: &str) -> bool {
         let suffix = match self {
             Self::Production => ".dbs.reddb.io",
@@ -116,6 +108,7 @@ struct Credentials {
 }
 
 const CALLBACK_PATH: &str = "/oauth/callback";
+const CLIENT_ID: &str = "red-request";
 
 pub async fn sign_in(
     environment: Environment,
@@ -132,13 +125,9 @@ pub async fn sign_in(
         .map_err(|_| anyhow::anyhow!("Could not reach the RedDB Cloud OIDC provider"))?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let redirect = RedirectUrl::new(format!("http://{}{CALLBACK_PATH}", listener.local_addr()?))?;
-    let oidc = CoreClient::from_provider_metadata(
-        metadata,
-        ClientId::new(environment.client_id().into()),
-        None,
-    )
-    .set_auth_type(AuthType::RequestBody)
-    .set_redirect_uri(redirect);
+    let oidc = CoreClient::from_provider_metadata(metadata, ClientId::new(CLIENT_ID.into()), None)
+        .set_auth_type(AuthType::RequestBody)
+        .set_redirect_uri(redirect);
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
     let (authorization_url, state, nonce) = oidc
         .authorize_url(

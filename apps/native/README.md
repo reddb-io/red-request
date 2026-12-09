@@ -1,6 +1,6 @@
 # Native Red Request preview
 
-The native desktop app uses Rust, GPUI Kit, the RedDB design system, and embedded RedDB 1.52.0. It runs without a sidecar, webview, or Cloud account. It opens and edits a local workspace, sends HTTP and HTTPS requests, shows response headers and body, and stores named secrets encrypted with a key from the operating system's keychain.
+The native desktop app uses Rust, GPUI Kit, the RedDB design system at Tiny density, and embedded RedDB 1.52.0. It runs without a sidecar, webview, or Cloud account. It opens and edits a local workspace, sends HTTP and HTTPS requests, shows response headers and body, and stores named secrets encrypted with a key from the operating system's keychain.
 
 ## Run on Windows
 
@@ -32,14 +32,14 @@ The first command adds a **Sign in to staging** action for staff development. Th
 
 ### Cloud registration
 
-Register the following public native clients in the customer realm. The desktop app has no client secret.
+The desktop uses the following public native registrations in the customer realm. The desktop app has no client secret.
 
 | Environment | Issuer | API resource | Client ID |
 | --- | --- | --- | --- |
 | Production | `https://auth.reddb.io` | `https://api.reddb.io` | `red-request` |
-| Staging | `https://auth.reddb.dev` | `https://api.reddb.dev` | `red-request-staging` |
+| Staging | `https://auth.reddb.dev` | `https://api.reddb.dev` | `red-request` |
 
-Use native application type, authorization code flow, `token_endpoint_auth_method=none`, and S256 PKCE. Register the loopback redirect for `http://127.0.0.1/oauth/callback` with dynamic loopback port matching. The client requests `openid organization:read identity:read` and validates the returned ID token. The Cloud provider currently returns `invalid_client` for both proposed client IDs.
+The registration uses authorization code flow, `token_endpoint_auth_method=none`, and S256 PKCE. The redirect uses `http://127.0.0.1/oauth/callback` with dynamic loopback port matching. The client requests `openid organization:read identity:read` and validates the returned ID token.
 
 ## Verification
 

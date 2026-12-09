@@ -14,7 +14,7 @@ use red_request_native::{
 };
 use reddb_design_system_gpui::gpui::component::input::{EditorState, InputState};
 use reddb_design_system_gpui::gpui::*;
-use reddb_design_system_gpui::{Appearance, Scheme};
+use reddb_design_system_gpui::{Appearance, Density, Scheme};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -564,6 +564,7 @@ fn main() -> Result<()> {
         Ok((store, workspace))
     });
     reddb_design_system_gpui::run(Scheme::Dark, move |cx, skin| {
+        let skin = skin.region(Some(Density::Tiny));
         let bounds = Bounds::centered(None, size(px(1170.), px(820.)), cx);
         if let Err(error) = reddb_design_system_gpui::gpui::open_window(
             WindowOptions {
