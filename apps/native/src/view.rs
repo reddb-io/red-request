@@ -87,27 +87,9 @@ impl Desktop {
                 cx.notify();
             }));
         let t = self.tones();
-        // The product monogram and name, as the Tauri app had; the DS logo slot only
-        // offers the full RedDB wordmark, which doubled the brand next to the name.
         Navbar::new(&self.skin, "title", "Red Request")
-            .leading(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.sp.gap_md))
-                    .child(
-                        img(crate::BRAND_MARK)
-                            .size(px(t.sp.icon_size_lg))
-                            .flex_none(),
-                    )
-                    .child(
-                        self.skin
-                            .text(TextRole::Caption)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.muted)
-                            .child("Red Request"),
-                    ),
-            )
+            .logo(true)
+            .leading(div().text_color(t.muted).child("Red Request"))
             .actions(account)
             .window_controls(WindowControls::new(&self.skin, "window").on_action(
                 move |action, window, cx| {

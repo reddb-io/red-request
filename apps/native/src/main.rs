@@ -33,33 +33,26 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Lucide icons come from the design system's asset source (`icons/<name>.svg`).
 pub(crate) const SEND_ICON: &str = "red-request/icons/send.svg";
-/// The Red Request monogram from `brand/assets`, drawn in the title bar.
-pub(crate) const BRAND_MARK: &str = "red-request/brand/logo.svg";
 
-/// App assets layered ahead of the DS `Assets`: Lucide glyphs missing from the kit's
-/// default embedded set, and the product monogram. Every other icon comes from the DS.
+/// Lucide glyphs the app needs beyond the kit's default embedded set. They are
+/// layered ahead of the DS `Assets` so every other icon still comes from the DS.
 struct AppAssets;
-
-impl AppAssets {
-    const FILES: [(&'static str, &'static [u8]); 2] = [
-        (SEND_ICON, include_bytes!("../assets/icons/send.svg")),
-        (BRAND_MARK, include_bytes!("../../../brand/assets/logo.svg")),
-    ];
-}
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        Ok(Self::FILES
-            .iter()
-            .find(|(name, _)| *name == path)
-            .map(|(_, bytes)| std::borrow::Cow::Borrowed(*bytes)))
+        Ok(match path {
+            SEND_ICON => Some(std::borrow::Cow::Borrowed(include_bytes!(
+                "../assets/icons/send.svg"
+            ))),
+            _ => None,
+        })
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        Ok(Self::FILES
-            .iter()
-            .filter(|(name, _)| name.starts_with(path))
-            .map(|(name, _)| SharedString::from(*name))
+        Ok(SEND_ICON
+            .starts_with(path)
+            .then(|| SharedString::from(SEND_ICON))
+            .into_iter()
             .collect())
     }
 }
