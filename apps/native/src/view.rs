@@ -5,13 +5,15 @@ mod response_view;
 
 use red_request_native::model::{BodyKind, HttpField, path_parameters};
 use reddb_design_system_gpui::{
-    ButtonStyle, TextRole,
-    app::SplitView,
-    base::{Navbar, WindowControlAction, WindowControls, perform_window_action},
+    Appearance, ButtonStyle, ControlSize, TextRole,
+    app::{ListRow, SidebarPanel, SidebarRailItem, SplitView},
+    base::{
+        Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow, IconButton, Navbar,
+        TabItem, Tabs, Text, WindowControlAction, WindowControls, perform_window_action,
+    },
     gpui::{
         component::{
-            Disableable as _, Icon, IconName, Sizable as _,
-            button::{Button, ButtonVariants as _},
+            Disableable as _, Icon, IconName,
             checkbox::Checkbox,
             input::{Input, InputState},
             menu::{DropdownMenu as _, PopupMenuItem},
@@ -21,6 +23,13 @@ use reddb_design_system_gpui::{
     },
 };
 use uuid::Uuid;
+
+/// DS-bundled glyph for removing a row.
+const REMOVE_ICON: &str = "reddb/icons/x.svg";
+/// DS-bundled glyph for creating an item.
+const ADD_ICON: &str = "reddb/icons/plus.svg";
+/// DS-bundled glyph for deleting a stored item.
+const DELETE_ICON: &str = "reddb/icons/trash.svg";
 
 use super::{
     Desktop, Environment, Page, Request, SaveRequest, SendRequest,
@@ -51,12 +60,9 @@ const AUTH_MODES: &[(AuthMode, &str)] = &[
     (AuthMode::Basic, "Basic auth"),
 ];
 
-fn section_label(t: Tones, label: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(px(10.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(t.faint)
-        .child(label.into())
+/// A DS eyebrow in a layout box, so call sites can pad, size or truncate it.
+fn section_label(a: &Appearance, label: impl Into<SharedString>) -> Div {
+    div().min_w_0().child(Eyebrow::new(a, label))
 }
 
 impl Desktop {
@@ -100,16 +106,11 @@ impl Desktop {
             ))
     }
 
-    fn command(&self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-        let t = self.tones();
-        let label = label.into();
-        Button::new(id)
-            .ghost()
-            .h(px(23.))
-            .px_2()
-            .rounded_sm()
-            .accessibility_label(label.clone())
-            .child(div().text_size(px(11.)).text_color(t.ink).child(label))
+    /// A quiet text command, the DS ghost button at the small control size.
+    fn command(&self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> DsButton {
+        DsButton::new(&self.skin, id, label)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
     }
 
     fn product_field(
@@ -118,19 +119,13 @@ impl Desktop {
         state: &Entity<InputState>,
         label: &str,
     ) -> Input {
-        let t = self.tones();
-        self.skin
-            .field(id, state, label)
-            .bg(t.control)
-            .border_color(t.border)
-            .text_color(t.ink)
-            .text_size(px(12.))
+        self.skin.field(id, state, label)
     }
 
     fn quiet(&self, text: impl Into<SharedString>) -> Div {
         let t = self.tones();
-        div()
-            .text_size(px(11.))
+        self.skin
+            .text(TextRole::Caption)
             .text_color(t.muted)
             .child(text.into())
     }
@@ -141,73 +136,61 @@ impl Desktop {
         label: &str,
         glyph: Icon,
         selected: bool,
-    ) -> Button {
-        let t = self.tones();
-        Button::new(id)
-            .ghost()
-            .size(px(30.))
-            .rounded_md()
-            .accessibility_label(label.to_owned())
-            .tooltip(label.to_owned())
-            .when(selected, |button| button.bg(t.control))
-            .child(
-                glyph
-                    .with_size(px(16.))
-                    .text_color(if selected { t.brand } else { t.muted }),
-            )
+    ) -> IconButton {
+        IconButton::new(&self.skin, id, label.to_owned(), glyph)
+            .size(ControlSize::Sm)
+            .selected(selected)
     }
 
-    fn primary_rail(&self, cx: &mut Context<Self>) -> Div {
-        let t = self.tones();
-        let mut rail = div()
-            .w(px(42.))
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_1()
-            .py_2()
-            .bg(t.canvas)
-            .border_r_1()
-            .border_color(t.border);
-        for (page, id, label, icon) in [
-            (
-                Page::Home,
-                "home-tab",
-                "Home",
-                Icon::from(IconName::LayoutDashboard),
-            ),
-            (
-                Page::Requests,
-                "requests-tab",
-                "Requests",
-                Icon::default().path(crate::SEND_ICON),
-            ),
-            (
-                Page::Variables,
-                "variables-tab",
-                "Project settings",
-                Icon::from(IconName::Settings),
-            ),
-        ] {
-            rail = rail.child(
-                self.icon_button(id, label, icon, self.page == page)
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.page = page;
-                        cx.notify();
-                    })),
-            );
-        }
-        rail.child(div().flex_1()).child(
-            self.icon_button(
-                "switch-project",
-                "Switch project",
-                Icon::from(IconName::FolderOpen),
-                false,
-            )
-            .disabled(self.cloud_task.is_some())
-            .on_click(cx.listener(|app, _, window, cx| app.choose_project(window, cx))),
+    fn primary_rail(&self, cx: &mut Context<Self>) -> AnyElement {
+        const HOME: usize = 0;
+        const REQUESTS: usize = 1;
+        const SETTINGS: usize = 2;
+        const ACCOUNT: usize = 3;
+        const PROJECT: usize = 4;
+        let selected = match self.page {
+            Page::Home => HOME,
+            Page::Requests => REQUESTS,
+            Page::Variables => SETTINGS,
+            Page::Cloud => ACCOUNT,
+        };
+        let account = if self.cloud_connection.is_some() {
+            "Cloud sync"
+        } else {
+            "Sign in to RedDB Cloud"
+        };
+        let owner = cx.entity().downgrade();
+        self.rail.render_between(
+            &self.skin,
+            None,
+            vec![
+                SidebarRailItem::new(HOME, "Home", Icon::from(IconName::LayoutDashboard)),
+                SidebarRailItem::new(REQUESTS, "Requests", Icon::default().path(crate::SEND_ICON)),
+            ],
+            vec![
+                SidebarRailItem::new(PROJECT, "Switch project", Icon::from(IconName::FolderOpen))
+                    .disabled(self.cloud_task.is_some()),
+                SidebarRailItem::new(SETTINGS, "Project settings", Icon::from(IconName::Settings)),
+                SidebarRailItem::new(
+                    ACCOUNT,
+                    account,
+                    Icon::default().path("icons/circle-user.svg"),
+                ),
+            ],
+            Some(selected),
+            move |id, window, cx| {
+                let _ = owner.update(cx, |app, cx| {
+                    app.page = match id {
+                        HOME => Page::Home,
+                        REQUESTS => Page::Requests,
+                        SETTINGS => Page::Variables,
+                        ACCOUNT => Page::Cloud,
+                        _ => return app.choose_project(window, cx),
+                    };
+                    cx.notify();
+                });
+            },
+            cx,
         )
     }
 
@@ -219,31 +202,27 @@ impl Desktop {
             .unwrap_or_else(|| "Local workspace".into())
     }
 
-    fn request_sidebar(&self, busy: bool, cx: &mut Context<Self>) -> Div {
+    fn request_sidebar(&self, busy: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = self.tones();
+        let a = &self.skin;
         let locked = busy || self.store.is_none();
         let header = div()
             .flex()
             .flex_none()
-            .items_start()
-            .gap_2()
-            .px_3()
-            .py_2()
+            .items_center()
+            .gap(px(t.sp.gap_lg))
+            .px(px(t.sp.inset_md))
+            .py(px(t.sp.inset_sm))
             .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(self.project_name()),
-                    )
-                    .child(section_label(t, "COLLECTIONS")),
+                div().min_w_0().flex_1().child(
+                    Text::new(a, self.project_name())
+                        .role(TextRole::Body)
+                        .medium(true),
+                ),
             )
             .child(
                 self.command("import-yaml", "Import…")
+                    .tooltip("Import requests from YAML")
                     .disabled(locked)
                     .on_click(cx.listener(|app, _, window, cx| app.import_yaml(window, cx))),
             );
@@ -251,9 +230,9 @@ impl Desktop {
             .flex()
             .flex_none()
             .items_center()
-            .gap_1()
-            .px_3()
-            .pb_2()
+            .gap(px(t.sp.gap_md))
+            .px(px(t.sp.inset_md))
+            .pb(px(t.sp.inset_sm))
             .child(
                 div().flex_1().min_w_0().child(
                     self.product_field("collection-name", &self.collection_name, "Collection name")
@@ -261,77 +240,79 @@ impl Desktop {
                 ),
             )
             .child(
-                self.command("add-collection", "+ Collection")
-                    .disabled(locked)
-                    .on_click(cx.listener(|app, _, window, cx| app.add_collection(window, cx))),
+                self.icon_button(
+                    "add-collection",
+                    "Add collection",
+                    Icon::default().path(ADD_ICON),
+                    false,
+                )
+                .tooltip("Add collection")
+                .disabled(locked)
+                .on_click(cx.listener(|app, _, window, cx| app.add_collection(window, cx))),
             );
         let mut list = div()
-            .id("request-list")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p_2()
+            .p(px(t.sp.inset_sm))
             .flex()
             .flex_col()
-            .gap_1();
+            .gap(px(t.sp.gap_sm));
         for (&collection, name) in &self.workspace.data.collections {
             let collapsed = self.collapsed.contains(&collection);
-            let caption = SharedString::from(name.to_uppercase());
-            let expand_label = if collapsed {
-                format!("Expand {name}")
-            } else {
-                format!("Collapse {name}")
-            };
-            let chevron = if collapsed {
-                IconName::ChevronRight
-            } else {
-                IconName::ChevronDown
-            };
+            let count = self
+                .workspace
+                .data
+                .requests
+                .values()
+                .filter(|request| request.collection == Some(collection))
+                .count();
             list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .pl_1()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Button::new(SharedString::from(format!("collection-{collection}")))
-                                .ghost()
-                                .h(px(23.))
-                                .w_full()
-                                .accessibility_label(expand_label)
-                                .child(
-                                    div()
-                                        .flex()
-                                        .w_full()
-                                        .items_center()
-                                        .gap_2()
-                                        .text_color(t.muted)
-                                        .child(Icon::from(chevron).with_size(px(11.)))
-                                        .child(section_label(t, caption).truncate()),
-                                )
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    if !app.collapsed.remove(&collection) {
-                                        app.collapsed.insert(collection);
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
+                ListRow::new(
+                    a,
+                    SharedString::from(format!("collection-{collection}")),
+                    name.clone(),
+                )
+                .subtitle(format!("{count} requests"))
+                .leading(
+                    reddb_design_system_gpui::IconName::render(
+                        if collapsed {
+                            reddb_design_system_gpui::IconName::ChevronRight
+                        } else {
+                            reddb_design_system_gpui::IconName::ChevronDown
+                        },
+                        px(t.sp.icon_size_md),
                     )
-                    .child(
-                        self.command(SharedString::from(format!("new-in-{collection}")), "+")
-                            .tooltip("New request here")
-                            .disabled(locked)
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                app.collapsed.remove(&collection);
-                                app.add_request(Some(collection), window, cx);
-                            })),
-                    ),
+                    .text_color(t.muted),
+                )
+                .trailing(
+                    self.icon_button(
+                        SharedString::from(format!("new-in-{collection}")),
+                        "New request here",
+                        Icon::default().path(ADD_ICON),
+                        false,
+                    )
+                    .tooltip("New request here")
+                    .disabled(locked)
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        // The row toggles the collection; this action must not.
+                        cx.stop_propagation();
+                        app.collapsed.remove(&collection);
+                        app.add_request(Some(collection), window, cx);
+                    })),
+                )
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if !app.collapsed.remove(&collection) {
+                        app.collapsed.insert(collection);
+                    }
+                    cx.notify();
+                })),
             );
             if !collapsed {
                 for (&id, request) in &self.workspace.data.requests {
                     if request.collection == Some(collection) {
-                        list = list.child(self.request_row(id, request, busy, cx));
+                        list = list.child(
+                            div()
+                                .pl(px(t.sp.inset_md))
+                                .child(self.request_row(id, request, busy, cx)),
+                        );
                     }
                 }
             }
@@ -349,15 +330,21 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px_1()
-                    .child(section_label(t, "REQUESTS"))
+                    .pl(px(t.sp.inset_md))
+                    .pt(px(t.sp.gap_lg))
+                    .child(section_label(&self.skin, "Requests"))
                     .child(
-                        self.command("new-request", "+")
-                            .tooltip("New request")
-                            .disabled(locked)
-                            .on_click(
-                                cx.listener(|app, _, window, cx| app.add_request(None, window, cx)),
-                            ),
+                        self.icon_button(
+                            "new-request",
+                            "New request",
+                            Icon::default().path(ADD_ICON),
+                            false,
+                        )
+                        .tooltip("New request")
+                        .disabled(locked)
+                        .on_click(
+                            cx.listener(|app, _, window, cx| app.add_request(None, window, cx)),
+                        ),
                     ),
             );
             for (&id, request) in &self.workspace.data.requests {
@@ -366,14 +353,17 @@ impl Desktop {
                 }
             }
         }
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(t.pane)
-            .child(header)
-            .child(create)
-            .child(list)
+        if self.workspace.data.requests.is_empty() {
+            list = list.child(
+                EmptyState::new(a, "requests-empty", "No requests yet")
+                    .description("Create a request or import a YAML collection.")
+                    .size(EmptyStateSize::Small),
+            );
+        }
+        SidebarPanel::new("request-list", "Collections", list)
+            .header(header)
+            .controls(create)
+            .render(a)
     }
 
     fn request_row(
@@ -396,34 +386,21 @@ impl Desktop {
             .as_ref()
             .filter(|editor| editor.id == id)
             .map_or(request.method.as_str(), |editor| editor.method.as_str());
-        Button::new(SharedString::from(format!("request-{id}")))
-            .ghost()
-            .h(px(25.))
-            .w_full()
-            .accessibility_label(live_name.clone())
-            .disabled(busy)
-            .when(selected, |button| button.bg(t.control))
-            .child(
-                div()
-                    .flex()
-                    .w_full()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(11.))
-                    .text_color(t.ink)
-                    .child(
-                        div()
-                            .w(px(43.))
-                            .flex_none()
-                            .font_family(self.skin.mono_family())
-                            .text_size(px(10.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(t.method(method))
-                            .child(method.to_owned()),
-                    )
-                    .child(div().truncate().child(live_name)),
-            )
-            .on_click(cx.listener(move |app, _, window, cx| app.select(Some(id), window, cx)))
+        ListRow::new(
+            &self.skin,
+            SharedString::from(format!("request-{id}")),
+            live_name,
+        )
+        .selected(selected)
+        .leading(
+            self.code_text(method.to_owned())
+                .w(px(t.sp.section_gap + t.sp.gap_lg))
+                .whitespace_nowrap()
+                .text_color(t.method(method)),
+        )
+        .when(!busy, |row| {
+            row.on_click(cx.listener(move |app, _, window, cx| app.select(Some(id), window, cx)))
+        })
     }
 
     fn requests_page(
@@ -481,7 +458,6 @@ impl Desktop {
         label: &str,
         current: T,
         items: &[(T, &'static str)],
-        color: Hsla,
         disabled: bool,
         cx: &Context<Self>,
         select: impl Fn(&mut RequestEditor, T) + 'static,
@@ -496,26 +472,9 @@ impl Desktop {
         let request = self.current.as_ref().map(|editor| editor.id);
         let generation = self.workspace_generation;
         let select = std::rc::Rc::new(select);
-        Button::new(id)
-            .ghost()
-            .h(px(25.))
-            .px_2()
-            .accessibility_label(label.to_owned())
+        self.skin
+            .button(id, words, ButtonStyle::Outline, None)
             .disabled(disabled)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_color(color)
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(words),
-                    )
-                    .child(Icon::from(IconName::ChevronDown).with_size(px(11.))),
-            )
             .dropdown_menu(move |menu, _, _| {
                 options.iter().fold(menu, |menu, (value, name)| {
                     let choice = value.clone();
@@ -546,16 +505,6 @@ impl Desktop {
             })
     }
 
-    fn tab(&self, id: &'static str, label: &'static str, active: bool) -> Button {
-        let t = self.tones();
-        self.command(id, label)
-            .h(px(29.))
-            .rounded_none()
-            .when(active, |button| {
-                button.bg(t.control).border_b_1().border_color(t.brand)
-            })
-    }
-
     fn request_panel(&self, window: &Window, cx: &mut Context<Self>, busy: bool) -> Div {
         let t = self.tones();
         let panel = div()
@@ -579,9 +528,9 @@ impl Desktop {
         let address = div()
             .flex()
             .items_center()
-            .gap_2()
-            .px_3()
-            .pb_2()
+            .gap(px(t.sp.gap_lg))
+            .px(px(t.sp.inset_md))
+            .pb(px(t.sp.inset_sm))
             .child(
                 div()
                     .flex()
@@ -595,8 +544,8 @@ impl Desktop {
                     .child(
                         div()
                             .flex_none()
-                            .px_2()
-                            .text_size(px(10.))
+                            .px(px(t.sp.inset_sm))
+                            .text_size(t.caption)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.muted)
                             .child("HTTP"),
@@ -612,7 +561,6 @@ impl Desktop {
                                 "HTTP method",
                                 editor.method.clone(),
                                 &methods,
-                                t.method(&editor.method),
                                 busy,
                                 cx,
                                 |editor, method| editor.method = method,
@@ -628,52 +576,58 @@ impl Desktop {
                     ),
             )
             .child(
-                Button::new("send")
-                    .primary()
-                    .bg(t.brand)
-                    .size(px(29.))
-                    .rounded_md()
-                    .accessibility_label("Send request")
-                    .tooltip("Send request")
-                    .disabled(busy || self.sending.is_some())
-                    .child(
-                        Icon::default()
-                            .path(crate::SEND_ICON)
-                            .with_size(px(15.))
-                            .text_color(t.canvas),
-                    )
-                    .on_click(cx.listener(|app, _, window, cx| app.send(window, cx))),
+                IconButton::new(
+                    &self.skin,
+                    "send",
+                    "Send request",
+                    Icon::default().path(crate::SEND_ICON),
+                )
+                .variant(ButtonVariant::Primary)
+                .tooltip("Send request (Ctrl+Enter)")
+                .loading(self.sending == Some(id))
+                .disabled(busy || self.sending.is_some())
+                .on_click(cx.listener(|app, _, window, cx| app.send(window, cx))),
             );
 
-        let mut tabs = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .px_3()
-            .border_b_1()
-            .border_color(t.border);
-        for (tab, key, label) in [
+        const REQUEST_TABS: [(RequestTab, &str, &str); 4] = [
             (RequestTab::Params, "params", "Params"),
             (RequestTab::Headers, "headers", "Headers"),
             (RequestTab::Auth, "auth", "Auth"),
             (RequestTab::Body, "body", "Body"),
-        ] {
-            tabs = tabs.child(
-                self.tab(key, label, self.request_tab == tab)
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.request_tab = tab;
-                        cx.notify();
-                    })),
-            );
-        }
+        ];
+        let current = REQUEST_TABS
+            .iter()
+            .find(|(tab, _, _)| *tab == self.request_tab)
+            .map_or("params", |(_, value, _)| *value);
+        // List-only DS tabs: the panel below must fill the remaining height.
+        let tabs = div().flex_none().px(px(t.sp.inset_md)).child(
+            Tabs::new(
+                &self.skin,
+                "request-sections",
+                "Request sections",
+                REQUEST_TABS
+                    .iter()
+                    .map(|(_, value, label)| TabItem::new(*value, *label, div())),
+            )
+            .value(current)
+            .on_change(cx.listener(|app, value: &SharedString, _, cx| {
+                if let Some((tab, _, _)) = REQUEST_TABS
+                    .iter()
+                    .find(|(_, key, _)| *key == value.as_ref())
+                {
+                    app.request_tab = *tab;
+                    cx.notify();
+                }
+            })),
+        );
         let contents = match self.request_tab {
             RequestTab::Params => {
                 let url = editor.url.read(cx).value();
                 let mut params = div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .child(section_label(t, "PATH PARAMETERS"));
+                    .gap(px(t.sp.gap_md))
+                    .child(section_label(&self.skin, "PATH PARAMETERS"));
                 if path_parameters(&url).next().is_none() {
                     params =
                         params.child(self.quiet("Use :name in the URL to add a path parameter."));
@@ -684,12 +638,12 @@ impl Desktop {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap(px(t.sp.gap_lg))
                                 .child(
                                     div()
                                         .w(px(112.))
                                         .flex_none()
-                                        .text_size(px(11.))
+                                        .text_size(t.caption)
                                         .text_color(t.ink)
                                         .child(format!(":{name}")),
                                 )
@@ -709,7 +663,7 @@ impl Desktop {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap(px(t.sp.layout_gap_md))
                     .child(params)
                     .child(self.field_table(editor, FieldList::Query, busy, cx))
             }
@@ -723,9 +677,9 @@ impl Desktop {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
+                    .gap(px(t.sp.gap_lg))
+                    .px(px(t.sp.inset_md))
+                    .py(px(t.sp.inset_sm))
                     .child(
                         div().flex_1().min_w_0().child(
                             self.product_field("request-name", &editor.name, "Request name")
@@ -745,7 +699,7 @@ impl Desktop {
                         self.icon_button(
                             "remove-request",
                             "Delete request",
-                            IconName::Close.into(),
+                            Icon::default().path(DELETE_ICON),
                             false,
                         )
                         .disabled(busy)
@@ -766,7 +720,7 @@ impl Desktop {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p_3()
+                    .p(px(t.sp.inset_md))
                     .child(contents),
             )
     }
@@ -793,14 +747,14 @@ impl Desktop {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .h(px(23.))
-                    .px_1()
+                    .gap(px(t.sp.gap_md))
+                    .h(t.control_height())
+                    .px(px(t.sp.gap_md))
                     .bg(t.control)
-                    .child(div().w(px(24.)).flex_none())
-                    .child(section_label(t, "NAME").flex_1())
-                    .child(section_label(t, "VALUE").flex_1())
-                    .child(div().w(px(24.)).flex_none()),
+                    .child(div().w(t.slot()).flex_none())
+                    .child(section_label(&self.skin, "NAME").flex_1())
+                    .child(section_label(&self.skin, "VALUE").flex_1())
+                    .child(div().w(t.slot()).flex_none()),
             );
         for field in editor.fields(group) {
             let id = field.id;
@@ -808,13 +762,13 @@ impl Desktop {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .px_1()
-                    .py_px()
+                    .gap(px(t.sp.gap_md))
+                    .px(px(t.sp.gap_md))
+                    .py(px(1.))
                     .border_t_1()
                     .border_color(t.border)
                     .child(
-                        div().w(px(24.)).flex_none().flex().justify_center().child(
+                        div().w(t.slot()).flex_none().flex().justify_center().child(
                             Checkbox::new(("enable-field", field.name.entity_id()))
                                 .checked(field.enabled)
                                 .disabled(busy)
@@ -856,10 +810,9 @@ impl Desktop {
                         self.icon_button(
                             ("remove-field", field.name.entity_id()),
                             "Remove row",
-                            IconName::Close.into(),
+                            Icon::default().path(REMOVE_ICON),
                             false,
                         )
-                        .size(px(24.))
                         .disabled(busy)
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if let Some(editor) = &mut app.current {
@@ -874,31 +827,32 @@ impl Desktop {
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(section_label(t, title))
+            .gap(px(t.sp.gap_lg))
+            .child(section_label(&self.skin, title))
             .child(
                 table.child(
-                    self.command(add_id, add_label)
-                        .disabled(busy)
-                        .self_start()
-                        .on_click(cx.listener(move |app, _, window, cx| {
-                            if let Some(editor) =
-                                app.current.as_mut().filter(|editor| editor.id == id)
-                            {
-                                let row = super::editor::FieldEditor::new(
-                                    &HttpField {
-                                        name: String::new(),
-                                        value: String::new(),
-                                        enabled: true,
-                                    },
-                                    window,
-                                    cx,
-                                );
-                                row.name.read(cx).focus_handle(cx).focus(window, cx);
-                                editor.fields_mut(group).push(row);
-                                cx.notify();
-                            }
-                        })),
+                    div()
+                        .flex()
+                        .child(self.command(add_id, add_label).disabled(busy).on_click(
+                            cx.listener(move |app, _, window, cx| {
+                                if let Some(editor) =
+                                    app.current.as_mut().filter(|editor| editor.id == id)
+                                {
+                                    let row = super::editor::FieldEditor::new(
+                                        &HttpField {
+                                            name: String::new(),
+                                            value: String::new(),
+                                            enabled: true,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                    row.name.read(cx).focus_handle(cx).focus(window, cx);
+                                    editor.fields_mut(group).push(row);
+                                    cx.notify();
+                                }
+                            }),
+                        )),
                 ),
             )
     }
@@ -908,8 +862,8 @@ impl Desktop {
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(section_label(t, "AUTHENTICATION"))
+            .gap(px(t.sp.gap_lg))
+            .child(section_label(&self.skin, "AUTHENTICATION"))
             .child(
                 div()
                     .self_start()
@@ -922,7 +876,6 @@ impl Desktop {
                         "Authentication type",
                         editor.auth_mode,
                         AUTH_MODES,
-                        t.ink,
                         busy,
                         cx,
                         |editor, mode| editor.auth_mode = mode,
@@ -961,13 +914,13 @@ impl Desktop {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(t.sp.gap_lg))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap(px(t.sp.gap_lg))
                     .child(
                         div()
                             .rounded_md()
@@ -979,7 +932,6 @@ impl Desktop {
                                 "Body type",
                                 editor.body_kind,
                                 BODY_TYPES,
-                                t.ink,
                                 busy,
                                 cx,
                                 |editor, mode| editor.body_kind = mode,
@@ -1026,8 +978,8 @@ impl Desktop {
         let mut headers = div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(section_label(t, "CONFIGURED HEADERS"));
+            .gap(px(t.sp.gap_md))
+            .child(section_label(&self.skin, "CONFIGURED HEADERS"));
         for field in request
             .headers
             .iter()
@@ -1039,19 +991,19 @@ impl Desktop {
             .id("request-summary")
             .size_full()
             .overflow_y_scroll()
-            .p_3()
+            .p(px(t.sp.inset_md))
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(t.sp.layout_gap_sm))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(t.sp.gap_lg))
                     .flex_wrap()
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(t.caption)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.method(&request.method))
                             .child(request.method.clone()),
@@ -1067,24 +1019,26 @@ impl Desktop {
         div()
             .size_full()
             .flex()
-            .flex_col()
-            .items_start()
-            .gap_3()
-            .p_6()
+            .items_center()
+            .justify_center()
+            .p(px(t.sp.layout_gap_lg))
             .bg(t.canvas)
             .child(
-                div()
-                    .text_size(px(20.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.project_name()),
-            )
-            .child(
-                self.command("home-open-requests", "Open requests")
-                    .bg(t.control)
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.page = Page::Requests;
-                        cx.notify();
-                    })),
+                EmptyState::new(&self.skin, "home", self.project_name())
+                    .description(format!(
+                        "{} requests stored offline in RedDB",
+                        self.workspace.data.requests.len()
+                    ))
+                    .icon(reddb_design_system_gpui::IconName::Database)
+                    .bordered(false)
+                    .action(
+                        DsButton::new(&self.skin, "home-open-requests", "Open requests")
+                            .variant(ButtonVariant::Primary)
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.page = Page::Requests;
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 
@@ -1093,28 +1047,31 @@ impl Desktop {
         div()
             .size_full()
             .flex()
-            .flex_col()
-            .items_start()
-            .gap_3()
-            .p_6()
+            .items_center()
+            .justify_center()
+            .p(px(t.sp.layout_gap_lg))
             .child(
-                div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Local database unavailable"),
-            )
-            .child(self.quiet(self.status.clone()))
-            .child(
-                self.command("retry-local-database", "Retry")
-                    .bg(t.control)
-                    .on_click(cx.listener(|app, _, window, cx| {
-                        let result = app.switch_project(app.project.clone(), window, cx);
-                        app.report(result, cx);
-                    })),
+                EmptyState::new(
+                    &self.skin,
+                    "local-database-error",
+                    "Local database unavailable",
+                )
+                .description(self.status.clone())
+                .icon(reddb_design_system_gpui::IconName::Database)
+                .bordered(false)
+                .action(
+                    DsButton::new(&self.skin, "retry-local-database", "Retry")
+                        .variant(ButtonVariant::Primary)
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            let result = app.switch_project(app.project.clone(), window, cx);
+                            app.report(result, cx);
+                        })),
+                ),
             )
     }
 
     fn variables_page(&self, cx: &mut Context<Self>, busy: bool) -> Div {
+        let t = self.tones();
         let mut entries = div()
             .id("variable-list")
             .flex_1()
@@ -1122,7 +1079,7 @@ impl Desktop {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_1();
+            .gap(px(t.sp.gap_md));
         for (name, value) in self
             .workspace
             .data
@@ -1139,111 +1096,105 @@ impl Desktop {
         {
             let name = name.clone();
             entries = entries.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        self.skin
-                            .text(TextRole::Code)
-                            .w(px(160.))
-                            .child(name.clone()),
+                ListRow::new(
+                    &self.skin,
+                    SharedString::from(format!("variable-{name}")),
+                    name.clone(),
+                )
+                .subtitle(value.to_owned())
+                .trailing(
+                    self.icon_button(
+                        SharedString::from(format!("remove-{name}")),
+                        &format!("Remove {name}"),
+                        Icon::default().path(DELETE_ICON),
+                        false,
                     )
-                    .child(
-                        self.skin
-                            .text(TextRole::Body)
-                            .flex_1()
-                            .truncate()
-                            .child(value.to_owned()),
-                    )
-                    .child(
-                        self.skin
-                            .button(
-                                SharedString::from(format!("remove-{name}")),
-                                "Remove",
-                                ButtonStyle::Outline,
-                                None,
-                            )
-                            .disabled(busy)
-                            .on_click(
-                                cx.listener(move |app, _, _, cx| app.remove_variable(&name, cx)),
-                            ),
-                    ),
+                    .tooltip("Remove")
+                    .disabled(busy)
+                    .on_click(cx.listener(move |app, _, _, cx| app.remove_variable(&name, cx))),
+                ),
             );
         }
-        let settings = div()
-            .w_full()
-            .max_w(px(690.))
-            .min_h_0()
-            .p_5()
-            .gap_4()
-            .flex()
-            .flex_col()
-            .child(
-                self.skin
-                    .text(TextRole::Title)
-                    .child("Variables and secrets"),
-            )
-            .child(self.quiet("Use {{name}} in a request to reference a variable or secret."))
-            .child(
-                self.skin
-                    .field("variable-name", &self.variable_name, "Name")
-                    .disabled(busy),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        div().flex_1().child(
-                            self.skin
-                                .field("variable-value", &self.variable_value, "Variable value")
-                                .disabled(busy),
-                        ),
-                    )
-                    .child(
-                        self.skin
-                            .button("save-variable", "Save variable", ButtonStyle::Outline, None)
-                            .disabled(busy)
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.put_variable(false, window, cx)
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        div().flex_1().child(
-                            self.skin
-                                .field("secret-value", &self.secret_value, "Secret value")
-                                .disabled(busy),
-                        ),
-                    )
-                    .child(
-                        self.skin
-                            .button("save-secret", "Save secret", ButtonStyle::Outline, None)
-                            .disabled(busy)
-                            .on_click(
-                                cx.listener(|app, _, window, cx| {
-                                    app.put_variable(true, window, cx)
-                                }),
+        if self.workspace.data.variables.is_empty() && self.workspace.data.secrets.is_empty() {
+            entries = entries.child(
+                EmptyState::new(&self.skin, "variables-empty", "No variables yet")
+                    .description("Saved values appear here; secrets stay encrypted at rest.")
+                    .size(EmptyStateSize::Small),
+            );
+        }
+        let settings =
+            div()
+                .w_full()
+                .max_w(px(690.))
+                .min_h_0()
+                .p(px(t.sp.inset_lg))
+                .gap(px(t.sp.layout_gap_md))
+                .flex()
+                .flex_col()
+                .child(
+                    self.skin
+                        .text(TextRole::Title)
+                        .child("Variables and secrets"),
+                )
+                .child(self.quiet("Use {{name}} in a request to reference a variable or secret."))
+                .child(
+                    self.skin
+                        .field("variable-name", &self.variable_name, "Name")
+                        .disabled(busy),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(t.sp.gap_lg))
+                        .child(
+                            div().flex_1().child(
+                                self.skin
+                                    .field("variable-value", &self.variable_value, "Variable value")
+                                    .disabled(busy),
                             ),
-                    ),
-            )
-            .child(entries);
+                        )
+                        .child(
+                            DsButton::new(&self.skin, "save-variable", "Save variable")
+                                .variant(ButtonVariant::Secondary)
+                                .disabled(busy)
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.put_variable(false, window, cx)
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(t.sp.gap_lg))
+                        .child(
+                            div().flex_1().child(
+                                self.skin
+                                    .field("secret-value", &self.secret_value, "Secret value")
+                                    .disabled(busy),
+                            ),
+                        )
+                        .child(
+                            DsButton::new(&self.skin, "save-secret", "Save secret")
+                                .variant(ButtonVariant::Secondary)
+                                .disabled(busy)
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.put_variable(true, window, cx)
+                                })),
+                        ),
+                )
+                .child(entries);
         div()
             .size_full()
             .flex()
             .justify_center()
-            .pt_5()
-            .px_5()
-            .pb_4()
+            .pt(px(t.sp.inset_lg))
+            .px(px(t.sp.inset_lg))
+            .pb(px(t.sp.layout_gap_md))
             .child(settings)
     }
 
     fn cloud_page(&self, cx: &mut Context<Self>, busy: bool) -> Div {
+        let t = self.tones();
         let label = self
             .cloud_connection
             .as_ref()
@@ -1255,8 +1206,8 @@ impl Desktop {
             .w_full()
             .max_w(px(480.))
             .max_h_full()
-            .p_6()
-            .gap_4()
+            .p(px(t.sp.layout_gap_lg))
+            .gap(px(t.sp.layout_gap_md))
             .child(
                 div()
                     .flex()
@@ -1278,10 +1229,10 @@ impl Desktop {
                 panel = panel.child(self.skin.text(TextRole::Heading).child(format!("{} / {}", target.organization, target.name)))
                     .child(self.skin.text(TextRole::Caption).child("Use the same passphrase on your other devices. RedDB Cloud stores an encrypted copy of this workspace."))
                     .child(self.skin.field("sync-passphrase", &self.passphrase, "Sync passphrase").disabled(busy))
-                    .child(div().flex().gap_2()
-                        .child(self.skin.button("sync", "Sync now", ButtonStyle::Primary, None).disabled(busy)
+                    .child(div().flex().gap(px(t.sp.gap_lg))
+                        .child(DsButton::new(&self.skin, "sync", "Sync now").variant(ButtonVariant::Primary).disabled(busy)
                             .on_click(cx.listener(|app, _, window, cx| app.sync_cloud(window, cx))))
-                        .child(self.skin.button("change-database", "Change database", ButtonStyle::Outline, None).disabled(busy)
+                        .child(DsButton::new(&self.skin, "change-database", "Change database").variant(ButtonVariant::Secondary).disabled(busy)
                             .on_click(cx.listener(|app, _, window, cx| {
                                 if let Some(connection) = &mut app.cloud_connection {
                                     connection.target = None;
@@ -1296,34 +1247,39 @@ impl Desktop {
                     .id("sync-databases")
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(px(t.sp.gap_lg))
                     .min_h_0()
                     .overflow_y_scroll();
                 for database in &connection.databases {
                     let database = database.clone();
                     databases = databases.child(
-                        self.skin
-                            .button(
-                                SharedString::from(format!("db-{}", database.id)),
-                                format!("{} / {}", database.organization, database.name),
-                                ButtonStyle::Outline,
-                                None,
-                            )
-                            .disabled(busy)
-                            .on_click(cx.listener(move |app, _, _, cx| {
+                        ListRow::new(
+                            &self.skin,
+                            SharedString::from(format!("db-{}", database.id)),
+                            database.name.clone(),
+                        )
+                        .subtitle(database.organization.clone())
+                        .leading(
+                            reddb_design_system_gpui::IconName::Database
+                                .render(px(t.sp.icon_size_lg))
+                                .text_color(t.muted),
+                        )
+                        .when(!busy, |row| {
+                            row.on_click(cx.listener(move |app, _, _, cx| {
                                 if let Some(connection) = &mut app.cloud_connection {
                                     connection.target = Some(database.clone());
                                 }
                                 app.cloud_status.clear();
                                 cx.notify();
-                            })),
+                            }))
+                        }),
                     );
                 }
                 panel = panel.child(databases);
             }
             panel = panel.child(
-                self.skin
-                    .button("sign-out", "Disconnect", ButtonStyle::Outline, None)
+                DsButton::new(&self.skin, "sign-out", "Disconnect")
+                    .variant(ButtonVariant::Secondary)
                     .disabled(busy)
                     .on_click(cx.listener(|app, _, window, cx| {
                         app.cloud_connection = None;
@@ -1336,13 +1292,8 @@ impl Desktop {
         } else {
             panel = panel.child(
                 div().flex().child(
-                    self.skin
-                        .button(
-                            "sign-in",
-                            "Sign in to RedDB Cloud",
-                            ButtonStyle::Primary,
-                            None,
-                        )
+                    DsButton::new(&self.skin, "sign-in", "Sign in to RedDB Cloud")
+                        .variant(ButtonVariant::Primary)
                         .disabled(busy)
                         .on_click(cx.listener(|app, _, window, cx| {
                             app.launch_login(Environment::Production, window, cx)
@@ -1353,13 +1304,8 @@ impl Desktop {
             {
                 panel = panel.child(
                     div().flex().child(
-                        self.skin
-                            .button(
-                                "sign-in-staging",
-                                "Sign in to staging",
-                                ButtonStyle::Outline,
-                                None,
-                            )
+                        DsButton::new(&self.skin, "sign-in-staging", "Sign in to staging")
+                            .variant(ButtonVariant::Secondary)
                             .disabled(busy)
                             .on_click(cx.listener(|app, _, window, cx| {
                                 app.launch_login(Environment::Staging, window, cx)
@@ -1369,13 +1315,8 @@ impl Desktop {
             }
             if busy {
                 panel = panel.child(
-                    self.skin
-                        .button(
-                            "cancel-sign-in",
-                            "Cancel sign-in",
-                            ButtonStyle::Outline,
-                            None,
-                        )
+                    DsButton::new(&self.skin, "cancel-sign-in", "Cancel sign-in")
+                        .variant(ButtonVariant::Secondary)
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.cloud_task = None;
                             app.cloud_status = "Sign-in canceled".into();
@@ -1392,9 +1333,9 @@ impl Desktop {
             .flex()
             .justify_center()
             .items_start()
-            .pt_12()
-            .px_5()
-            .pb_5()
+            .pt(px(t.sp.section_gap))
+            .px(px(t.sp.inset_lg))
+            .pb(px(t.sp.inset_lg))
             .child(panel)
     }
 }

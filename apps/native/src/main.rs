@@ -6,7 +6,7 @@ mod tones;
 mod view;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -31,15 +31,21 @@ use reddb_design_system_gpui::{Appearance, Assets, Density, MotionLevel, Scheme}
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// Red Request's own icons, served ahead of the design system's bundled set.
-struct AppAssets;
-
+/// Lucide icons come from the design system's asset source (`icons/<name>.svg`).
 pub(crate) const SEND_ICON: &str = "red-request/icons/send.svg";
+
+/// Lucide glyphs the app needs beyond the kit's default embedded set. They are
+/// layered ahead of the DS `Assets` so every other icon still comes from the DS.
+struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        Ok((path == SEND_ICON)
-            .then(|| std::borrow::Cow::Borrowed(&include_bytes!("../assets/icons/send.svg")[..])))
+        Ok(match path {
+            SEND_ICON => Some(std::borrow::Cow::Borrowed(include_bytes!(
+                "../assets/icons/send.svg"
+            ))),
+            _ => None,
+        })
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
@@ -83,6 +89,11 @@ enum ResponseMode {
 struct RequestResult {
     request: Request,
     result: Result<Response>,
+    /// DS JSON inspector for the body; `None` when it is not JSON or too large.
+    tree: Option<(
+        Entity<reddb_design_system_gpui::data::JsonTree>,
+        Subscription,
+    )>,
 }
 
 actions!(red_request, [SendRequest, SaveRequest]);
@@ -116,6 +127,7 @@ struct Desktop {
     collapsed: std::collections::BTreeSet<Uuid>,
     sidebar_width: Pixels,
     request_fraction: f32,
+    rail: reddb_design_system_gpui::app::SidebarRail,
     sidebar_divider: FocusHandle,
     request_divider: FocusHandle,
     status: String,
@@ -126,7 +138,6 @@ struct Desktop {
     responses: BTreeMap<Uuid, RequestResult>,
     response_tab: ResponseTab,
     response_mode: ResponseMode,
-    tree_toggles: BTreeSet<String>,
     response_headers_open: bool,
     request_tab: RequestTab,
     save_task: Option<Task<()>>,
@@ -206,6 +217,11 @@ impl Desktop {
             collapsed: Default::default(),
             sidebar_width: px(256.),
             request_fraction: 0.5,
+            rail: reddb_design_system_gpui::app::SidebarRail::new(
+                "areas",
+                "Red Request areas",
+                px(42.),
+            ),
             sidebar_divider: cx.focus_handle(),
             request_divider: cx.focus_handle(),
             status,
@@ -216,7 +232,6 @@ impl Desktop {
             responses: BTreeMap::new(),
             response_tab: ResponseTab::Body,
             response_mode: ResponseMode::Raw,
-            tree_toggles: BTreeSet::new(),
             response_headers_open: true,
             request_tab: RequestTab::Params,
             save_task: None,
@@ -327,7 +342,6 @@ impl Desktop {
             .update(cx, |field, cx| field.set_value("", window, cx));
         self.response_path
             .update(cx, |field, cx| field.set_value("", window, cx));
-        self.tree_toggles.clear();
     }
 
     fn choose_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -629,13 +643,12 @@ impl Desktop {
         self.responses.remove(&id);
         self.response_path
             .update(cx, |field, cx| field.set_value("", window, cx));
-        self.tree_toggles.clear();
         cx.spawn_in(window, async move |owner, cx| {
             let result = task
                 .await
                 .context("Request task stopped")
                 .and_then(|result| result);
-            let _ = owner.update_in(cx, |app, _, cx| {
+            let _ = owner.update_in(cx, |app, window, cx| {
                 if app.workspace_generation != generation {
                     return;
                 }
@@ -643,11 +656,13 @@ impl Desktop {
                 app.developer
                     .push(DeveloperEvent::http(&sent.method, &result, start.elapsed()));
                 if app.workspace.data.requests.contains_key(&id) {
+                    let tree = app.json_tree(id, &result, window, cx);
                     app.responses.insert(
                         id,
                         RequestResult {
                             request: sent,
                             result,
+                            tree,
                         },
                     );
                 }
@@ -656,6 +671,39 @@ impl Desktop {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Builds the DS JSON inspector for a response and mirrors its selection
+    /// into the JSON pointer field used by "Save var".
+    fn json_tree(
+        &mut self,
+        id: Uuid,
+        result: &Result<Response>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(
+        Entity<reddb_design_system_gpui::data::JsonTree>,
+        Subscription,
+    )> {
+        let value = result.as_ref().ok()?.json.as_ref()?;
+        let tree = reddb_design_system_gpui::data::JsonTree::create(
+            SharedString::from(format!("response-json-{id}")),
+            "Response JSON",
+            self.skin.clone(),
+            value,
+            cx,
+        )
+        .ok()?;
+        let subscription = cx.observe_in(&tree, window, |app, tree, window, cx| {
+            let Some(pointer) = tree.read(cx).selected_pointer(cx).map(str::to_owned) else {
+                return;
+            };
+            if app.response_path.read(cx).value() != pointer {
+                app.response_path
+                    .update(cx, |field, cx| field.set_value(pointer, window, cx));
+            }
+        });
+        Some((tree, subscription))
     }
 
     fn launch_login(

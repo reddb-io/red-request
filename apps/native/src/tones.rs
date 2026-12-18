@@ -1,10 +1,11 @@
-use reddb_design_system_gpui::gpui::Hsla;
-use reddb_design_system_gpui::{Appearance, SeriesRole};
+use reddb_design_system_gpui::gpui::{Hsla, Pixels, px};
+use reddb_design_system_gpui::{Appearance, SeriesRole, SpatialRoles, TextRole};
 
-/// Semantic colours for the workspace, read from the active RedDB design-system palette.
+/// Design-system values for the workspace, read from the active `Appearance`.
 ///
-/// Copy it by value into render closures. Nothing in the app hardcodes a colour, so
-/// the dark and light schemes and later palette releases apply everywhere.
+/// Holds the palette colours, the spatial roles and the caption size of the current
+/// density, so views never hardcode a colour, a spacing or a font size. Copy it by
+/// value into render closures.
 #[derive(Clone, Copy)]
 pub struct Tones {
     pub canvas: Hsla,
@@ -14,11 +15,13 @@ pub struct Tones {
     pub ink: Hsla,
     pub muted: Hsla,
     pub faint: Hsla,
-    pub brand: Hsla,
     pub positive: Hsla,
     pub caution: Hsla,
     pub info: Hsla,
     pub danger: Hsla,
+    /// Spacing, insets, control heights and icon sizes of the current density.
+    pub sp: SpatialRoles,
+    pub caption: Pixels,
 }
 
 impl Tones {
@@ -33,11 +36,12 @@ impl Tones {
             ink: palette.ink.gpui(),
             muted,
             faint: muted.opacity(0.72),
-            brand: palette.primary.gpui(),
             positive: palette.success.gpui(),
             caution: appearance.series_color(SeriesRole::Two).gpui(),
             info: appearance.series_color(SeriesRole::One).gpui(),
             danger: palette.danger.gpui(),
+            sp: appearance.spatial(),
+            caption: appearance.text_size(TextRole::Caption),
         }
     }
 
@@ -51,26 +55,14 @@ impl Tones {
             _ => self.muted,
         }
     }
-}
 
-#[cfg(test)]
-impl Tones {
-    /// Neutral colours for tests that never paint.
-    pub fn plain() -> Self {
-        let black = reddb_design_system_gpui::gpui::black();
-        Self {
-            canvas: black,
-            pane: black,
-            control: black,
-            border: black,
-            ink: black,
-            muted: black,
-            faint: black,
-            brand: black,
-            positive: black,
-            caution: black,
-            info: black,
-            danger: black,
-        }
+    /// Height of a standard control at the current density.
+    pub fn control_height(self) -> Pixels {
+        px(self.sp.control_height_md)
+    }
+
+    /// Width of a narrow column that holds one small control.
+    pub fn slot(self) -> Pixels {
+        px(self.sp.target_min)
     }
 }

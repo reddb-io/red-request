@@ -1,15 +1,11 @@
 use super::{Desktop, section_label};
 use crate::developer_console::{Level, Source};
-use reddb_design_system_gpui::gpui::{
-    component::{
-        Disableable as _, IconName,
-        button::{Button, ButtonVariants as _},
-    },
-    prelude::FluentBuilder as _,
-    *,
+use reddb_design_system_gpui::{
+    ControlSize, TextRole,
+    app::ListRow,
+    base::{Badge, CodeBlock, StatusIndicator, Text, ToggleGroup, ToggleOption, Tone},
+    gpui::{component::IconName, prelude::FluentBuilder as _, *},
 };
-
-const MONO: &str = "Cascadia Code";
 
 impl Desktop {
     pub(super) fn developer_panel(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -21,18 +17,18 @@ impl Desktop {
             .filter(|entry| entry.event.level == Level::Error)
             .count();
         let mut bar = div()
-            .h(px(27.))
+            .h(t.control_height())
             .flex()
             .flex_none()
             .items_center()
-            .gap_1()
-            .px_2()
+            .gap(px(t.sp.gap_md))
+            .px(px(t.sp.inset_sm))
             .border_t_1()
             .border_color(t.border)
             .bg(t.canvas)
             .child(
                 self.command("developer-toggle", "Developer")
-                    .accessibility_label(if self.developer.open {
+                    .tooltip(if self.developer.open {
                         "Close developer console"
                     } else {
                         "Open developer console"
@@ -42,47 +38,57 @@ impl Desktop {
                         cx.notify();
                     })),
             )
-            .child(
-                self.quiet(self.developer.entries.len().to_string())
-                    .flex_none(),
-            )
+            .child(Badge::new(
+                &self.skin,
+                "developer-count",
+                self.developer.entries.len().to_string(),
+            ))
             .when(errors > 0, |bar| {
                 bar.child(
-                    div()
-                        .text_size(px(10.))
-                        .text_color(t.danger)
-                        .flex_none()
-                        .child(format!("{errors} errors")),
+                    Badge::new(&self.skin, "developer-errors", format!("{errors} errors"))
+                        .tone(Tone::Danger),
                 )
             })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .px_2()
+                    .px(px(t.sp.inset_sm))
                     .child(self.quiet(self.status.clone()).truncate()),
             );
-        for (id, label, filter) in [
-            ("developer-filter-all", "All", None),
-            ("developer-filter-app", "App", Some(Source::App)),
-            ("developer-filter-reddb", "RedDB", Some(Source::Reddb)),
-        ] {
-            bar = bar.child(
-                self.command(id, label)
-                    .when(self.developer.filter == filter, |button| {
-                        button.bg(t.control)
-                    })
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.developer.set_filter(filter);
-                        cx.notify();
-                    })),
-            );
-        }
+        let filter = match self.developer.filter {
+            None => "all",
+            Some(Source::App) => "app",
+            Some(Source::Reddb) => "reddb",
+        };
         bar = bar
+            .child(
+                ToggleGroup::new(
+                    &self.skin,
+                    "developer-filter",
+                    "Event source",
+                    [
+                        ToggleOption::new("all", "All"),
+                        ToggleOption::new("app", "App"),
+                        ToggleOption::new("reddb", "RedDB"),
+                    ],
+                )
+                .label_hidden(true)
+                .size(ControlSize::Sm)
+                .value(filter)
+                .on_change(cx.listener(|app, value: &SharedString, _, cx| {
+                    app.developer.set_filter(match value.as_ref() {
+                        "app" => Some(Source::App),
+                        "reddb" => Some(Source::Reddb),
+                        _ => None,
+                    });
+                    cx.notify();
+                })),
+            )
             .child(
                 self.command("developer-clear", "Clear")
                     .disabled(self.developer.entries.is_empty())
-                    .accessibility_label("Clear developer console")
+                    .tooltip("Clear developer console")
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.developer.clear();
                         cx.notify();
@@ -100,7 +106,6 @@ impl Desktop {
                     .into(),
                     false,
                 )
-                .size(px(23.))
                 .on_click(cx.listener(|app, _, _, cx| {
                     app.developer.open = !app.developer.open;
                     cx.notify();
@@ -130,76 +135,36 @@ impl Desktop {
                 } else {
                     "No events for this filter."
                 })
-                .p_3(),
+                .p(px(t.sp.inset_md)),
             );
         }
         for entry in entries {
             let id = entry.id;
-            let color = match entry.event.level {
-                Level::Info => t.positive,
-                Level::Warn => t.caution,
-                Level::Error => t.danger,
+            let tone = match entry.event.level {
+                Level::Info => Tone::Success,
+                Level::Warn => Tone::Warning,
+                Level::Error => Tone::Danger,
             };
-            let row = div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().size(px(5.)).flex_none().rounded_full().bg(color))
-                .child(
-                    div()
-                        .w(px(35.))
-                        .flex_none()
-                        .font_family(MONO)
-                        .text_color(t.faint)
-                        .child(entry.time.clone()),
-                )
-                .child(
-                    div()
-                        .w(px(40.))
-                        .flex_none()
-                        .text_color(t.muted)
-                        .child(entry.event.source.label()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(t.ink)
-                        .child(entry.event.action.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .font_family(MONO)
-                        .text_color(t.muted)
-                        .child(entry.event.metrics.clone()),
-                );
             list = list.child(
-                Button::new(("developer-entry", id))
-                    .ghost()
-                    .w_full()
-                    .h(px(24.))
-                    .justify_start()
-                    .px_2()
-                    .rounded_none()
-                    .border_b_1()
-                    .border_color(t.border)
-                    .text_size(px(10.))
-                    .accessibility_label(format!(
-                        "{} {}",
-                        entry.event.source.label(),
-                        entry.event.action
-                    ))
-                    .when(self.developer.selected == Some(id), |button| {
-                        button.bg(t.control)
-                    })
-                    .child(row)
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.developer.selected = Some(id);
-                        cx.notify();
-                    })),
+                ListRow::new(
+                    &self.skin,
+                    ("developer-entry", id),
+                    entry.event.action.clone(),
+                )
+                .selected(self.developer.selected == Some(id))
+                .leading(StatusIndicator::new(&self.skin, entry.event.source.label()).tone(tone))
+                .trailing(
+                    Text::new(
+                        &self.skin,
+                        format!("{}  {}", entry.event.metrics, entry.time),
+                    )
+                    .role(TextRole::Caption)
+                    .muted(true),
+                )
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.developer.selected = Some(id);
+                    cx.notify();
+                })),
             );
         }
         let details = if let Some(entry) = self.developer.selected_entry() {
@@ -212,9 +177,9 @@ impl Desktop {
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap_2()
-                        .px_2()
-                        .h(px(26.))
+                        .gap(px(t.sp.gap_lg))
+                        .px(px(t.sp.inset_sm))
+                        .h(t.control_height())
                         .border_b_1()
                         .border_color(t.border)
                         .child(self.quiet(entry.event.source.label()).flex_none())
@@ -223,13 +188,13 @@ impl Desktop {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(11.))
+                                .text_size(t.caption)
                                 .child(entry.event.action.clone()),
                         )
                         .child(self.quiet(entry.event.metrics.clone()).flex_none())
                         .child(
                             self.command("developer-copy", "Copy")
-                                .accessibility_label("Copy event details")
+                                .tooltip("Copy event details")
                                 .on_click(cx.listener(|app, _, _, cx| {
                                     if let Some(entry) = app.developer.selected_entry() {
                                         cx.write_to_clipboard(ClipboardItem::new_string(format!(
@@ -248,19 +213,13 @@ impl Desktop {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .p_2()
-                        .child(section_label(t, "DETAILS").pb_1())
-                        .child(
-                            div()
-                                .bg(t.canvas)
-                                .rounded_md()
-                                .p_2()
-                                .text_size(px(11.))
-                                .line_height(px(17.))
-                                .font_family(MONO)
-                                .text_color(t.muted)
-                                .child(entry.event.detail.clone()),
-                        ),
+                        .p(px(t.sp.inset_sm))
+                        .child(section_label(&self.skin, "DETAILS").pb(px(t.sp.gap_md)))
+                        .child(CodeBlock::new(
+                            &self.skin,
+                            "developer-detail-code",
+                            entry.event.detail.clone(),
+                        )),
                 )
         } else {
             div()
