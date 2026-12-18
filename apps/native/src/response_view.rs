@@ -2,15 +2,15 @@ use anyhow::{Context as _, Result, ensure};
 use red_request_native::http::Response;
 use serde_json::Value;
 
-use super::Desktop;
+use super::{Desktop, section_label};
 use crate::{ResponseMode, ResponseTab};
 use reddb_design_system_gpui::{
-    Appearance, ControlSize, IconName, TextRole,
+    ControlSize, IconName, SeriesRole, TextRole,
     base::{
-        Badge, ButtonVariant, Callout, Card, CardPadding, DescriptionList, DescriptionListItem,
-        Disclosure, EmptyState, TabItem, Table, Tabs, ToggleGroup, ToggleOption, Tone,
+        Badge, BadgeSize, ButtonVariant, Disclosure, EmptyState, EmptyStateSize, StatusIndicator,
+        TabItem, Tabs, ToggleGroup, ToggleOption, Tone,
     },
-    data::{HexViewer, JsonTree, TraceWaterfall},
+    data::JsonTree,
     gpui::{prelude::FluentBuilder as _, *},
 };
 
@@ -52,6 +52,7 @@ impl Desktop {
                     )
                     .description("Send the request to see its status, headers and body.")
                     .icon(IconName::Play)
+                    .size(EmptyStateSize::Small)
                     .bordered(false),
                 ),
             );
@@ -65,7 +66,11 @@ impl Desktop {
                 Tone::Danger
             };
             status = status
-                .child(Badge::new(a, "response-status", response.status.to_string()).tone(tone))
+                .child(
+                    Badge::new(a, "response-status", response.status.to_string())
+                        .size(BadgeSize::Xs)
+                        .tone(tone),
+                )
                 .child(self.quiet(format_duration(response.elapsed)))
                 .child(self.quiet(format_size(response.body.len())))
                 .child(div().flex_1())
@@ -136,6 +141,7 @@ impl Desktop {
             (_, Err(error)) => div().p(px(t.sp.inset_md)).child(
                 EmptyState::new(a, "response-error", "Request failed")
                     .description(error.to_string())
+                    .size(EmptyStateSize::Small)
                     .bordered(false),
             ),
         };
@@ -192,19 +198,31 @@ impl Desktop {
     }
 
     fn response_headers(&self, response: &Response, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.tones();
         let mut entries: Vec<_> = response.headers.iter().collect();
         entries.sort_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
-        let rows = entries
-            .into_iter()
-            .map(|(name, value)| {
-                vec![
-                    SharedString::from(name.as_str().to_owned()),
-                    String::from_utf8_lossy(value.as_bytes())
-                        .into_owned()
-                        .into(),
-                ]
-            })
-            .collect();
+        let rows = entries.into_iter().map(|(name, value)| {
+            div()
+                .min_h(px(t.sp.table_row - t.sp.gap_lg))
+                .flex()
+                .items_center()
+                .gap(px(t.sp.gap_lg))
+                .px(px(t.sp.inset_sm))
+                .border_b_1()
+                .border_color(t.border)
+                .child(
+                    self.code_text(name.as_str().to_owned())
+                        .w(relative(0.36))
+                        .flex_none()
+                        .truncate()
+                        .text_color(t.muted),
+                )
+                .child(
+                    self.code_text(String::from_utf8_lossy(value.as_bytes()).into_owned())
+                        .flex_1()
+                        .min_w_0(),
+                )
+        });
         Disclosure::new(
             &self.skin,
             "response-headers",
@@ -218,9 +236,9 @@ impl Desktop {
         .content(
             div()
                 .id("response-headers-table")
-                .max_h(px(190.))
+                .max_h(px(t.sp.table_row * 7.))
                 .overflow_y_scroll()
-                .child(Table::new(&self.skin, ["Name", "Value"], rows).striped(true)),
+                .children(rows),
         )
     }
 
@@ -416,22 +434,59 @@ impl Desktop {
         div().flex_1().min_h_0().child(rows)
     }
 
+    /// Mono text at caption size: the DS code role is 14 px at every density,
+    /// which is too large for dense bodies and tables.
     pub(super) fn code_text(&self, text: impl Into<SharedString>) -> Div {
         self.skin
-            .text(TextRole::Code)
+            .text(TextRole::Caption)
             .font_family(self.skin.mono_family())
             .child(text.into())
     }
 
     fn hex_body(&self, bytes: &[u8]) -> Div {
-        let shown = &bytes[..bytes.len().min(DISPLAY_LIMIT * 16)];
+        let t = self.tones();
+        let rows = bytes
+            .chunks(16)
+            .take(DISPLAY_LIMIT)
+            .enumerate()
+            .map(|(index, chunk)| {
+                let hex = chunk
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let ascii: String = chunk
+                    .iter()
+                    .map(|&byte| {
+                        if byte.is_ascii_graphic() || byte == b' ' {
+                            char::from(byte)
+                        } else {
+                            '.'
+                        }
+                    })
+                    .collect();
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(t.sp.gap_lg))
+                    .child(
+                        self.code_text(format!("{:08x}", index * 16))
+                            .text_color(t.faint),
+                    )
+                    .child(self.code_text(format!("{hex:<47}")).whitespace_nowrap())
+                    .child(
+                        self.code_text(ascii)
+                            .text_color(t.muted)
+                            .whitespace_nowrap(),
+                    )
+            });
         div().flex_1().min_h_0().child(
             div()
                 .id("response-hex-lines")
                 .size_full()
-                .overflow_y_scroll()
-                .child(HexViewer::new(&self.skin, shown.to_vec()))
-                .when(bytes.len() > shown.len(), |rows| {
+                .overflow_scroll()
+                .children(rows)
+                .when(bytes.len() > DISPLAY_LIMIT * 16, |rows| {
                     rows.child(self.quiet("Showing the first 16,000 bytes"))
                 }),
         )
@@ -444,25 +499,35 @@ impl Desktop {
             .id("insights-list")
             .size_full()
             .overflow_y_scroll()
-            .p(px(t.sp.inset_md))
+            .p(px(t.sp.gap_lg))
             .flex()
-            .flex_col()
-            .gap(px(t.sp.gap_lg));
+            .flex_col();
         for (index, (title, detail, value, tone)) in
             response_insights(response).into_iter().enumerate()
         {
-            let body = div()
-                .flex()
-                .items_center()
-                .gap(px(t.sp.gap_lg))
-                .child(div().flex_1().min_w_0().child(self.quiet(detail)))
-                .when_some(value, |body, value| {
-                    body.child(Badge::new(a, ("insight-value", index), value).tone(tone))
-                });
             list = list.child(
-                Callout::new(a, ("insight", index), body)
-                    .title(title)
-                    .tone(tone),
+                div()
+                    .min_h(px(t.sp.table_row))
+                    .flex()
+                    .items_center()
+                    .gap(px(t.sp.gap_lg))
+                    .px(px(t.sp.inset_sm))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(
+                        div()
+                            .w(relative(0.36))
+                            .flex_none()
+                            .child(StatusIndicator::new(a, title).tone(tone)),
+                    )
+                    .child(self.quiet(detail).flex_1().min_w_0().truncate())
+                    .when_some(value, |row, value| {
+                        row.child(
+                            Badge::new(a, ("insight-value", index), value)
+                                .size(BadgeSize::Xs)
+                                .tone(tone),
+                        )
+                    }),
             );
         }
         div().size_full().child(list)
@@ -480,29 +545,31 @@ impl Desktop {
         div()
             .flex()
             .flex_col()
-            .gap(px(t.sp.layout_gap_sm))
-            .p(px(t.sp.inset_md))
+            .gap(px(t.sp.gap_lg))
+            .p(px(t.sp.inset_sm))
             .child(self.quiet(format!("This run {}", format_duration(response.elapsed))))
-            .child(TraceWaterfall::new(
-                a,
-                vec![
-                    ("Response headers".into(), 0.0, ratio, Tone::Info),
-                    ("Body download".into(), ratio, 1.0 - ratio, Tone::Success),
-                ],
-            ))
-            .child(DescriptionList::new(
-                a,
-                "response-timings",
-                "Timing phases",
-                [
-                    DescriptionListItem::new(
-                        "headers",
+            .child(
+                div()
+                    .flex()
+                    .h(px(t.sp.gap_lg))
+                    .rounded(a.radius())
+                    .overflow_hidden()
+                    .bg(a.series_color(SeriesRole::Three).gpui())
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(ratio))
+                            .bg(a.series_color(SeriesRole::One).gpui()),
+                    ),
+            )
+            .child(
+                div()
+                    .child(self.detail_row(
                         "Response headers",
                         format_duration(response.headers_elapsed),
-                    ),
-                    DescriptionListItem::new("body", "Body download", format_duration(read_body)),
-                ],
-            ))
+                    ))
+                    .child(self.detail_row("Body download", format_duration(read_body))),
+            )
     }
 
     fn response_tls(&self, response: &Response) -> Div {
@@ -512,6 +579,7 @@ impl Desktop {
             return div().p(px(t.sp.inset_md)).child(
                 EmptyState::new(a, "tls-none", "No encryption")
                     .description("Connection is plaintext — no TLS was negotiated")
+                    .size(EmptyStateSize::Small)
                     .bordered(false),
             );
         }
@@ -526,11 +594,15 @@ impl Desktop {
             .id("tls-details")
             .size_full()
             .overflow_y_scroll()
-            .p(px(t.sp.inset_md))
+            .p(px(t.sp.inset_sm))
             .flex()
             .flex_col()
-            .gap(px(t.sp.layout_gap_sm))
-            .child(details_card(a, "Connection", rows));
+            .gap(px(t.sp.gap_lg))
+            .child(section_label(a, "Connection"))
+            .children(
+                rows.into_iter()
+                    .map(|(label, value)| self.detail_row(label, value)),
+            );
         if let Some(cert) = &response.certificate {
             let mut rows = vec![
                 ("Subject", cert.subject.clone()),
@@ -541,25 +613,32 @@ impl Desktop {
             if !cert.names.is_empty() {
                 rows.push(("SAN", cert.names.join(", ")));
             }
-            content = content.child(details_card(a, "Certificate", rows));
+            content = content
+                .child(section_label(a, "Certificate").pt(px(t.sp.gap_lg)))
+                .children(
+                    rows.into_iter()
+                        .map(|(label, value)| self.detail_row(label, value)),
+                );
         } else {
             content = content.child(self.quiet("Peer certificate metadata unavailable"));
         }
         div().size_full().child(content)
     }
-}
 
-fn details_card(a: &Appearance, title: &'static str, rows: Vec<(&'static str, String)>) -> Card {
-    Card::new(a)
-        .padding(CardPadding::Sm)
-        .title(title)
-        .child(DescriptionList::new(
-            a,
-            title,
-            title,
-            rows.into_iter()
-                .map(|(label, value)| DescriptionListItem::new(label, label, value)),
-        ))
+    /// A dense label/value row in mono caption text.
+    fn detail_row(&self, label: &'static str, value: String) -> Div {
+        let t = self.tones();
+        div()
+            .min_h(px(t.sp.table_row - t.sp.gap_lg))
+            .flex()
+            .items_center()
+            .gap(px(t.sp.gap_lg))
+            .px(px(t.sp.inset_sm))
+            .border_b_1()
+            .border_color(t.border)
+            .child(self.quiet(label).w(relative(0.36)).flex_none().truncate())
+            .child(self.code_text(value).flex_1().min_w_0())
+    }
 }
 
 fn format_duration(duration: std::time::Duration) -> String {

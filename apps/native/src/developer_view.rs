@@ -1,9 +1,8 @@
 use super::{Desktop, section_label};
 use crate::developer_console::{Level, Source};
 use reddb_design_system_gpui::{
-    ControlSize, TextRole,
-    app::ListRow,
-    base::{Badge, CodeBlock, StatusIndicator, Text, ToggleGroup, ToggleOption, Tone},
+    ControlSize,
+    base::{Badge, BadgeSize, StatusIndicator, ToggleGroup, ToggleOption, Tone},
     gpui::{component::IconName, prelude::FluentBuilder as _, *},
 };
 
@@ -38,14 +37,18 @@ impl Desktop {
                         cx.notify();
                     })),
             )
-            .child(Badge::new(
-                &self.skin,
-                "developer-count",
-                self.developer.entries.len().to_string(),
-            ))
+            .child(
+                Badge::new(
+                    &self.skin,
+                    "developer-count",
+                    self.developer.entries.len().to_string(),
+                )
+                .size(BadgeSize::Xs),
+            )
             .when(errors > 0, |bar| {
                 bar.child(
                     Badge::new(&self.skin, "developer-errors", format!("{errors} errors"))
+                        .size(BadgeSize::Xs)
                         .tone(Tone::Danger),
                 )
             })
@@ -146,25 +149,21 @@ impl Desktop {
                 Level::Error => Tone::Danger,
             };
             list = list.child(
-                ListRow::new(
-                    &self.skin,
-                    ("developer-entry", id),
-                    entry.event.action.clone(),
-                )
-                .selected(self.developer.selected == Some(id))
-                .leading(StatusIndicator::new(&self.skin, entry.event.source.label()).tone(tone))
-                .trailing(
-                    Text::new(
-                        &self.skin,
-                        format!("{}  {}", entry.event.metrics, entry.time),
+                self.dense_row(("developer-entry", id), self.developer.selected == Some(id))
+                    .rounded_none()
+                    .child(StatusIndicator::new(&self.skin, entry.event.source.label()).tone(tone))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(entry.event.action.clone()),
                     )
-                    .role(TextRole::Caption)
-                    .muted(true),
-                )
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.developer.selected = Some(id);
-                    cx.notify();
-                })),
+                    .child(self.quiet(format!("{}  {}", entry.event.metrics, entry.time)))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.developer.selected = Some(id);
+                        cx.notify();
+                    })),
             );
         }
         let details = if let Some(entry) = self.developer.selected_entry() {
@@ -215,11 +214,13 @@ impl Desktop {
                         .overflow_y_scroll()
                         .p(px(t.sp.inset_sm))
                         .child(section_label(&self.skin, "DETAILS").pb(px(t.sp.gap_md)))
-                        .child(CodeBlock::new(
-                            &self.skin,
-                            "developer-detail-code",
-                            entry.event.detail.clone(),
-                        )),
+                        .child(
+                            self.code_text(entry.event.detail.clone())
+                                .p(px(t.sp.inset_sm))
+                                .rounded(self.skin.radius())
+                                .bg(t.canvas)
+                                .text_color(t.muted),
+                        ),
                 )
         } else {
             div()

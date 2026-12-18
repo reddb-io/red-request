@@ -6,7 +6,7 @@ mod response_view;
 use red_request_native::model::{BodyKind, HttpField, path_parameters};
 use reddb_design_system_gpui::{
     Appearance, ButtonStyle, ControlSize, TextRole,
-    app::{ListRow, SidebarPanel, SidebarRailItem, SplitView},
+    app::{SidebarPanel, SidebarRailItem, SplitView},
     base::{
         Badge, BadgeSize, Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow,
         IconButton, Navbar, TabItem, Tabs, Text, WindowControlAction, WindowControls,
@@ -258,11 +258,7 @@ impl Desktop {
                 .disabled(locked)
                 .on_click(cx.listener(|app, _, window, cx| app.add_collection(window, cx))),
             );
-        let mut list = div()
-            .p(px(t.sp.inset_sm))
-            .flex()
-            .flex_col()
-            .gap(px(t.sp.gap_sm));
+        let mut list = div().p(px(t.sp.gap_lg)).flex().flex_col();
         for (&collection, name) in &self.workspace.data.collections {
             let collapsed = self.collapsed.contains(&collection);
             let count = self
@@ -273,24 +269,24 @@ impl Desktop {
                 .filter(|request| request.collection == Some(collection))
                 .count();
             list = list.child(
-                ListRow::new(
-                    a,
+                self.dense_row(
                     SharedString::from(format!("collection-{collection}")),
-                    name.clone(),
+                    false,
                 )
-                .subtitle(format!("{count} requests"))
-                .leading(
+                .child(
                     reddb_design_system_gpui::IconName::render(
                         if collapsed {
                             reddb_design_system_gpui::IconName::ChevronRight
                         } else {
                             reddb_design_system_gpui::IconName::ChevronDown
                         },
-                        px(t.sp.icon_size_md),
+                        px(t.sp.icon_size_sm),
                     )
                     .text_color(t.muted),
                 )
-                .trailing(
+                .child(section_label(&self.skin, name.clone()).flex_1().truncate())
+                .child(self.quiet(count.to_string()))
+                .child(
                     self.icon_button(
                         SharedString::from(format!("new-in-{collection}")),
                         "New request here",
@@ -316,11 +312,7 @@ impl Desktop {
             if !collapsed {
                 for (&id, request) in &self.workspace.data.requests {
                     if request.collection == Some(collection) {
-                        list = list.child(
-                            div()
-                                .pl(px(t.sp.inset_md))
-                                .child(self.request_row(id, request, busy, cx)),
-                        );
+                        list = list.child(self.request_row(id, request, busy, cx));
                     }
                 }
             }
@@ -394,21 +386,44 @@ impl Desktop {
             .as_ref()
             .filter(|editor| editor.id == id)
             .map_or(request.method.as_str(), |editor| editor.method.as_str());
-        ListRow::new(
-            &self.skin,
-            SharedString::from(format!("request-{id}")),
-            live_name,
-        )
-        .selected(selected)
-        .leading(
-            div()
-                .w(px(t.sp.section_gap + t.sp.gap_lg))
-                .flex()
-                .child(self.method_badge(SharedString::from(format!("method-{id}")), method)),
-        )
-        .when(!busy, |row| {
-            row.on_click(cx.listener(move |app, _, window, cx| app.select(Some(id), window, cx)))
-        })
+        self.dense_row(SharedString::from(format!("request-{id}")), selected)
+            .pl(px(t.sp.inset_md + t.sp.gap_lg))
+            .child(
+                div()
+                    .w(px(t.sp.section_gap + t.sp.gap_lg))
+                    .flex_none()
+                    .flex()
+                    .child(self.method_badge(SharedString::from(format!("method-{id}")), method)),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(live_name))
+            .when(!busy, |row| {
+                row.on_click(
+                    cx.listener(move |app, _, window, cx| app.select(Some(id), window, cx)),
+                )
+            })
+    }
+
+    /// A one-line list row at the density's table row height with caption text.
+    ///
+    /// The DS `ListRow` pads and stacks two lines at every density (about 40 px at
+    /// Tiny), so dense lists compose this from DS tokens until a dense variant ships.
+    pub(super) fn dense_row(&self, id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
+        let t = self.tones();
+        let hover = t.control;
+        div()
+            .id(id)
+            .h(px(t.sp.table_row))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(t.sp.gap_lg))
+            .px(px(t.sp.inset_sm))
+            .rounded(self.skin.radius())
+            .text_size(t.caption)
+            .text_color(t.ink)
+            .cursor_pointer()
+            .when(selected, |row| row.bg(t.control))
+            .hover(move |style| style.bg(hover))
     }
 
     fn requests_page(
@@ -1080,8 +1095,7 @@ impl Desktop {
             .min_h_0()
             .overflow_y_scroll()
             .flex()
-            .flex_col()
-            .gap(px(t.sp.gap_md));
+            .flex_col();
         for (name, value) in self
             .workspace
             .data
@@ -1098,23 +1112,26 @@ impl Desktop {
         {
             let name = name.clone();
             entries = entries.child(
-                ListRow::new(
-                    &self.skin,
-                    SharedString::from(format!("variable-{name}")),
-                    name.clone(),
-                )
-                .subtitle(value.to_owned())
-                .trailing(
-                    self.icon_button(
-                        SharedString::from(format!("remove-{name}")),
-                        &format!("Remove {name}"),
-                        Icon::default().path(DELETE_ICON),
-                        false,
+                self.dense_row(SharedString::from(format!("variable-{name}")), false)
+                    .cursor_default()
+                    .child(
+                        self.code_text(name.clone())
+                            .w(relative(0.3))
+                            .flex_none()
+                            .truncate(),
                     )
-                    .tooltip("Remove")
-                    .disabled(busy)
-                    .on_click(cx.listener(move |app, _, _, cx| app.remove_variable(&name, cx))),
-                ),
+                    .child(self.quiet(value.to_owned()).flex_1().min_w_0().truncate())
+                    .child(
+                        self.icon_button(
+                            SharedString::from(format!("remove-{name}")),
+                            &format!("Remove {name}"),
+                            Icon::default().path(DELETE_ICON),
+                            false,
+                        )
+                        .tooltip("Remove")
+                        .disabled(busy)
+                        .on_click(cx.listener(move |app, _, _, cx| app.remove_variable(&name, cx))),
+                    ),
             );
         }
         if self.workspace.data.variables.is_empty() && self.workspace.data.secrets.is_empty() {
@@ -1255,26 +1272,27 @@ impl Desktop {
                 for database in &connection.databases {
                     let database = database.clone();
                     databases = databases.child(
-                        ListRow::new(
-                            &self.skin,
-                            SharedString::from(format!("db-{}", database.id)),
-                            database.name.clone(),
-                        )
-                        .subtitle(database.organization.clone())
-                        .leading(
-                            reddb_design_system_gpui::IconName::Database
-                                .render(px(t.sp.icon_size_lg))
-                                .text_color(t.muted),
-                        )
-                        .when(!busy, |row| {
-                            row.on_click(cx.listener(move |app, _, _, cx| {
-                                if let Some(connection) = &mut app.cloud_connection {
-                                    connection.target = Some(database.clone());
-                                }
-                                app.cloud_status.clear();
-                                cx.notify();
-                            }))
-                        }),
+                        self.dense_row(SharedString::from(format!("db-{}", database.id)), false)
+                            .child(
+                                reddb_design_system_gpui::IconName::Database
+                                    .render(px(t.sp.icon_size_md))
+                                    .text_color(t.muted),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().truncate().child(format!(
+                                    "{} / {}",
+                                    database.organization, database.name
+                                )),
+                            )
+                            .when(!busy, |row| {
+                                row.on_click(cx.listener(move |app, _, _, cx| {
+                                    if let Some(connection) = &mut app.cloud_connection {
+                                        connection.target = Some(database.clone());
+                                    }
+                                    app.cloud_status.clear();
+                                    cx.notify();
+                                }))
+                            }),
                     );
                 }
                 panel = panel.child(databases);
