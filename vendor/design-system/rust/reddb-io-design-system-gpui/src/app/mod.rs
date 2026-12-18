@@ -34,7 +34,7 @@ pub use commerce::{
 };
 pub use context_menu::ContextMenu;
 pub use primitives::{
-    ActionPanel, CardHeading, ErrorBoundary, ListRow, ListRowSize, NodeBadge, OutcomeScreen, PageHeading,
+    ActionPanel, CardHeading, ErrorBoundary, ListRow, ListRowSize, ListRowVariant, NodeBadge, OutcomeScreen, PageHeading,
     PhaseSummary, Pill, SettingsRow, StatusBar, StatusBarItem, StatusBarSize, TelemetryRow,
     UsageMeter,
 };

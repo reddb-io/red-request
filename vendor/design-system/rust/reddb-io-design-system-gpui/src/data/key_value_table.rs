@@ -1,10 +1,12 @@
 use crate::{
     Appearance, ControlSize, IconName, TypeRole as _,
-    base::{Button, ButtonVariant, Checkbox, CheckboxState, IconButton},
+    base::{Button, ButtonVariant, Checkbox, CheckboxState, IconButton, Input, InputSize, InputVariant},
     specs::key_value_table as spec,
 };
+use gpui_kit::component::{input::InputState, tooltip::Tooltip};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, App, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, relative,
 };
@@ -49,11 +51,13 @@ type RowsChange = Rc<dyn Fn(&Vec<KeyValueRow>, &mut Window, &mut App)>;
 
 /// Named values in two aligned one-line columns, like Web `KeyValueTable`.
 ///
-/// Read-only, each row is its name and value. Editable, the application supplies
-/// each row's name and value fields with [`KeyValueTable::fields`] (their text
-/// lives in the application's input state) and the table adds a remove button per
-/// row and an add row; toggles, removals and additions are reported as the next
-/// rows through [`KeyValueTable::on_rows_change`].
+/// Read-only, each row is its name and value. Editable, the application hands
+/// over each row's name and value input state with [`KeyValueTable::inputs`],
+/// and the table draws them as Input's quiet `Filled` form at the row's field
+/// size, as the web does; [`KeyValueTable::fields`] still takes fields the
+/// application builds itself. The table adds a remove button per row and an add
+/// row; toggles, removals and additions are reported as the next rows through
+/// [`KeyValueTable::on_rows_change`].
 #[derive(IntoElement)]
 pub struct KeyValueTable {
     appearance: Appearance,
@@ -61,14 +65,18 @@ pub struct KeyValueTable {
     label: SharedString,
     rows: Vec<KeyValueRow>,
     fields: HashMap<SharedString, (AnyElement, AnyElement)>,
+    inputs: HashMap<SharedString, (Entity<InputState>, Entity<InputState>)>,
     editable: bool,
     toggleable: bool,
+    disabled: bool,
     name_label: SharedString,
     value_label: SharedString,
     add_label: SharedString,
     empty_label: SharedString,
     header_hidden: bool,
-    size: KeyValueTableSize,
+    mono: bool,
+    mono_keys: bool,
+    size: Option<KeyValueTableSize>,
     on_rows_change: Option<RowsChange>,
 }
 
@@ -80,14 +88,18 @@ impl KeyValueTable {
             label: label.into(),
             rows: Vec::new(),
             fields: HashMap::new(),
+            inputs: HashMap::new(),
             editable: false,
             toggleable: false,
+            disabled: false,
             name_label: "Name".into(),
             value_label: "Value".into(),
             add_label: "Add row".into(),
             empty_label: "No entries".into(),
             header_hidden: false,
-            size: KeyValueTableSize::default(),
+            mono: false,
+            mono_keys: false,
+            size: None,
             on_rows_change: None,
         }
     }
@@ -108,6 +120,20 @@ impl KeyValueTable {
         self
     }
 
+    /// The name and value input state for one row, shown when `editable` as
+    /// Input's quiet `Filled` fields, so the cells blend into the row. The
+    /// table sizes them one control step under the row and applies `mono`,
+    /// `mono_keys` and `disabled`.
+    pub fn inputs(
+        mut self,
+        id: impl Into<SharedString>,
+        name: &Entity<InputState>,
+        value: &Entity<InputState>,
+    ) -> Self {
+        self.inputs.insert(id.into(), (name.clone(), value.clone()));
+        self
+    }
+
     /// Adds a remove button per row and an add row after them.
     pub fn editable(mut self, editable: bool) -> Self {
         self.editable = editable;
@@ -117,6 +143,15 @@ impl KeyValueTable {
     /// Adds an enable mark before each row.
     pub fn toggleable(mut self, toggleable: bool) -> Self {
         self.toggleable = toggleable;
+        self
+    }
+
+    /// Disables the whole table, as the web's `disabled`: the enable marks,
+    /// remove and add stop reporting changes and dim, and the copy mutes.
+    /// Fields passed through [`KeyValueTable::fields`] are the application's
+    /// to disable.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -146,8 +181,23 @@ impl KeyValueTable {
         self
     }
 
+    /// Sets the value column in the Code role, for an inspector of headers,
+    /// parameters or variables.
+    pub fn mono(mut self, mono: bool) -> Self {
+        self.mono = mono;
+        self
+    }
+
+    /// Sets the key column in the Code role as well.
+    pub fn mono_keys(mut self, mono: bool) -> Self {
+        self.mono_keys = mono;
+        self
+    }
+
+    /// Row height relative to Density. Defaults to `Xs` (row-xs) when read-only,
+    /// a dense inspector list, and to `Sm` (one table row) when editable.
     pub fn size(mut self, size: KeyValueTableSize) -> Self {
-        self.size = size;
+        self.size = Some(size);
         self
     }
 
@@ -172,22 +222,42 @@ impl RenderOnce for KeyValueTable {
         let a = &self.appearance;
         let s = a.spatial();
         let p = a.palette();
-        let slots = spec::resolve(spec::Props { size: self.size });
+        let size = self.size.unwrap_or(if self.editable { KeyValueTableSize::Sm } else { KeyValueTableSize::Xs });
+        let props = spec::Props {
+            size,
+            mono: if self.mono { spec::Mono::True } else { spec::Mono::False },
+            mono_keys: if self.mono_keys { spec::MonoKeys::True } else { spec::MonoKeys::False },
+        };
+        let slots = spec::resolve(props);
+        // A field sits one control step under its row, as the web's KEY_VALUE_FIELD_SIZES.
+        let field_size = match size {
+            KeyValueTableSize::Xs => InputSize::ThreeXs,
+            KeyValueTableSize::Sm => InputSize::Xs,
+            KeyValueTableSize::Md => InputSize::Sm,
+            KeyValueTableSize::Lg => InputSize::Md,
+        };
+        // The headings keep the caption role whatever role the columns take.
+        let heading = spec::resolve(spec::Props { mono: spec::Mono::False, mono_keys: spec::MonoKeys::False, ..props });
         let rows = Rc::new(self.rows.clone());
+        // A disabled table reports nothing; its controls draw their own disabled look.
+        let on_rows_change = if self.disabled { None } else { self.on_rows_change.clone() };
         let key = |part: String| ElementId::from((self.id.clone(), SharedString::from(part)));
         let side = || div().w(s.icon_size_md()).flex_none().flex().items_center().justify_center();
-        let name_cell = || div().w(relative(0.36)).flex_none().min_w_0().overflow_hidden();
-        let value_cell = || slots.value.apply(div(), a).items_center().gap(s.gap_sm()).overflow_hidden();
+        let name_cell = |slots: &spec::Slots| slots.name.apply(div(), a).w(relative(0.36)).flex_none().overflow_hidden();
+        let value_cell = |slots: &spec::Slots| slots.value.apply(div(), a).items_center().gap(s.gap_sm()).overflow_hidden();
 
         let mut root = slots.root.apply(div(), a);
+        if self.disabled {
+            root = root.text_color(p.muted.gpui());
+        }
         if !self.header_hidden {
             let mut header = slots.header.apply(div(), a).id(key("header".into())).test_support().role(Role::Row);
             if self.toggleable {
                 header = header.child(side().id(key("enabled-heading".into())).test_support().role(Role::ColumnHeader).aria_label("Enabled"));
             }
             header = header
-                .child(name_cell().child(div().truncate().child(self.name_label.clone())))
-                .child(value_cell().child(div().min_w_0().truncate().child(self.value_label.clone())));
+                .child(name_cell(&heading).child(div().truncate().child(self.name_label.clone())))
+                .child(value_cell(&heading).child(div().min_w_0().truncate().child(self.value_label.clone())));
             if self.editable {
                 header = header.child(side());
             }
@@ -210,8 +280,8 @@ impl RenderOnce for KeyValueTable {
             }
             if self.toggleable {
                 let state = if row.enabled { CheckboxState::Checked } else { CheckboxState::Unchecked };
-                let mut check = Checkbox::new(a, key(format!("enable-{}", row.id)), "", state);
-                if let Some(change) = self.on_rows_change.clone() {
+                let mut check = Checkbox::new(a, key(format!("enable-{}", row.id)), "", state).disabled(self.disabled);
+                if let Some(change) = on_rows_change.clone() {
                     let (rows, id) = (rows.clone(), row.id.clone());
                     check = check.on_change(move |state, window, cx| {
                         let next = rows
@@ -223,18 +293,55 @@ impl RenderOnce for KeyValueTable {
                 }
                 el = el.child(side().id(key(format!("enable-cell-{}", row.id))).test_support().aria_label(format!("Enable {named}")).child(check));
             }
-            let field = if self.editable { self.fields.remove(&row.id) } else { None };
+            let field = if !self.editable {
+                None
+            } else if let Some((name, value)) = self.inputs.remove(&row.id) {
+                let input = |part: &str, state: &Entity<InputState>, heading: &SharedString, mono: bool| {
+                    Input::new(a, key(format!("{part}-field-{}", row.id)), state, format!("{heading}, {named}"))
+                        .variant(InputVariant::Filled)
+                        .size(field_size)
+                        .mono(mono)
+                        .disabled(self.disabled)
+                        .into_any_element()
+                };
+                Some((
+                    input("name", &name, &self.name_label, self.mono_keys),
+                    input("value", &value, &self.value_label, self.mono),
+                ))
+            } else {
+                self.fields.remove(&row.id)
+            };
             let has_field = field.is_some();
             let (name, value) = match field {
                 Some((name, value)) => (name, value),
+                // A truncated name or value shows whole in its tooltip, as the web's title.
                 None => (
-                    div().min_w_0().truncate().text_color(p.muted.gpui()).child(row.name.clone()).into_any_element(),
-                    div().min_w_0().truncate().child(row.value.clone()).into_any_element(),
+                    div()
+                        .id(key(format!("name-{}", row.id)))
+                        .min_w_0()
+                        .truncate()
+                        .text_color(p.muted.gpui())
+                        .child(row.name.clone())
+                        .when(!row.name.is_empty(), |el| {
+                            let tip = row.name.clone();
+                            el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        })
+                        .into_any_element(),
+                    div()
+                        .id(key(format!("value-{}", row.id)))
+                        .min_w_0()
+                        .truncate()
+                        .child(row.value.clone())
+                        .when(!row.value.is_empty(), |el| {
+                            let tip = row.value.clone();
+                            el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        })
+                        .into_any_element(),
                 ),
             };
             // A field fills the cell; read-only text keeps its badge right after it, as on the web.
             let value_box = if has_field { div().flex_1().min_w_0() } else { div().min_w_0().overflow_hidden() };
-            let mut value_el = value_cell().child(value_box.child(value));
+            let mut value_el = value_cell(&slots).child(value_box.child(value));
             if let Some(badge) = &row.badge {
                 value_el = value_el.child(
                     div()
@@ -248,11 +355,12 @@ impl RenderOnce for KeyValueTable {
                         .child(badge.clone()),
                 );
             }
-            el = el.child(name_cell().child(name)).child(value_el);
+            el = el.child(name_cell(&slots).child(name)).child(value_el);
             if self.editable {
                 let mut remove = IconButton::new(a, key(format!("remove-{}", row.id)), format!("Remove {named}"), IconName::X)
-                    .size(ControlSize::Sm);
-                if let Some(change) = self.on_rows_change.clone() {
+                    .size(ControlSize::Sm)
+                    .disabled(self.disabled);
+                if let Some(change) = on_rows_change.clone() {
                     let (rows, id) = (rows.clone(), row.id.clone());
                     remove = remove.on_click(move |_, window, cx| {
                         let next = rows.iter().filter(|r| r.id != id).cloned().collect();
@@ -275,8 +383,9 @@ impl RenderOnce for KeyValueTable {
             let mut add = Button::new(a, key("add".into()), self.add_label.clone())
                 .variant(ButtonVariant::Ghost)
                 .icon(IconName::Plus)
-                .size(ControlSize::Sm);
-            if let Some(change) = self.on_rows_change.clone() {
+                .size(ControlSize::Sm)
+                .disabled(self.disabled);
+            if let Some(change) = on_rows_change.clone() {
                 let rows = rows.clone();
                 add = add.on_click(move |_, window, cx| {
                     let mut next = (*rows).clone();

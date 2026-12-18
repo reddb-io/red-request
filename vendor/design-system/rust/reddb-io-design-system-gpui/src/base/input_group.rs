@@ -58,6 +58,7 @@ pub struct InputGroup {
     id: ElementId,
     label: SharedString,
     size: Option<InputGroupSize>,
+    mono: bool,
     addon: Option<SelectionField>,
     field: Option<Input>,
     action: Option<Button>,
@@ -70,6 +71,7 @@ impl InputGroup {
             id: id.into(),
             label: label.into(),
             size: None,
+            mono: false,
             addon: None,
             field: None,
             action: None,
@@ -79,6 +81,13 @@ impl InputGroup {
     /// Sets the size: `Xs`, `Sm`, `Md` or `Lg`. A `ControlSize` converts; unset follows the region's control size.
     pub fn size(mut self, size: impl Into<InputGroupSize>) -> Self {
         self.size = Some(size.into());
+        self
+    }
+
+    /// Writes the field in the Code role's family, for a URL or a query; the field's own
+    /// `Input::mono` wins.
+    pub fn mono(mut self, mono: bool) -> Self {
+        self.mono = mono;
         self
     }
 
@@ -124,6 +133,7 @@ impl RenderOnce for InputGroup {
         let field = self.field.map(|input| {
             input
                 .default_size(field_size)
+                .default_mono(self.mono)
                 .group_part(slots.field, Join { start: has_addon, end: has_action })
         });
         let action = self.action.map(|button| {

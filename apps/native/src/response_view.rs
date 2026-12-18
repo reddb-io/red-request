@@ -344,11 +344,16 @@ impl Desktop {
                     .flex_none()
                     .items_center()
                     .gap(px(t.sp.gap_md))
-                    .child(div().flex_1().min_w_0().child(self.product_field(
-                        "response-value-path",
-                        &self.response_path,
-                        "JSON pointer",
-                    )))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            self.product_field(
+                                "response-value-path",
+                                &self.response_path,
+                                "JSON pointer",
+                            )
+                            .mono(true),
+                        ),
+                    )
                     .child(self.quiet("→"))
                     .child(
                         div().flex_1().min_w_0().child(
@@ -357,6 +362,7 @@ impl Desktop {
                                 &self.response_var_name,
                                 "Variable name",
                             )
+                            .mono(true)
                             .disabled(locked),
                         ),
                     )

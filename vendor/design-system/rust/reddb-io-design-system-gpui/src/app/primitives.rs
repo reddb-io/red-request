@@ -5,7 +5,7 @@ use crate::{Appearance, ControlSize, IconName, TextRole, specs::list_row as list
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
+    Styled as _, TestSupportExt as _, Window, accesskit::Toggled, div, prelude::FluentBuilder as _, px,
 };
 use std::rc::Rc;
 
@@ -279,6 +279,7 @@ pub struct StatusBarItem {
     tone: Option<Tone>,
     description: Option<SharedString>,
     interactive: bool,
+    selected: Option<bool>,
 }
 
 impl StatusBarItem {
@@ -290,6 +291,7 @@ impl StatusBarItem {
             tone: None,
             description: None,
             interactive: false,
+            selected: None,
         }
     }
 
@@ -316,6 +318,13 @@ impl StatusBarItem {
         self.interactive = true;
         self
     }
+
+    /// The reading is on: a pressed filter or an active mode. It wears the shared selection
+    /// language, and a pressable reading announces it as pressed, like Web `selected`.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = Some(selected);
+        self
+    }
 }
 
 /// The strip along the bottom of an application window, with start and end groups of readings.
@@ -327,6 +336,8 @@ pub struct StatusBar {
     size: StatusBarSize,
     items: Vec<StatusBarItem>,
     on_select: Option<Rc<dyn Fn(&SharedString, &mut Window, &mut App)>>,
+    control_start: Option<AnyElement>,
+    control_end: Option<AnyElement>,
 }
 
 impl StatusBar {
@@ -338,7 +349,38 @@ impl StatusBar {
             size: StatusBarSize::default(),
             items: Vec::new(),
             on_select: None,
+            control_start: None,
+            control_end: None,
         }
+    }
+
+    /// The control step the bar gives its controls: one below its own height, so the
+    /// default `Sm` bar holds `Xs` controls, as the web's `STATUS_BAR_CONTROL_SIZE`.
+    pub fn control_size(&self) -> ControlSize {
+        match self.size {
+            StatusBarSize::Xs => ControlSize::TwoXs,
+            StatusBarSize::Sm => ControlSize::Xs,
+            StatusBarSize::Md => ControlSize::Sm,
+            StatusBarSize::Lg => ControlSize::Md,
+        }
+    }
+
+    /// The Appearance to build the bar's controls with: the bar's, at [`StatusBar::control_size`].
+    /// A ToggleGroup or IconButton built from it is sized to the bar.
+    pub fn controls(&self) -> Appearance {
+        self.appearance.with_control_size(self.control_size())
+    }
+
+    /// A control at the bar's start edge, before the start readings: an xs ToggleGroup filter.
+    pub fn control_start(mut self, control: impl IntoElement) -> Self {
+        self.control_start = Some(control.into_any_element());
+        self
+    }
+
+    /// A control at the bar's end edge, after the end readings: Clear, expand or collapse.
+    pub fn control_end(mut self, control: impl IntoElement) -> Self {
+        self.control_end = Some(control.into_any_element());
+        self
     }
 
     /// The bar's accessible name. Defaults to "Status".
@@ -375,14 +417,31 @@ impl RenderOnce for StatusBar {
         let p = a.palette();
         let spec = crate::specs::status_bar::resolve(crate::specs::status_bar::Props { size: self.size });
         let reading = |item: &StatusBarItem| {
-            let mut el = spec.item.apply(div(), a).flex_none().min_w_0().whitespace_nowrap();
+            let selected = item.selected == Some(true);
+            // The selection language: the selected surface and full-weight ink.
+            let mut el = spec
+                .item
+                .apply(div(), a)
+                .flex_none()
+                .min_w_0()
+                .whitespace_nowrap()
+                .when(selected, |el| {
+                    el.bg(p.selected.gpui()).text_color(p.ink.gpui()).font_weight(FontWeight::MEDIUM)
+                });
             if let Some(tone) = item.tone {
                 el = el.child(status_dot(a, tone));
             }
             el.child(div().min_w_0().truncate().child(item.label.clone()))
         };
-        let group = |end: bool| {
+        // A control sits at the bar's outer edge: before the start readings, after the end ones.
+        let control = |element: Option<AnyElement>| {
+            element.map(|element| spec.control.apply(div(), a).flex_none().child(element))
+        };
+        let group = |end: bool, edge: Option<AnyElement>| {
             let mut el = spec.group.apply(div(), a);
+            let edge = control(edge);
+            let (lead, tail) = if end { (None, edge) } else { (edge, None) };
+            el = el.children(lead);
             for item in self.items.iter().filter(|item| item.end == end) {
                 let name: SharedString = match &item.description {
                     Some(detail) => format!("{}, {}", item.label, detail).into(),
@@ -391,30 +450,36 @@ impl RenderOnce for StatusBar {
                 let id = ElementId::from((self.id.clone(), item.id.clone()));
                 if let (true, Some(cb)) = (item.interactive, self.on_select.clone()) {
                     let key = item.id.clone();
+                    let selected = item.selected == Some(true);
                     el = el.child(
                         reading(item)
                             .id(id)
                             .test_support()
                             .role(Role::Button)
                             .aria_label(name)
+                            .when_some(item.selected, |el, on| {
+                                el.aria_toggled(if on { Toggled::True } else { Toggled::False })
+                            })
                             .cursor_pointer()
-                            .hover(|st| st.bg(p.hover.gpui()))
+                            // A selected reading keeps its surface under the pointer.
+                            .when(!selected, |el| el.hover(|st| st.bg(p.hover.gpui())))
                             .on_click(move |_, win, cx| cb(&key, win, cx)),
                     );
                 } else {
                     el = el.child(reading(item).id(id).test_support().aria_label(name));
                 }
             }
-            el
+            el.children(tail)
         };
+        let has_end = self.items.iter().any(|item| item.end) || self.control_end.is_some();
         let mut root = spec
             .root
             .apply(div(), a)
             .border_t_1()
             .border_color(p.border.gpui())
-            .child(group(false));
-        if self.items.iter().any(|item| item.end) {
-            root = root.child(group(true));
+            .child(group(false, self.control_start));
+        if has_end {
+            root = root.child(group(true, self.control_end));
         }
         root.id(self.id.clone()).test_support().role(Role::Group).aria_label(self.label)
     }
@@ -425,6 +490,11 @@ impl RenderOnce for StatusBar {
 /// row. The shared Spec owns their geometry.
 pub type ListRowSize = list_row_spec::Size;
 
+/// A ListRow's chrome: `List` (default) draws a divider under each row; `Nav`, for a
+/// sidebar tree or navigation, has no divider and a rounded selected fill. The shared
+/// Spec owns both.
+pub type ListRowVariant = list_row_spec::Variant;
+
 /// A row in a list: leading affordance, a title over an optional description, a trailing
 /// rail and an action rail. Pressing the action never activates the row.
 #[derive(IntoElement)]
@@ -434,6 +504,7 @@ pub struct ListRow {
     title: SharedString,
     description: Option<SharedString>,
     size: ListRowSize,
+    variant: ListRowVariant,
     selected: bool,
     disabled: bool,
     depth: usize,
@@ -455,6 +526,7 @@ impl ListRow {
             title: title.into(),
             description: None,
             size: ListRowSize::Sm,
+            variant: ListRowVariant::List,
             selected: false,
             disabled: false,
             depth: 0,
@@ -479,6 +551,13 @@ impl ListRow {
     /// Sets the size: `Xs`, `Sm` (default), `Md` (a table row) or `Lg`.
     pub fn size(mut self, size: ListRowSize) -> Self {
         self.size = size;
+        self
+    }
+
+    /// Sets the chrome: `List` (default, a divider under each row) or `Nav` (no divider,
+    /// a rounded selected fill) for a sidebar tree or navigation.
+    pub fn variant(mut self, variant: ListRowVariant) -> Self {
+        self.variant = variant;
         self
     }
 
@@ -529,7 +608,10 @@ impl RenderOnce for ListRow {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let p = a.palette();
-        let slots = list_row_spec::resolve(list_row_spec::Props { size: self.size });
+        let slots = list_row_spec::resolve(list_row_spec::Props {
+            size: self.size,
+            variant: self.variant,
+        });
         let title = slots
             .title
             .apply(div(), a)
@@ -551,8 +633,6 @@ impl RenderOnce for ListRow {
             .role(Role::ListItem)
             .aria_label(self.title)
             .min_w_0()
-            .border_b_1()
-            .border_color(p.border.gpui())
             .when(self.selected, |row| row.bg(p.selected.gpui()))
             .when(self.disabled, |row| row.opacity(0.5));
 

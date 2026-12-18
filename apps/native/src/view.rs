@@ -6,17 +6,17 @@ mod response_view;
 use red_request_native::model::{BodyKind, HttpField, path_parameters};
 use reddb_design_system_gpui::{
     Appearance, ButtonStyle, ControlSize, IconName as DsIcon, TextRole,
-    app::{SidebarPanel, SidebarRailItem, SplitView},
+    app::{ListRow, ListRowVariant, SidebarPanel, SidebarRailItem, SplitView},
     base::{
         Badge, BadgeSize, Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow,
         IconButton, Input as DsInput, InputGroup, InputGroupSize, Navbar, TabItem, Tabs,
         TabsVariant, Text, WindowControlAction, WindowControls, perform_window_action,
     },
-    data::{KeyValueRow, KeyValueTable, KeyValueTableSize},
+    data::{KeyValueRow, KeyValueTable},
     gpui::{
         component::{
             Disableable as _, Icon, IconName,
-            input::{Input, InputState},
+            input::InputState,
             menu::{DropdownMenu as _, PopupMenuItem},
         },
         prelude::FluentBuilder as _,
@@ -104,13 +104,14 @@ impl Desktop {
             .size(ControlSize::Sm)
     }
 
-    fn product_field(
+    /// A form field: the DS Input in the body family; code-like fields add `.mono(true)`.
+    pub(super) fn product_field(
         &self,
         id: impl Into<ElementId>,
         state: &Entity<InputState>,
         label: &str,
-    ) -> Input {
-        self.skin.field(id, state, label)
+    ) -> DsInput {
+        DsInput::new(&self.skin, id, state, label.to_owned())
     }
 
     fn quiet(&self, text: impl Into<SharedString>) -> Div {
@@ -378,28 +379,27 @@ impl Desktop {
             .as_ref()
             .filter(|editor| editor.id == id)
             .map_or(request.method.as_str(), |editor| editor.method.as_str());
-        self.dense_row(SharedString::from(format!("request-{id}")), selected)
-            .pl(px(t.sp.inset_md + t.sp.gap_lg))
-            .child(
-                div()
-                    .w(px(t.sp.section_gap + t.sp.gap_lg))
-                    .flex_none()
-                    .flex()
-                    .child(self.method_badge(SharedString::from(format!("method-{id}")), method)),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(live_name))
-            .when(!busy, |row| {
-                row.on_click(
-                    cx.listener(move |app, _, window, cx| app.select(Some(id), window, cx)),
-                )
-            })
+        ListRow::new(
+            &self.skin,
+            SharedString::from(format!("request-{id}")),
+            live_name,
+        )
+        .variant(ListRowVariant::Nav)
+        .depth(1)
+        .selected(selected)
+        .disabled(busy)
+        .leading(
+            div()
+                .w(px(t.sp.section_gap + t.sp.gap_lg))
+                .flex()
+                .child(self.method_badge(SharedString::from(format!("method-{id}")), method)),
+        )
+        .on_click(cx.listener(move |app, _, window, cx| app.select(Some(id), window, cx)))
     }
 
-    /// A one-line list row at the density's table row height with caption text.
-    ///
-    /// The DS `ListRow` pads and stacks two lines at every density (about 40 px at
-    /// Tiny), so dense lists compose this from DS tokens until a dense variant ships.
-    /// A list row at the DS `row-sm` height; callers set `.h()` for another row role.
+    /// A one-line row at the DS `row-sm` height, for rows with several columns or a
+    /// section header that `ListRow`'s single title cannot carry; callers set `.h()`
+    /// for another row role.
     pub(super) fn dense_row(&self, id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
         let t = self.tones();
         let hover = t.control;
@@ -559,6 +559,7 @@ impl Desktop {
                 div().flex_1().min_w_0().child(
                     InputGroup::new(&self.skin, "request-address", "Request")
                         .size(InputGroupSize::Md)
+                        .mono(true)
                         .addon(
                             self.method_select
                                 .render(&self.skin, "http-method", "HTTP method")
@@ -647,6 +648,7 @@ impl Desktop {
                                             &field.value,
                                             name,
                                         )
+                                        .mono(true)
                                         .disabled(busy),
                                     ),
                                 ),
@@ -677,8 +679,7 @@ impl Desktop {
                         div().flex_1().min_w_0().child(
                             self.product_field("request-name", &editor.name, "Request name")
                                 .disabled(busy)
-                                .border_0()
-                                .bg(t.pane),
+                                .quiet(),
                         ),
                     )
                     .child(
@@ -741,9 +742,11 @@ impl Desktop {
             },
             label,
         )
-        .size(KeyValueTableSize::Sm)
-        .editable(!busy)
+        .editable(true)
+        .disabled(busy)
         .toggleable(true)
+        .mono(true)
+        .mono_keys(true)
         .add_label(add_label)
         .rows(fields.iter().map(|field| {
             KeyValueRow::new(
@@ -759,21 +762,7 @@ impl Desktop {
             });
         });
         for field in fields {
-            table = table.fields(
-                field.id.to_string(),
-                self.product_field(("field-name", field.name.entity_id()), &field.name, "Name")
-                    .disabled(busy)
-                    .border_0()
-                    .bg(transparent_black()),
-                self.product_field(
-                    ("field-value", field.value.entity_id()),
-                    &field.value,
-                    "Value",
-                )
-                .disabled(busy)
-                .border_0()
-                .bg(transparent_black()),
-            );
+            table = table.inputs(field.id.to_string(), &field.name, &field.value);
         }
         div()
             .flex()
@@ -858,6 +847,7 @@ impl Desktop {
             .when(editor.auth_mode == AuthMode::Bearer, |panel| {
                 panel.child(
                     self.product_field("bearer-token", &editor.auth_token, "Bearer token")
+                        .mono(true)
                         .disabled(busy),
                 )
             })
@@ -1191,7 +1181,7 @@ impl Desktop {
             if let Some(target) = &connection.target {
                 panel = panel.child(self.skin.text(TextRole::Heading).child(format!("{} / {}", target.organization, target.name)))
                     .child(self.skin.text(TextRole::Caption).child("Use the same passphrase on your other devices. RedDB Cloud stores an encrypted copy of this workspace."))
-                    .child(self.skin.field("sync-passphrase", &self.passphrase, "Sync passphrase").disabled(busy))
+                    .child(self.product_field("sync-passphrase", &self.passphrase, "Sync passphrase").disabled(busy))
                     .child(div().flex().gap(px(t.sp.gap_lg))
                         .child(DsButton::new(&self.skin, "sync", "Sync now").variant(ButtonVariant::Primary).disabled(busy)
                             .on_click(cx.listener(|app, _, window, cx| app.sync_cloud(window, cx))))

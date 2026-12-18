@@ -68,7 +68,8 @@ pub struct Input {
     leading: Option<Icon>,
     quiet: bool,
     group: Option<(SpecSlot, Join)>,
-    variant: InputVariant,
+    variant: Option<InputVariant>,
+    mono: Option<bool>,
 }
 
 impl Input {
@@ -90,7 +91,8 @@ impl Input {
             leading: None,
             quiet: false,
             group: None,
-            variant: InputVariant::Outline,
+            variant: None,
+            mono: None,
         }
     }
 
@@ -120,13 +122,26 @@ impl Input {
 
     /// Sets the emphasis: `Outline` (default) or the quiet `Filled`.
     pub fn variant(mut self, variant: InputVariant) -> Self {
-        self.variant = variant;
+        self.variant = Some(variant);
         self
     }
 
     /// Sets the size: `Xs`, `Sm`, `Md` or `Lg`. A `ControlSize` converts; unset follows the region's control size.
     pub fn size(mut self, size: impl Into<InputSize>) -> Self {
         self.size = Some(size.into());
+        self
+    }
+
+    /// Writes the text in the Code role's family, for a URL, a key or a query. The size
+    /// keeps its height, inset and text size. In an InputGroup, unset follows the group.
+    pub fn mono(mut self, mono: bool) -> Self {
+        self.mono = Some(mono);
+        self
+    }
+
+    /// Takes the group's `mono` unless the caller named one.
+    pub(crate) fn default_mono(mut self, mono: bool) -> Self {
+        self.mono.get_or_insert(mono);
         self
     }
 
@@ -152,16 +167,18 @@ impl RenderOnce for Input {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let size = self.size.unwrap_or_else(|| a.control_size().into());
+        let variant = self.variant.unwrap_or(if a.quiet_defaults() { InputVariant::Filled } else { InputVariant::Outline });
         // The Spec owns the row, the edge, the radius and the size's height
         // floor and inline inset, the same as the web recipe.
-        let slots = input_spec::resolve(input_spec::Props { size, variant: self.variant });
-        let filled = self.variant == InputVariant::Filled;
+        let slots = input_spec::resolve(input_spec::Props { size, variant });
+        let filled = variant == InputVariant::Filled;
         let height = field_height(a, size);
         let border = if self.invalid {
             a.palette().danger
         } else if filled {
-            // The quiet edge; the focus ring brings back the bright one.
-            a.palette().border
+            // The subtle control edge at rest; the focus ring brings back the
+            // bright one. (The kit's Input has no hover style to restore it.)
+            a.workspace_colors().edge_subtle()
         } else {
             a.workspace_colors().edge
         };
@@ -175,8 +192,9 @@ impl RenderOnce for Input {
             .root
             .apply_styled(input, a)
             .py_0()
-            .font_family(a.sans_family())
             .type_role(a, a.field_role())
+            // The Code role's family, at the field's own size, as the web's `font-code`.
+            .font_family(if self.mono == Some(true) { a.mono_family() } else { a.sans_family() })
             .bg(if self.quiet {
                 transparent_black()
             } else if filled {

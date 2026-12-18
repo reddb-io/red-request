@@ -188,7 +188,7 @@ pub struct ToggleGroup {
     disabled: bool,
     label_hidden: bool,
     size: Option<ControlSize>,
-    variant: ToggleGroupVariant,
+    variant: Option<ToggleGroupVariant>,
     on_change: Option<Change<SharedString>>,
 }
 
@@ -211,7 +211,7 @@ impl ToggleGroup {
             disabled: false,
             label_hidden: false,
             size: None,
-            variant: ToggleGroupVariant::Outline,
+            variant: None,
             on_change: None,
         }
     }
@@ -236,7 +236,7 @@ impl ToggleGroup {
 
     /// Sets the emphasis: `Outline` (default) or the quiet `Filled`.
     pub fn variant(mut self, variant: ToggleGroupVariant) -> Self {
-        self.variant = variant;
+        self.variant = Some(variant);
         self
     }
 
@@ -293,6 +293,7 @@ impl RenderOnce for ToggleGroup {
                 cx,
             );
         let edge = appearance.workspace_colors().edge.gpui();
+        let variant = self.variant.unwrap_or(if appearance.quiet_defaults() { ToggleGroupVariant::Filled } else { ToggleGroupVariant::Outline });
         let radius = appearance.radius();
         let rtl = LayoutDirection::global(cx).is_rtl();
         let scroll = window
@@ -324,9 +325,9 @@ impl RenderOnce for ToggleGroup {
                 ControlSize::Xl => toggle_group_spec::Size::Xl,
                 ControlSize::TwoXl => toggle_group_spec::Size::TwoXl,
             },
-            variant: self.variant,
+            variant,
         });
-        let filled = self.variant == ToggleGroupVariant::Filled;
+        let filled = variant == ToggleGroupVariant::Filled;
         // An outline contour's 1px edge sits outside its segments; a filled track has none.
         let edge_width = if filled { px(0.) } else { px(1.) };
         let segment_height = height - edge_width * 2.;

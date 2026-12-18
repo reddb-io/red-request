@@ -558,6 +558,15 @@ impl Appearance {
         self.system.scheme.get()
     }
 
+    /// Whether a control with no emphasis set draws its quiet form: Tiny in the
+    /// Application Theme, as the web's `AppearanceRegion` resolves it. Tabs are
+    /// `Text`, a ToggleGroup and an Input `Filled`, a Disclosure `Flush`, a
+    /// toned Badge `Neutral` (a neutral one `Text`), and a Button at `Xs` and
+    /// below `Text`. An explicit variant always wins.
+    pub fn quiet_defaults(&self) -> bool {
+        self.theme() == ThemeDirection::Application && self.density() == Density::Tiny
+    }
+
     /// The density of this region: the nearest declared one, or the density the
     /// direction starts at ([`ThemeDirection::default_density`]).
     pub fn density(&self) -> Density {
@@ -672,6 +681,26 @@ impl Appearance {
     #[inline]
     pub fn series_color(&self, role: SeriesRole) -> Color {
         self.system.tokens.series_color(self.scheme(), role)
+    }
+
+    /// Copy on a categorical role's tint (a tinted Badge), from the Theme's
+    /// `series-<n>-text`. `None` for Highlight or an export without the role.
+    #[inline]
+    pub fn series_text_color(&self, role: SeriesRole) -> Option<Color> {
+        self.system.tokens.series_text_color(self.scheme(), role)
+    }
+
+    /// The DS-local semibold weight (600), between the Label's medium and a
+    /// heading's bold.
+    pub fn semibold_weight(&self) -> FontWeight {
+        FontWeight(
+            self.system
+                .tokens
+                .typography()
+                .weights
+                .and_then(|weights| weights.semibold)
+                .unwrap_or(FontWeight::SEMIBOLD.0),
+        )
     }
 
     #[inline]

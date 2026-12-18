@@ -15,9 +15,9 @@ use std::rc::Rc;
 
 type Change<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 
-/// A Tabs' size, relative to Density: `Xs` for a dense tool strip, then
-/// `Sm` (default), `Md` and `Lg`, level with a Button or field of the same
-/// size. The shared Spec owns each size's height, inset and type role.
+/// A Tabs' size, relative to Density: the eight control steps, `ThreeXs` to
+/// `TwoXl` (`Sm` by default), level with a Button or field of the same size.
+/// The shared Spec owns each size's height, inset and type role.
 pub type TabsSize = tabs_spec::Size;
 
 /// How a Tabs draws its selection: `Underline` (default) or the quiet `Text`.
@@ -85,7 +85,7 @@ pub struct Tabs {
     axis: Axis,
     disabled: bool,
     size: TabsSize,
-    variant: TabsVariant,
+    variant: Option<TabsVariant>,
     list_only: bool,
     fill: bool,
     leading: Option<AnyElement>,
@@ -110,7 +110,7 @@ impl Tabs {
             axis: Axis::Horizontal,
             disabled: false,
             size: TabsSize::Sm,
-            variant: TabsVariant::Underline,
+            variant: None,
             list_only: false,
             fill: false,
             leading: None,
@@ -135,7 +135,7 @@ impl Tabs {
     /// list with the active tab on a selected surface, or the quiet `Text`,
     /// where only the active label's ink and weight change.
     pub fn variant(mut self, variant: TabsVariant) -> Self {
-        self.variant = variant;
+        self.variant = Some(variant);
         self
     }
 
@@ -210,24 +210,29 @@ impl RenderOnce for Tabs {
         // The Spec owns the rows, the gap, the list and trigger heights, each
         // size's trigger inset and type role, the panel inset and how a filled
         // Tabs gives the panel the height left, the same as the web recipe.
+        let variant = self.variant.unwrap_or(if appearance.quiet_defaults() { TabsVariant::Text } else { TabsVariant::Underline });
         let slots = tabs_spec::resolve(tabs_spec::Props {
             size: self.size,
             fill: if self.fill { tabs_spec::Fill::True } else { tabs_spec::Fill::False },
-            variant: self.variant,
+            variant,
             orientation: if horizontal {
                 tabs_spec::Orientation::Horizontal
             } else {
                 tabs_spec::Orientation::Vertical
             },
         });
-        let quiet = self.variant == TabsVariant::Text;
+        let quiet = variant == TabsVariant::Text;
         let spatial = appearance.spatial();
         // The web holds each trigger to its step's control height exactly.
         let trigger_height = match self.size {
+            TabsSize::ThreeXs => spatial.control_height_3xs(),
+            TabsSize::TwoXs => spatial.control_height_2xs(),
             TabsSize::Xs => spatial.control_height_xs(),
             TabsSize::Sm => spatial.control_height_sm(),
             TabsSize::Md => spatial.control_height_md(),
             TabsSize::Lg => spatial.control_height_lg(),
+            TabsSize::Xl => spatial.control_height_xl(),
+            TabsSize::TwoXl => spatial.control_height_2xl(),
         };
         let rule = appearance
             .system

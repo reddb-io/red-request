@@ -194,7 +194,7 @@ pub struct Badge {
     id: ElementId,
     label: SharedString,
     tone: Tone,
-    variant: BadgeVariant,
+    variant: Option<BadgeVariant>,
     size: BadgeSize,
     series: Option<SeriesRole>,
     mono: bool,
@@ -212,7 +212,7 @@ impl Badge {
             id: id.into(),
             label: label.into(),
             tone: Tone::Neutral,
-            variant: BadgeVariant::Tinted,
+            variant: None,
             size: BadgeSize::Sm,
             series: None,
             mono: false,
@@ -246,7 +246,7 @@ impl Badge {
 
     /// Sets how strongly the badge is drawn.
     pub fn variant(mut self, variant: BadgeVariant) -> Self {
-        self.variant = variant;
+        self.variant = Some(variant);
         self
     }
 }
@@ -255,29 +255,43 @@ impl RenderOnce for Badge {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let appearance = &self.appearance;
         let palette = appearance.palette();
+        // Quiet by default at Tiny in the Application Theme: a toned badge keeps
+        // its ink on the shared muted fill, a neutral one is its ink alone.
+        let variant = self.variant.unwrap_or(match (appearance.quiet_defaults(), self.tone) {
+            (false, _) => BadgeVariant::Tinted,
+            (true, Tone::Neutral) => BadgeVariant::Text,
+            (true, _) => BadgeVariant::Neutral,
+        });
         // The quiet fill every `Neutral` badge shares, whatever its tone.
         let muted = colors(appearance, Tone::Neutral).surface.gpui();
         let colors = colors(appearance, self.tone);
         let foreground = colors.foreground.gpui();
         let transparent = transparent_black();
-        let (surface, ink, border) = match (self.series, self.variant) {
+        let (surface, ink, border) = match (self.series, variant) {
             (Some(series), variant) => {
                 let hue = appearance.series_color(series).gpui();
                 let canvas = palette.canvas.gpui();
                 let ink = palette.ink.gpui();
+                // Series hues are drawn for >=3:1 marks, not text. The Theme's
+                // series text holds 4.5:1 on the tint, and the web draws every
+                // emphasis that sets series-coloured copy on a quiet ground
+                // (tinted, neutral, text) in it; an older export steps the hue
+                // toward the ink on that ground instead.
+                let series_text = |ground| {
+                    appearance
+                        .series_text_color(series)
+                        .map_or_else(|| readable(hue, ink, ground), |text| text.gpui())
+                };
                 match variant {
                     BadgeVariant::Tinted => {
                         let mut tint = hue;
                         tint.a *= SERIES_TINT;
-                        // Series hues are drawn for >=3:1 marks, not text: the
-                        // label steps toward the ink until it reads on the tint.
-                        let ground = mix(canvas, hue, SERIES_TINT);
-                        (tint, readable(hue, ink, ground), transparent)
+                        (tint, series_text(mix(canvas, hue, SERIES_TINT)), transparent)
                     }
                     BadgeVariant::Filled => (hue, palette.canvas.gpui(), transparent),
                     BadgeVariant::Outline => (transparent, readable(hue, ink, canvas), hue),
-                    BadgeVariant::Neutral => (muted, readable(hue, ink, muted), transparent),
-                    BadgeVariant::Text => (transparent, readable(hue, ink, canvas), transparent),
+                    BadgeVariant::Neutral => (muted, series_text(muted), transparent),
+                    BadgeVariant::Text => (transparent, series_text(canvas), transparent),
                 }
             }
             (None, BadgeVariant::Tinted) => (colors.surface.gpui(), foreground, transparent),
@@ -300,7 +314,7 @@ impl RenderOnce for Badge {
         // size's height and inline padding, the same as the web recipe.
         let slots = badge_spec::resolve(badge_spec::Props {
             size: self.size,
-            variant: match self.variant {
+            variant: match variant {
                 BadgeVariant::Tinted => badge_spec::Variant::Tinted,
                 BadgeVariant::Filled => badge_spec::Variant::Filled,
                 BadgeVariant::Outline => badge_spec::Variant::Outline,
@@ -309,8 +323,8 @@ impl RenderOnce for Badge {
             },
         });
         let role = match self.size {
-            BadgeSize::Md | BadgeSize::Lg => appearance.label_role(),
-            BadgeSize::Sm | BadgeSize::Xs => TextRole::Caption,
+            BadgeSize::Md | BadgeSize::Lg | BadgeSize::Xl | BadgeSize::TwoXl => appearance.label_role(),
+            BadgeSize::ThreeXs | BadgeSize::TwoXs | BadgeSize::Xs | BadgeSize::Sm => TextRole::Caption,
         };
         slots
             .root
@@ -354,7 +368,10 @@ mod tests {
             ] {
                 let hue = tokens.series_color(scheme, role).gpui();
                 let tint = mix(canvas, hue, SERIES_TINT);
-                let tinted = contrast(readable(hue, ink, tint), tint);
+                let label = tokens
+                    .series_text_color(scheme, role)
+                    .map_or_else(|| readable(hue, ink, tint), |text| text.gpui());
+                let tinted = contrast(label, tint);
                 let outline = contrast(readable(hue, ink, canvas), canvas);
                 assert!(tinted >= TEXT_CONTRAST, "{scheme:?} {role:?} tinted {tinted:.2}");
                 assert!(outline >= TEXT_CONTRAST, "{scheme:?} {role:?} outline {outline:.2}");

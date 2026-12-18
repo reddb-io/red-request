@@ -24,7 +24,7 @@ pub struct Disclosure {
     label: SharedString,
     open: Option<bool>,
     disabled: bool,
-    variant: DisclosureVariant,
+    variant: Option<DisclosureVariant>,
     content: Option<AnyElement>,
     on_open_change: Option<OpenChange>,
 }
@@ -43,7 +43,7 @@ impl Disclosure {
             label: label.into(),
             open: None,
             disabled: false,
-            variant: DisclosureVariant::Framed,
+            variant: None,
             content: None,
             on_open_change: None,
         }
@@ -63,7 +63,7 @@ impl Disclosure {
 
     /// Sets how the region is drawn: `Framed` (default) or the quiet `Flush`.
     pub fn variant(mut self, variant: DisclosureVariant) -> Self {
-        self.variant = variant;
+        self.variant = Some(variant);
         self
     }
 
@@ -101,8 +101,9 @@ impl RenderOnce for Disclosure {
             .gpui();
         // The Spec owns the flush header's row height, eyebrow role, muted ink
         // and missing inset, and the panel's inset, the same as the web recipe.
-        let slots = disclosure_spec::resolve(disclosure_spec::Props { variant: self.variant });
-        let flush = self.variant == DisclosureVariant::Flush;
+        let variant = self.variant.unwrap_or(if appearance.quiet_defaults() { DisclosureVariant::Flush } else { DisclosureVariant::Framed });
+        let slots = disclosure_spec::resolve(disclosure_spec::Props { variant });
+        let flush = variant == DisclosureVariant::Flush;
         let ink = appearance.palette().ink.gpui();
         let icon = if open {
             IconName::ChevronUp

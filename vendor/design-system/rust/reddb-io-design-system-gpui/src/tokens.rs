@@ -128,6 +128,34 @@ pub struct Palette {
     pub(crate) icon_action: Option<IconActionColors>,
     pub(crate) scrim: Option<Color>,
     pub(crate) feedback: Option<FeedbackPalette>,
+    // The text ladder around `ink` and `muted`. An export from before the
+    // ladder omits them; the accessors below fall back to the nearest rung.
+    pub(crate) ink_strong: Option<Color>,
+    pub(crate) ink_secondary: Option<Color>,
+    pub(crate) ink_faint: Option<Color>,
+    pub(crate) ink_disabled: Option<Color>,
+}
+
+impl Palette {
+    /// Text that must lead (a title): above `ink`.
+    pub fn ink_strong(&self) -> Color {
+        self.ink_strong.unwrap_or(self.ink)
+    }
+
+    /// Supporting copy a step under `ink`, at least 4.5:1 on every surface.
+    pub fn ink_secondary(&self) -> Color {
+        self.ink_secondary.unwrap_or(self.muted)
+    }
+
+    /// A gutter or a placeholder: at least 3:1 on the base and raised surfaces.
+    pub fn ink_faint(&self) -> Color {
+        self.ink_faint.unwrap_or(self.muted)
+    }
+
+    /// A disabled label, exempt from contrast (WCAG 1.4.3).
+    pub fn ink_disabled(&self) -> Color {
+        self.ink_disabled.unwrap_or(self.muted)
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -194,6 +222,9 @@ pub(crate) struct TypeWeights {
     pub heading: f32,
     pub title: f32,
     pub label: f32,
+    /// The DS-local step between medium and bold. Absent in an older export.
+    #[serde(default)]
+    pub semibold: Option<f32>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -344,6 +375,13 @@ struct Palettes {
 struct SeriesColors {
     light: [Color; 7],
     dark: [Color; 7],
+}
+
+/// Copy on a categorical tint, one per categorical position (not Highlight).
+#[derive(Deserialize)]
+struct SeriesTextColors {
+    light: [Color; 6],
+    dark: [Color; 6],
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -503,6 +541,8 @@ pub(crate) struct Tokens {
     palettes: Palettes,
     measure_colors: Option<MeasurePalettes>,
     series_colors: Option<SeriesColors>,
+    #[serde(default)]
+    series_text_colors: Option<SeriesTextColors>,
     spacing: Densities<Spacing>,
     spatial_roles: Option<Densities<SpatialRoles>>,
     motion: Option<Motions>,
@@ -709,6 +749,21 @@ impl Tokens {
         )
     }
 
+    /// Copy on a categorical role's tint, held to 4.5:1 on it. `None` for
+    /// Highlight and in an export older than the role.
+    pub(crate) fn series_text_color(&self, scheme: Scheme, role: SeriesRole) -> Option<Color> {
+        if matches!(role, SeriesRole::Highlight) {
+            return None;
+        }
+        self.series_text_colors.as_ref().map(|colors| {
+            let palette = match scheme {
+                Scheme::Light => &colors.light,
+                Scheme::Dark => &colors.dark,
+            };
+            palette[role as usize]
+        })
+    }
+
     pub fn spacing(&self, density: Density) -> Spacing {
         self.spacing.get(density)
     }
@@ -806,7 +861,7 @@ mod tests {
         assert!(!bundle.themes[0].mode.is_dark());
         assert!(bundle.themes[1].mode.is_dark());
         let (light, dark) = match bundle.source.direction {
-            crate::ThemeDirection::Application => (0xffffffff, 0x12141bff),
+            crate::ThemeDirection::Application => (0xffffffff, 0x141417ff),
             crate::ThemeDirection::Marketing => (0xf4f5f7ff, 0x07080aff),
         };
         assert_eq!(tokens.palette(Scheme::Light).canvas.0, light);

@@ -119,7 +119,7 @@ pub struct Button {
     appearance: Appearance,
     id: ElementId,
     label: SharedString,
-    variant: ButtonVariant,
+    variant: Option<ButtonVariant>,
     tone: Tone,
     size: Option<ControlSize>,
     block: bool,
@@ -149,7 +149,7 @@ impl Button {
             appearance: appearance.clone(),
             id: id.into(),
             label: label.into(),
-            variant: ButtonVariant::Secondary,
+            variant: None,
             tone: Tone::Neutral,
             size: None,
             block: false,
@@ -163,7 +163,7 @@ impl Button {
     }
 
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
-        self.variant = variant;
+        self.variant = Some(variant);
         self
     }
 
@@ -226,7 +226,13 @@ impl RenderOnce for Button {
         let a = &self.appearance.for_app(cx);
         let s = a.spatial();
         let height = a.control_height(self.size);
-        let quiet = self.variant == ButtonVariant::Text;
+        // At `xs` and below, a Button with no emphasis is a bare text action when
+        // the region is quiet (Tiny in the Application Theme); explicit wins.
+        let variant = self.variant.unwrap_or_else(|| {
+            let small = matches!(self.size.unwrap_or(a.control_size()), ControlSize::ThreeXs | ControlSize::TwoXs | ControlSize::Xs);
+            if a.quiet_defaults() && small { ButtonVariant::Text } else { ButtonVariant::Secondary }
+        });
+        let quiet = variant == ButtonVariant::Text;
         // The Spec's text emphasis keeps only a minimal inline inset.
         let inset = if quiet { s.gap_sm() } else { a.inset_for(self.size) };
         let (role, glyph) = match self.size.unwrap_or(a.control_size()) {
@@ -241,7 +247,7 @@ impl RenderOnce for Button {
         let inactive = self.disabled || self.loading;
         let focus_color = a.workspace_colors().focus.gpui();
         let (bg, fg, border, hover_bg, hover_fg, hover_border) =
-            resolve_button_colors(a, self.variant, self.tone, false);
+            resolve_button_colors(a, variant, self.tone, false);
 
         let mut el = div()
             .id(self.id.clone())
@@ -287,7 +293,7 @@ impl RenderOnce for Button {
             .border_color(if hot { hover_border } else { border })
             .bg(if hot { hover_bg } else { bg });
         el = target.text_color(if hot { hover_fg } else { fg })
-            .child(motion.face(a, face, !matches!(self.variant, ButtonVariant::Ghost | ButtonVariant::Text)));
+            .child(motion.face(a, face, !matches!(variant, ButtonVariant::Ghost | ButtonVariant::Text)));
         if !inactive && let Some(handler) = self.on_click {
             el = el
                 .tab_index(0)

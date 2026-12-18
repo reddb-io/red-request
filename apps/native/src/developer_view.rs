@@ -1,11 +1,10 @@
 use super::{Desktop, section_label};
 use crate::developer_console::{Level, Source};
 use reddb_design_system_gpui::{
-    ControlSize,
-    base::{
-        Badge, BadgeSize, StatusIndicator, ToggleGroup, ToggleGroupVariant, ToggleOption, Tone,
-    },
-    gpui::{component::IconName, prelude::FluentBuilder as _, *},
+    IconName as DsIcon,
+    app::{StatusBar, StatusBarItem},
+    base::{IconButton, StatusIndicator, ToggleGroup, ToggleGroupVariant, ToggleOption, Tone},
+    gpui::{component::Icon, prelude::FluentBuilder as _, *},
 };
 
 impl Desktop {
@@ -17,106 +16,103 @@ impl Desktop {
             .iter()
             .filter(|entry| entry.event.level == Level::Error)
             .count();
-        let mut bar = div()
-            .h(t.row())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(t.sp.gap_md))
-            .px(px(t.sp.inset_sm))
-            .border_t_1()
-            .border_color(t.border)
-            .bg(t.canvas)
-            .child(
-                self.command("developer-toggle", "Developer")
-                    .tooltip(if self.developer.open {
-                        "Close developer console"
-                    } else {
-                        "Open developer console"
-                    })
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.developer.open = !app.developer.open;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Badge::new(
-                    &self.skin,
-                    "developer-count",
-                    self.developer.entries.len().to_string(),
-                )
-                .size(BadgeSize::Xs),
-            )
-            .when(errors > 0, |bar| {
-                bar.child(
-                    Badge::new(&self.skin, "developer-errors", format!("{errors} errors"))
-                        .size(BadgeSize::Xs)
-                        .tone(Tone::Danger),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(t.sp.inset_sm))
-                    .child(self.quiet(self.status.clone()).truncate()),
-            );
         let filter = match self.developer.filter {
             None => "all",
             Some(Source::App) => "app",
             Some(Source::Reddb) => "reddb",
         };
-        bar = bar
-            .child(
-                ToggleGroup::new(
-                    &self.skin,
-                    "developer-filter",
-                    "Event source",
-                    [
-                        ToggleOption::new("all", "All"),
-                        ToggleOption::new("app", "App"),
-                        ToggleOption::new("reddb", "RedDB"),
-                    ],
+        let owner = cx.entity().downgrade();
+        let mut bar = StatusBar::new(&self.skin, "developer-bar")
+            .label("Developer console")
+            .item(
+                StatusBarItem::new(
+                    "developer",
+                    format!("Developer {}", self.developer.entries.len()),
                 )
-                .variant(ToggleGroupVariant::Filled)
-                .label_hidden(true)
-                .size(ControlSize::Sm)
-                .value(filter)
-                .on_change(cx.listener(|app, value: &SharedString, _, cx| {
-                    app.developer.set_filter(match value.as_ref() {
-                        "app" => Some(Source::App),
-                        "reddb" => Some(Source::Reddb),
-                        _ => None,
-                    });
-                    cx.notify();
-                })),
+                .description(if self.developer.open {
+                    "Close developer console"
+                } else {
+                    "Open developer console"
+                })
+                .interactive()
+                .selected(self.developer.open),
             )
-            .child(
-                self.command("developer-clear", "Clear")
-                    .disabled(self.developer.entries.is_empty())
+            .when(errors > 0, |bar| {
+                bar.item(
+                    StatusBarItem::new("errors", format!("{errors} errors")).tone(Tone::Danger),
+                )
+            })
+            .item(StatusBarItem::new("status", self.status.clone()))
+            .on_select(move |id, _, cx| {
+                if id.as_ref() == "developer" {
+                    let _ = owner.update(cx, |app, cx| {
+                        app.developer.open = !app.developer.open;
+                        cx.notify();
+                    });
+                }
+            });
+        let controls = bar.controls();
+        bar = bar.control_end(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.sp.gap_md))
+                .child(
+                    ToggleGroup::new(
+                        &controls,
+                        "developer-filter",
+                        "Event source",
+                        [
+                            ToggleOption::new("all", "All"),
+                            ToggleOption::new("app", "App"),
+                            ToggleOption::new("reddb", "RedDB"),
+                        ],
+                    )
+                    .variant(ToggleGroupVariant::Filled)
+                    .label_hidden(true)
+                    .value(filter)
+                    .on_change(cx.listener(
+                        |app, value: &SharedString, _, cx| {
+                            app.developer.set_filter(match value.as_ref() {
+                                "app" => Some(Source::App),
+                                "reddb" => Some(Source::Reddb),
+                                _ => None,
+                            });
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    IconButton::new(
+                        &controls,
+                        "developer-clear",
+                        "Clear developer console",
+                        Icon::from(DsIcon::Trash),
+                    )
                     .tooltip("Clear developer console")
+                    .disabled(self.developer.entries.is_empty())
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.developer.clear();
                         cx.notify();
                     })),
-            )
-            .child(
-                self.icon_button(
-                    "developer-expand",
-                    "Toggle developer console",
-                    (if self.developer.open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronUp
-                    })
-                    .into(),
-                    false,
                 )
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.developer.open = !app.developer.open;
-                    cx.notify();
-                })),
-            );
+                .child(
+                    IconButton::new(
+                        &controls,
+                        "developer-expand",
+                        "Toggle developer console",
+                        Icon::from(if self.developer.open {
+                            DsIcon::ChevronDown
+                        } else {
+                            DsIcon::ChevronUp
+                        }),
+                    )
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.developer.open = !app.developer.open;
+                        cx.notify();
+                    })),
+                ),
+        );
         div()
             .flex()
             .flex_col()

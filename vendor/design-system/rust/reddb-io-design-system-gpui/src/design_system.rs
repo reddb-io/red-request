@@ -161,6 +161,17 @@ impl BrandAssets {
 pub struct WorkspaceColors {
     pub edge: Color,
     pub focus: Color,
+    /// A control's edge at rest where its fill identifies it (a filled Input);
+    /// `edge` returns under the pointer or with focus. See [Self::edge_subtle].
+    #[serde(default)]
+    edge_subtle: Option<Color>,
+}
+
+impl WorkspaceColors {
+    /// The quiet resting edge of a filled control, or `edge` where the export has none.
+    pub fn edge_subtle(&self) -> Color {
+        self.edge_subtle.unwrap_or(self.edge)
+    }
 }
 
 #[derive(Deserialize)]
