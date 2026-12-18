@@ -16,7 +16,7 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:reddb-io-design-system-gpui"]
+desktop = ["dep:reddb-io-design-system-gpui", "dep:mimalloc"]
 cloud-staging = []
 
 [dependencies]
@@ -26,15 +26,16 @@ argon2 = "0.5"
 base64 = "0.22"
 directories = "6"
 getrandom = "0.4"
+mimalloc = { version = "0.1", optional = true }
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent"] }
 openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
 reddb-io-client = { version = "=1.52.0", features = ["redwire-tls"] }
-reddb-io-design-system-gpui = { path = "vendor/design-system/rust/reddb-io-design-system-gpui", optional = true }
+reddb-io-design-system-gpui = { path = "vendor/design-system/rust/reddb-io-design-system-gpui", features = ["gpui-fast"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 subtle = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "io-util", "net", "time", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "fs", "io-util", "net", "time", "macros"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 x509-parser = "0.18"

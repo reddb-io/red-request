@@ -1,4 +1,4 @@
-use super::{BORDER, CANVAS, CONTROL, Desktop, FAINT, INK, MUTED, PANE, POSITIVE, section_label};
+use super::{Desktop, section_label};
 use crate::developer_console::{Level, Source};
 use reddb_design_system_gpui::gpui::{
     component::{
@@ -10,10 +10,10 @@ use reddb_design_system_gpui::gpui::{
 };
 
 const MONO: &str = "Cascadia Code";
-const ERROR: u32 = 0xf87171;
 
 impl Desktop {
     pub(super) fn developer_panel(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let t = self.tones();
         let errors = self
             .developer
             .entries
@@ -28,8 +28,8 @@ impl Desktop {
             .gap_1()
             .px_2()
             .border_t_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(CANVAS))
+            .border_color(t.border)
+            .bg(t.canvas)
             .child(
                 self.command("developer-toggle", "Developer")
                     .accessibility_label(if self.developer.open {
@@ -50,7 +50,7 @@ impl Desktop {
                 bar.child(
                     div()
                         .text_size(px(10.))
-                        .text_color(rgb(ERROR))
+                        .text_color(t.danger)
                         .flex_none()
                         .child(format!("{errors} errors")),
                 )
@@ -70,7 +70,7 @@ impl Desktop {
             bar = bar.child(
                 self.command(id, label)
                     .when(self.developer.filter == filter, |button| {
-                        button.bg(rgb(CONTROL))
+                        button.bg(t.control)
                     })
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.developer.set_filter(filter);
@@ -117,6 +117,7 @@ impl Desktop {
     }
 
     fn developer_body(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let t = self.tones();
         let mut list = div()
             .id("developer-entries")
             .size_full()
@@ -135,29 +136,29 @@ impl Desktop {
         for entry in entries {
             let id = entry.id;
             let color = match entry.event.level {
-                Level::Info => POSITIVE,
-                Level::Warn => 0xfbbf24,
-                Level::Error => ERROR,
+                Level::Info => t.positive,
+                Level::Warn => t.caution,
+                Level::Error => t.danger,
             };
             let row = div()
                 .w_full()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().size(px(5.)).flex_none().rounded_full().bg(rgb(color)))
+                .child(div().size(px(5.)).flex_none().rounded_full().bg(color))
                 .child(
                     div()
                         .w(px(35.))
                         .flex_none()
                         .font_family(MONO)
-                        .text_color(rgb(FAINT))
+                        .text_color(t.faint)
                         .child(entry.time.clone()),
                 )
                 .child(
                     div()
                         .w(px(40.))
                         .flex_none()
-                        .text_color(rgb(MUTED))
+                        .text_color(t.muted)
                         .child(entry.event.source.label()),
                 )
                 .child(
@@ -165,14 +166,14 @@ impl Desktop {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(rgb(INK))
+                        .text_color(t.ink)
                         .child(entry.event.action.clone()),
                 )
                 .child(
                     div()
                         .flex_none()
                         .font_family(MONO)
-                        .text_color(rgb(MUTED))
+                        .text_color(t.muted)
                         .child(entry.event.metrics.clone()),
                 );
             list = list.child(
@@ -184,7 +185,7 @@ impl Desktop {
                     .px_2()
                     .rounded_none()
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(t.border)
                     .text_size(px(10.))
                     .accessibility_label(format!(
                         "{} {}",
@@ -192,7 +193,7 @@ impl Desktop {
                         entry.event.action
                     ))
                     .when(self.developer.selected == Some(id), |button| {
-                        button.bg(rgb(CONTROL))
+                        button.bg(t.control)
                     })
                     .child(row)
                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -215,7 +216,7 @@ impl Desktop {
                         .px_2()
                         .h(px(26.))
                         .border_b_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(t.border)
                         .child(self.quiet(entry.event.source.label()).flex_none())
                         .child(
                             div()
@@ -248,16 +249,16 @@ impl Desktop {
                         .min_h_0()
                         .overflow_y_scroll()
                         .p_2()
-                        .child(section_label("DETAILS").pb_1())
+                        .child(section_label(t, "DETAILS").pb_1())
                         .child(
                             div()
-                                .bg(rgb(CANVAS))
+                                .bg(t.canvas)
                                 .rounded_md()
                                 .p_2()
                                 .text_size(px(11.))
                                 .line_height(px(17.))
                                 .font_family(MONO)
-                                .text_color(rgb(MUTED))
+                                .text_color(t.muted)
                                 .child(entry.event.detail.clone()),
                         ),
                 )
@@ -275,14 +276,14 @@ impl Desktop {
             .flex_none()
             .min_w_0()
             .border_t_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(PANE))
+            .border_color(t.border)
+            .bg(t.pane)
             .child(
                 div()
                     .w(relative(0.43))
                     .min_w_0()
                     .border_r_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(t.border)
                     .child(list),
             )
             .child(div().flex_1().min_w_0().child(details))

@@ -2,10 +2,8 @@ use anyhow::{Context as _, Result, ensure};
 use red_request_native::http::Response;
 use serde_json::Value;
 
-use super::{
-    BORDER, BRAND, CANVAS, CONTROL, Desktop, FAINT, INK, MUTED, PANE, POSITIVE, section_label,
-};
-use crate::{ResponseMode, ResponseTab};
+use super::{Desktop, section_label};
+use crate::{ResponseMode, ResponseTab, tones::Tones};
 use reddb_design_system_gpui::gpui::{
     component::{
         Disableable as _,
@@ -20,12 +18,13 @@ const MONO: &str = "Cascadia Code";
 
 impl Desktop {
     pub(super) fn response_panel(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.tones();
         let panel = div()
             .size_full()
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(rgb(CANVAS));
+            .bg(t.canvas);
         let selected = self.current.as_ref().map(|editor| editor.id);
         let result = selected.and_then(|id| self.responses.get(&id));
         let mut status = div()
@@ -36,8 +35,8 @@ impl Desktop {
             .gap_2()
             .px_3()
             .border_b_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(CANVAS));
+            .border_color(t.border)
+            .bg(t.canvas);
         let Some(result) = result else {
             let sending = self.sending.is_some() && self.sending == selected;
             return panel.child(status.child(self.quiet("Response"))).child(
@@ -55,11 +54,11 @@ impl Desktop {
         };
         if let Ok(response) = &result.result {
             let color = if response.status.is_success() {
-                POSITIVE
+                t.positive
             } else if response.status.is_redirection() {
-                0xfbbf24
+                t.caution
             } else {
-                0xf87171
+                t.danger
             };
             status =
                 status
@@ -68,7 +67,7 @@ impl Desktop {
                             .font_family(MONO)
                             .text_size(px(11.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(color))
+                            .text_color(color)
                             .truncate()
                             .child(response.status.to_string()),
                     )
@@ -77,7 +76,7 @@ impl Desktop {
                     .child(div().flex_1())
                     .child(
                         self.command("copy-response", "Copy")
-                            .bg(rgb(CONTROL))
+                            .bg(t.control)
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 if let Some(response) = selected
                                     .and_then(|id| app.responses.get(&id))
@@ -92,7 +91,7 @@ impl Desktop {
                     .when(!response.body.is_empty(), |bar| {
                         bar.child(
                             self.command("save-response", "Save")
-                                .bg(rgb(CONTROL))
+                                .bg(t.control)
                                 .on_click(cx.listener(|app, _, window, cx| {
                                     app.save_response_body(window, cx)
                                 })),
@@ -102,7 +101,7 @@ impl Desktop {
             status = status.child(
                 div()
                     .text_size(px(11.))
-                    .text_color(rgb(0xf87171))
+                    .text_color(t.danger)
                     .child("Request failed"),
             );
         }
@@ -114,8 +113,8 @@ impl Desktop {
             .gap_1()
             .p_1()
             .border_r_1()
-            .border_color(rgb(BORDER))
-            .child(section_label("REQUEST").px_1());
+            .border_color(t.border)
+            .child(section_label(t, "REQUEST").px_1());
         for (tab, key, label) in [
             (ResponseTab::Request, "sent-request", "Request"),
             (ResponseTab::Body, "response-body", "Body"),
@@ -124,17 +123,14 @@ impl Desktop {
             (ResponseTab::Tls, "response-tls", "TLS"),
         ] {
             if tab == ResponseTab::Body {
-                nav = nav.child(section_label("RESPONSE").px_1().pt_1());
+                nav = nav.child(section_label(t, "RESPONSE").px_1().pt_1());
             }
             let active = self.response_tab == tab;
             nav = nav.child(
                 self.command(key, label)
                     .justify_start()
                     .when(active, |button| {
-                        button
-                            .bg(rgb(CONTROL))
-                            .border_l_1()
-                            .border_color(rgb(BRAND))
+                        button.bg(t.control).border_l_1().border_color(t.brand)
                     })
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.response_tab = tab;
@@ -153,7 +149,7 @@ impl Desktop {
             (_, Err(error)) => div()
                 .p_3()
                 .text_size(px(12.))
-                .text_color(rgb(0xf87171))
+                .text_color(t.danger)
                 .child(error.to_string()),
         };
         panel.child(status).child(
@@ -189,10 +185,16 @@ impl Desktop {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(std::env::temp_dir);
         let picker = cx.prompt_for_new_path(&folder, Some(name));
+        let runtime = self.runtime.clone();
         cx.spawn_in(window, async move |owner, cx| {
             let result = async {
                 if let Some(path) = picker.await.context("Save dialog was interrupted")?? {
-                    std::fs::write(path, bytes).context("Save response")?;
+                    // Write off the UI thread so a slow disk never stalls a frame.
+                    runtime
+                        .spawn(tokio::fs::write(path, bytes))
+                        .await
+                        .context("Save response")?
+                        .context("Save response")?;
                 }
                 Ok(())
             }
@@ -203,6 +205,7 @@ impl Desktop {
     }
 
     fn response_headers(&self, response: &Response, cx: &mut Context<Self>) -> Div {
+        let t = self.tones();
         let label = if self.response_headers_open {
             "▾  Headers"
         } else {
@@ -215,7 +218,7 @@ impl Desktop {
             .min_w_0()
             .rounded_md()
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(t.border)
             .child(
                 div()
                     .flex()
@@ -227,7 +230,7 @@ impl Desktop {
                                 cx.notify();
                             })),
                     )
-                    .child(section_label(response.headers.len().to_string())),
+                    .child(section_label(t, response.headers.len().to_string())),
             );
         if self.response_headers_open {
             let mut entries: Vec<_> = response.headers.iter().collect();
@@ -240,9 +243,10 @@ impl Desktop {
                     .overflow_y_scroll()
                     .px_2()
                     .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(t.border)
                     .children(entries.into_iter().map(|(name, value)| {
                         response_row(
+                            t,
                             name.as_str(),
                             String::from_utf8_lossy(value.as_bytes()).into_owned(),
                         )
@@ -253,6 +257,7 @@ impl Desktop {
     }
 
     fn response_body(&self, response: &Response, cx: &mut Context<Self>) -> Div {
+        let t = self.tones();
         let mut area = div()
             .size_full()
             .min_h_0()
@@ -356,7 +361,7 @@ impl Desktop {
                     )
                     .child(
                         self.command("save-response-variable", "Save var")
-                            .bg(rgb(CONTROL))
+                            .bg(t.control)
                             .disabled(!can_save)
                             .on_click(cx.listener(|app, _, window, cx| {
                                 app.save_response_variable(window, cx)
@@ -382,12 +387,10 @@ impl Desktop {
         active: bool,
         cx: &mut Context<Self>,
     ) -> Button {
+        let t = self.tones();
         self.command(id, label)
             .when(active, |button| {
-                button
-                    .bg(rgb(CONTROL))
-                    .border_b_1()
-                    .border_color(rgb(BRAND))
+                button.bg(t.control).border_b_1().border_color(t.brand)
             })
             .on_click(cx.listener(move |app, _, _, cx| {
                 app.response_mode = mode;
@@ -436,6 +439,7 @@ impl Desktop {
     }
 
     fn raw_body(&self, bytes: &[u8], cx: &Context<Self>) -> Div {
+        let t = self.tones();
         let text = String::from_utf8_lossy(bytes);
         let needle = self.response_search.read(cx).value().to_lowercase();
         let mut matches = text
@@ -449,6 +453,7 @@ impl Desktop {
         let mut rows = body_scroll("response-raw-lines");
         for (index, line) in matches.by_ref().take(DISPLAY_LIMIT) {
             rows = rows.child(code_row(
+                t,
                 (index + 1).to_string(),
                 line.chars().take(8192).collect::<String>(),
             ));
@@ -460,6 +465,7 @@ impl Desktop {
     }
 
     fn hex_body(&self, bytes: &[u8]) -> Div {
+        let t = self.tones();
         let mut rows = body_scroll("response-hex-lines");
         for (index, chunk) in bytes.chunks(16).take(DISPLAY_LIMIT).enumerate() {
             let hex = chunk
@@ -478,6 +484,7 @@ impl Desktop {
                 })
                 .collect();
             rows = rows.child(code_row(
+                t,
                 format!("{:06x}", index * 16),
                 format!("{hex:<47}   {ascii}"),
             ));
@@ -489,7 +496,9 @@ impl Desktop {
     }
 
     fn json_tree(&self, value: &Value, cx: &mut Context<Self>) -> Div {
+        let t = self.tones();
         let mut tree = JsonTree {
+            tones: t,
             rows: Vec::new(),
             toggles: &self.tree_toggles,
             limited: false,
@@ -540,7 +549,7 @@ impl Desktop {
             }
             if !key.is_empty() {
                 let key = if is_parent { key } else { format!("{key}:") };
-                line = line.child(div().text_color(rgb(MUTED)).child(key));
+                line = line.child(div().text_color(t.muted).child(key));
             }
             line = line.child(
                 Button::new(format!("pick-json-{path}"))
@@ -551,7 +560,7 @@ impl Desktop {
                         div()
                             .font_family(MONO)
                             .text_size(px(11.))
-                            .text_color(rgb(color))
+                            .text_color(color)
                             .child(summary),
                     )
                     .accessibility_label(format!("Use JSON value {path}"))
@@ -569,6 +578,7 @@ impl Desktop {
     }
 
     fn response_insights(&self, response: &Response) -> Div {
+        let t = self.tones();
         let mut list = div()
             .id("insights-list")
             .size_full()
@@ -577,12 +587,12 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap_2();
-        for (title, detail, value, color) in response_insights(response) {
+        for (title, detail, value, color) in response_insights(t, response) {
             let card = div()
                 .border_1()
-                .border_color(rgb(color))
+                .border_color(color)
                 .rounded_md()
-                .bg(rgb(PANE))
+                .bg(t.pane)
                 .p_2()
                 .flex()
                 .items_start()
@@ -594,7 +604,7 @@ impl Desktop {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(section_label(title))
+                        .child(section_label(t, title))
                         .child(self.quiet(detail)),
                 )
                 .when_some(value, |card, value| {
@@ -604,8 +614,8 @@ impl Desktop {
                             .max_w(relative(0.45))
                             .font_family(MONO)
                             .text_size(px(10.))
-                            .text_color(rgb(MUTED))
-                            .bg(rgb(CONTROL))
+                            .text_color(t.muted)
+                            .bg(t.control)
                             .rounded_sm()
                             .px_1()
                             .child(value),
@@ -617,6 +627,7 @@ impl Desktop {
     }
 
     fn response_timings(&self, response: &Response) -> Div {
+        let t = self.tones();
         let read_body = response.elapsed.saturating_sub(response.headers_elapsed);
         let ratio = if response.elapsed.is_zero() {
             1.0
@@ -635,17 +646,19 @@ impl Desktop {
                     .h(px(14.))
                     .rounded_sm()
                     .overflow_hidden()
-                    .bg(rgb(POSITIVE))
-                    .child(div().h_full().w(relative(ratio)).bg(rgb(0x60a5fa))),
+                    .bg(t.positive)
+                    .child(div().h_full().w(relative(ratio)).bg(t.info)),
             )
             .child(response_row(
+                t,
                 "Response headers",
                 format_duration(response.headers_elapsed),
             ))
-            .child(response_row("Body download", format_duration(read_body)))
+            .child(response_row(t, "Body download", format_duration(read_body)))
     }
 
     fn response_tls(&self, response: &Response) -> Div {
+        let t = self.tones();
         if !response.https {
             return div()
                 .flex()
@@ -656,7 +669,7 @@ impl Desktop {
                 .child(
                     div()
                         .text_size(px(13.))
-                        .text_color(rgb(MUTED))
+                        .text_color(t.muted)
                         .child("No encryption"),
                 )
                 .child(self.quiet("Connection is plaintext — no TLS was negotiated"));
@@ -676,7 +689,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap_3()
-            .child(details_card("CONNECTION", rows));
+            .child(details_card(t, "CONNECTION", rows));
         if let Some(cert) = &response.certificate {
             let mut rows = vec![
                 ("Subject", cert.subject.clone()),
@@ -687,7 +700,7 @@ impl Desktop {
             if !cert.names.is_empty() {
                 rows.push(("SAN", cert.names.join(", ")));
             }
-            content = content.child(details_card("CERTIFICATE", rows));
+            content = content.child(details_card(t, "CERTIFICATE", rows));
         } else {
             content = content.child(self.quiet("Peer certificate metadata unavailable"));
         }
@@ -705,7 +718,7 @@ fn body_scroll(id: &'static str) -> Stateful<Div> {
         .line_height(px(18.))
 }
 
-fn code_row(number: String, line: String) -> Div {
+fn code_row(t: Tones, number: String, line: String) -> Div {
     div()
         .flex()
         .flex_none()
@@ -717,19 +730,19 @@ fn code_row(number: String, line: String) -> Div {
                 .min_w(px(33.))
                 .text_right()
                 .flex_none()
-                .text_color(rgb(FAINT))
+                .text_color(t.faint)
                 .child(number),
         )
         .child(
             div()
                 .flex_none()
                 .whitespace_nowrap()
-                .text_color(rgb(INK))
+                .text_color(t.ink)
                 .child(line),
         )
 }
 
-fn response_row(label: impl Into<SharedString>, value: String) -> Div {
+fn response_row(t: Tones, label: impl Into<SharedString>, value: String) -> Div {
     div()
         .flex()
         .items_start()
@@ -738,30 +751,30 @@ fn response_row(label: impl Into<SharedString>, value: String) -> Div {
         .font_family(MONO)
         .text_size(px(10.))
         .border_b_1()
-        .border_color(rgb(CONTROL))
+        .border_color(t.control)
         .child(
             div()
                 .w(relative(0.36))
                 .min_w_0()
                 .flex_none()
                 .truncate()
-                .text_color(rgb(MUTED))
+                .text_color(t.muted)
                 .child(label.into()),
         )
-        .child(div().flex_1().min_w_0().text_color(rgb(INK)).child(value))
+        .child(div().flex_1().min_w_0().text_color(t.ink).child(value))
 }
 
-fn details_card(title: &'static str, rows: Vec<(&'static str, String)>) -> Div {
+fn details_card(t: Tones, title: &'static str, rows: Vec<(&'static str, String)>) -> Div {
     div()
-        .bg(rgb(PANE))
+        .bg(t.pane)
         .rounded_md()
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(t.border)
         .p_2()
-        .child(section_label(title).pb_1())
+        .child(section_label(t, title).pb_1())
         .children(
             rows.into_iter()
-                .map(|(label, value)| response_row(label, value)),
+                .map(|(label, value)| response_row(t, label, value)),
         )
 }
 
@@ -784,6 +797,7 @@ fn format_size(size: usize) -> String {
 }
 
 struct JsonTree<'a> {
+    tones: Tones,
     rows: Vec<JsonRow>,
     toggles: &'a std::collections::BTreeSet<String>,
     limited: bool,
@@ -795,11 +809,12 @@ struct JsonRow {
     depth: usize,
     summary: String,
     open: Option<bool>,
-    color: u32,
+    color: Hsla,
 }
 
 impl JsonTree<'_> {
     fn visit(&mut self, value: &Value, key: String, path: String, depth: usize) {
+        let t = self.tones;
         if self.rows.len() >= DISPLAY_LIMIT {
             self.limited = true;
             return;
@@ -808,18 +823,18 @@ impl JsonTree<'_> {
         let open = depth == 0 || ((depth < 2) ^ self.toggles.contains(&path));
         if depth != 0 || !is_parent {
             let (summary, color) = match value {
-                Value::Object(map) => (format!("{{{}}}", map.len()), FAINT),
-                Value::Array(values) => (format!("[{}]", values.len()), FAINT),
+                Value::Object(map) => (format!("{{{}}}", map.len()), t.faint),
+                Value::Array(values) => (format!("[{}]", values.len()), t.faint),
                 Value::String(text) => {
                     let mut short: String = text.chars().take(240).collect();
                     if short.len() < text.len() {
                         short.push('…');
                     }
-                    (Value::String(short).to_string(), POSITIVE)
+                    (Value::String(short).to_string(), t.positive)
                 }
-                Value::Number(_) => (value.to_string(), 0xfbbf24),
-                Value::Bool(_) => (value.to_string(), 0x60a5fa),
-                Value::Null => ("null".into(), FAINT),
+                Value::Number(_) => (value.to_string(), t.caution),
+                Value::Bool(_) => (value.to_string(), t.info),
+                Value::Null => ("null".into(), t.faint),
             };
             self.rows.push(JsonRow {
                 key,
@@ -861,7 +876,10 @@ impl JsonTree<'_> {
     }
 }
 
-fn response_insights(response: &Response) -> Vec<(&'static str, String, Option<String>, u32)> {
+fn response_insights(
+    t: Tones,
+    response: &Response,
+) -> Vec<(&'static str, String, Option<String>, Hsla)> {
     let header = |name| {
         response
             .headers
@@ -873,13 +891,13 @@ fn response_insights(response: &Response) -> Vec<(&'static str, String, Option<S
             "Destination",
             response.destination.clone(),
             response.remote.map(|addr| addr.to_string()),
-            BORDER,
+            t.border,
         ),
         (
             "HTTP protocol",
             format!("{:?}", response.version),
             None,
-            BORDER,
+            t.border,
         ),
     ];
     let wait = response.headers_elapsed;
@@ -893,21 +911,21 @@ fn response_insights(response: &Response) -> Vec<(&'static str, String, Option<S
         "Dominant phase",
         slowest_phase.0.into(),
         Some(format_duration(slowest_phase.1)),
-        BORDER,
+        t.border,
     ));
     if let Some(cert) = &response.certificate {
         cards.push((
             "Remote certificate",
             format!("{} | {}", cert.subject, cert.issuer),
             cert.names.first().cloned(),
-            BORDER,
+            t.border,
         ));
         if let Some(days) = cert.days_remaining.filter(|days| *days <= 30) {
             cards.push((
                 "Certificate expires soon",
                 cert.valid_to.clone(),
                 Some(format!("{days} d")),
-                0xfbbf24,
+                t.caution,
             ));
         }
     }
@@ -916,13 +934,13 @@ fn response_insights(response: &Response) -> Vec<(&'static str, String, Option<S
             (
                 "Server error",
                 "The origin returned a 5xx response.",
-                0xf87171,
+                t.danger,
             )
         } else {
             (
                 "Client error",
                 "The origin returned a 4xx response.",
-                0xfbbf24,
+                t.caution,
             )
         };
         cards.push((
@@ -937,7 +955,7 @@ fn response_insights(response: &Response) -> Vec<(&'static str, String, Option<S
             "Redirect target",
             location,
             Some(response.status.as_u16().to_string()),
-            0xfbbf24,
+            t.caution,
         ));
     }
     if let Some(delay) = header("retry-after") {
@@ -945,7 +963,7 @@ fn response_insights(response: &Response) -> Vec<(&'static str, String, Option<S
             "Retry-After",
             "The server asked clients to wait before trying again.".into(),
             Some(delay),
-            0xfbbf24,
+            t.caution,
         ));
     }
     for (title, names) in [
@@ -973,22 +991,22 @@ fn response_insights(response: &Response) -> Vec<(&'static str, String, Option<S
             .find_map(|name| header(*name).map(|value| (*name, value)))
         {
             let color = if title == "Rate limit remaining" && value.trim() == "0" {
-                0xfbbf24
+                t.caution
             } else {
-                BORDER
+                t.border
             };
             cards.push((title, name.into(), Some(value), color));
         }
     }
     if let Some(timing) = header("server-timing") {
-        cards.push(("Server-Timing", timing, None, BORDER));
+        cards.push(("Server-Timing", timing, None, t.border));
     }
     if let Some(cache) = header("cache-control") {
         let directives = cache.to_ascii_lowercase();
         if directives.contains("no-store") || directives.contains("no-cache") {
-            cards.push(("Cache-Control", cache, None, BORDER));
+            cards.push(("Cache-Control", cache, None, t.border));
         } else if directives.contains("max-age") || directives.contains("public") {
-            cards.push(("Cacheable response", cache, None, POSITIVE));
+            cards.push(("Cacheable response", cache, None, t.positive));
         }
     }
     if response.body.len() >= 100 * 1024
@@ -1005,7 +1023,7 @@ fn response_insights(response: &Response) -> Vec<(&'static str, String, Option<S
             "Compression opportunity",
             "Large textual response arrived without Content-Encoding.".into(),
             Some(format_size(response.body.len())),
-            BORDER,
+            t.border,
         ));
     }
     if response.truncated {
@@ -1013,7 +1031,7 @@ fn response_insights(response: &Response) -> Vec<(&'static str, String, Option<S
             "Capture limit reached",
             "Only the first 4 MiB of the response body were captured.".into(),
             None,
-            0xfbbf24,
+            t.caution,
         ));
     }
     cards
@@ -1021,7 +1039,7 @@ fn response_insights(response: &Response) -> Vec<(&'static str, String, Option<S
 
 #[cfg(test)]
 mod tests {
-    use super::{JsonTree, Value};
+    use super::{JsonTree, Tones, Value};
 
     #[test]
     fn tree_keeps_entry_order_and_builds_unambiguous_paths() {
@@ -1030,6 +1048,7 @@ mod tests {
         let mut toggles = std::collections::BTreeSet::new();
         toggles.insert("/a~1b~0c/0".into());
         let mut tree = JsonTree {
+            tones: Tones::plain(),
             rows: Vec::new(),
             toggles: &toggles,
             limited: false,

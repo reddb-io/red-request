@@ -7,9 +7,10 @@ use red_request_native::model::{BodyKind, HttpField, path_parameters};
 use reddb_design_system_gpui::{
     ButtonStyle, TextRole,
     app::SplitView,
+    base::{Navbar, WindowControlAction, WindowControls, perform_window_action},
     gpui::{
         component::{
-            Disableable as _, Icon, IconName, Sizable as _, TitleBar,
+            Disableable as _, Icon, IconName, Sizable as _,
             button::{Button, ButtonVariants as _},
             checkbox::Checkbox,
             input::{Input, InputState},
@@ -25,17 +26,7 @@ use super::{
     Desktop, Environment, Page, Request, SaveRequest, SendRequest,
     editor::{AuthMode, FieldList, RequestEditor, RequestTab},
 };
-
-const CANVAS: u32 = 0x0b0b0d;
-const PANE: u32 = 0x141417;
-const CONTROL: u32 = 0x1c1c21;
-const BORDER: u32 = 0x26262d;
-const INK: u32 = 0xe4e4e7;
-const MUTED: u32 = 0xa1a1aa;
-const FAINT: u32 = 0x71717a;
-const BRAND: u32 = 0xff2056;
-const POSITIVE: u32 = 0x34d399;
-const SEND_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2L15 22L11 13L2 9L22 2Z"/></svg>"#;
+use crate::tones::Tones;
 
 const HTTP_METHODS: &[(&str, &str)] = &[
     ("GET", "GET"),
@@ -60,74 +51,57 @@ const AUTH_MODES: &[(AuthMode, &str)] = &[
     (AuthMode::Basic, "Basic auth"),
 ];
 
-fn method_color(method: &str) -> Rgba {
-    rgb(match method {
-        "GET" => POSITIVE,
-        "POST" => 0xfbbf24,
-        "PUT" | "PATCH" => 0x60a5fa,
-        "DELETE" => 0xf87171,
-        _ => MUTED,
-    })
-}
-
-fn section_label(label: impl Into<SharedString>) -> Div {
+fn section_label(t: Tones, label: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(10.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(FAINT))
+        .text_color(t.faint)
         .child(label.into())
 }
 
 impl Desktop {
-    fn titlebar(&self, cx: &mut Context<Self>) -> TitleBar {
-        TitleBar::new()
-            .h(px(29.))
-            .bg(rgb(CANVAS))
-            .border_color(rgb(BORDER))
-            .on_close_window(cx.listener(|app, _, window, cx| {
-                if app.flush_before_close(cx) {
-                    window.remove_window();
-                }
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
-                    .child(
-                        div()
-                            .size(px(17.))
-                            .rounded_sm()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgb(BRAND))
-                            .text_color(rgb(CANVAS))
-                            .font_weight(FontWeight::BOLD)
-                            .child("R"),
-                    )
-                    .child("Red Request"),
+    pub(super) fn tones(&self) -> Tones {
+        Tones::new(&self.skin)
+    }
+
+    fn titlebar(&self, cx: &mut Context<Self>) -> Navbar {
+        let owner = cx.entity().downgrade();
+        let account = self
+            .command(
+                "cloud-tab",
+                if self.cloud_connection.is_some() {
+                    "Cloud sync"
+                } else {
+                    "Sign in"
+                },
             )
-            .child(
-                self.command(
-                    "cloud-tab",
-                    if self.cloud_connection.is_some() {
-                        "Cloud sync"
-                    } else {
-                        "Sign in"
-                    },
-                )
-                .mr_2()
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.page = Page::Cloud;
-                    cx.notify();
-                })),
-            )
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.page = Page::Cloud;
+                cx.notify();
+            }));
+        let t = self.tones();
+        Navbar::new(&self.skin, "title", "Red Request")
+            .logo(true)
+            .leading(div().text_color(t.muted).child("Red Request"))
+            .actions(account)
+            .window_controls(WindowControls::new(&self.skin, "window").on_action(
+                move |action, window, cx| {
+                    // Closing flushes the open request first; the other buttons act directly.
+                    if action == WindowControlAction::Close {
+                        let flushed = owner
+                            .update(cx, |app, cx| app.flush_before_close(cx))
+                            .unwrap_or(true);
+                        if !flushed {
+                            return;
+                        }
+                    }
+                    perform_window_action(action, window);
+                },
+            ))
     }
 
     fn command(&self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+        let t = self.tones();
         let label = label.into();
         Button::new(id)
             .ghost()
@@ -135,7 +109,7 @@ impl Desktop {
             .px_2()
             .rounded_sm()
             .accessibility_label(label.clone())
-            .child(div().text_size(px(11.)).text_color(rgb(INK)).child(label))
+            .child(div().text_size(px(11.)).text_color(t.ink).child(label))
     }
 
     fn product_field(
@@ -144,18 +118,20 @@ impl Desktop {
         state: &Entity<InputState>,
         label: &str,
     ) -> Input {
+        let t = self.tones();
         self.skin
             .field(id, state, label)
-            .bg(rgb(CONTROL))
-            .border_color(rgb(BORDER))
-            .text_color(rgb(INK))
+            .bg(t.control)
+            .border_color(t.border)
+            .text_color(t.ink)
             .text_size(px(12.))
     }
 
     fn quiet(&self, text: impl Into<SharedString>) -> Div {
+        let t = self.tones();
         div()
             .text_size(px(11.))
-            .text_color(rgb(MUTED))
+            .text_color(t.muted)
             .child(text.into())
     }
 
@@ -166,21 +142,23 @@ impl Desktop {
         glyph: Icon,
         selected: bool,
     ) -> Button {
+        let t = self.tones();
         Button::new(id)
             .ghost()
             .size(px(30.))
             .rounded_md()
             .accessibility_label(label.to_owned())
             .tooltip(label.to_owned())
-            .when(selected, |button| button.bg(rgb(CONTROL)))
-            .child(glyph.with_size(px(16.)).text_color(if selected {
-                rgb(BRAND)
-            } else {
-                rgb(MUTED)
-            }))
+            .when(selected, |button| button.bg(t.control))
+            .child(
+                glyph
+                    .with_size(px(16.))
+                    .text_color(if selected { t.brand } else { t.muted }),
+            )
     }
 
     fn primary_rail(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.tones();
         let mut rail = div()
             .w(px(42.))
             .h_full()
@@ -190,9 +168,9 @@ impl Desktop {
             .items_center()
             .gap_1()
             .py_2()
-            .bg(rgb(CANVAS))
+            .bg(t.canvas)
             .border_r_1()
-            .border_color(rgb(BORDER));
+            .border_color(t.border);
         for (page, id, label, icon) in [
             (
                 Page::Home,
@@ -204,7 +182,7 @@ impl Desktop {
                 Page::Requests,
                 "requests-tab",
                 "Requests",
-                Icon::default().data(SEND_ICON),
+                Icon::default().path(crate::SEND_ICON),
             ),
             (
                 Page::Variables,
@@ -242,6 +220,7 @@ impl Desktop {
     }
 
     fn request_sidebar(&self, busy: bool, cx: &mut Context<Self>) -> Div {
+        let t = self.tones();
         let locked = busy || self.store.is_none();
         let header = div()
             .flex()
@@ -261,7 +240,7 @@ impl Desktop {
                             .truncate()
                             .child(self.project_name()),
                     )
-                    .child(section_label("COLLECTIONS")),
+                    .child(section_label(t, "COLLECTIONS")),
             )
             .child(
                 self.command("import-yaml", "Import…")
@@ -327,9 +306,9 @@ impl Desktop {
                                         .w_full()
                                         .items_center()
                                         .gap_2()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(t.muted)
                                         .child(Icon::from(chevron).with_size(px(11.)))
-                                        .child(section_label(caption).truncate()),
+                                        .child(section_label(t, caption).truncate()),
                                 )
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     if !app.collapsed.remove(&collection) {
@@ -371,7 +350,7 @@ impl Desktop {
                     .items_center()
                     .justify_between()
                     .px_1()
-                    .child(section_label("REQUESTS"))
+                    .child(section_label(t, "REQUESTS"))
                     .child(
                         self.command("new-request", "+")
                             .tooltip("New request")
@@ -391,7 +370,7 @@ impl Desktop {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(PANE))
+            .bg(t.pane)
             .child(header)
             .child(create)
             .child(list)
@@ -404,6 +383,7 @@ impl Desktop {
         busy: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let t = self.tones();
         let selected = self.current.as_ref().is_some_and(|editor| editor.id == id);
         let live_name = self
             .current
@@ -422,7 +402,7 @@ impl Desktop {
             .w_full()
             .accessibility_label(live_name.clone())
             .disabled(busy)
-            .when(selected, |button| button.bg(rgb(CONTROL)))
+            .when(selected, |button| button.bg(t.control))
             .child(
                 div()
                     .flex()
@@ -430,7 +410,7 @@ impl Desktop {
                     .items_center()
                     .gap_2()
                     .text_size(px(11.))
-                    .text_color(rgb(INK))
+                    .text_color(t.ink)
                     .child(
                         div()
                             .w(px(43.))
@@ -438,7 +418,7 @@ impl Desktop {
                             .font_family(self.skin.mono_family())
                             .text_size(px(10.))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(method_color(method))
+                            .text_color(t.method(method))
                             .child(method.to_owned()),
                     )
                     .child(div().truncate().child(live_name)),
@@ -501,7 +481,7 @@ impl Desktop {
         label: &str,
         current: T,
         items: &[(T, &'static str)],
-        color: Rgba,
+        color: Hsla,
         disabled: bool,
         cx: &Context<Self>,
         select: impl Fn(&mut RequestEditor, T) + 'static,
@@ -567,24 +547,23 @@ impl Desktop {
     }
 
     fn tab(&self, id: &'static str, label: &'static str, active: bool) -> Button {
+        let t = self.tones();
         self.command(id, label)
             .h(px(29.))
             .rounded_none()
             .when(active, |button| {
-                button
-                    .bg(rgb(CONTROL))
-                    .border_b_1()
-                    .border_color(rgb(BRAND))
+                button.bg(t.control).border_b_1().border_color(t.brand)
             })
     }
 
     fn request_panel(&self, window: &Window, cx: &mut Context<Self>, busy: bool) -> Div {
+        let t = self.tones();
         let panel = div()
             .size_full()
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(rgb(PANE));
+            .bg(t.pane);
         let Some(editor) = &self.current else {
             return panel
                 .items_center()
@@ -611,15 +590,15 @@ impl Desktop {
                     .items_center()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(BORDER))
-                    .bg(rgb(CONTROL))
+                    .border_color(t.border)
+                    .bg(t.control)
                     .child(
                         div()
                             .flex_none()
                             .px_2()
                             .text_size(px(10.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(MUTED))
+                            .text_color(t.muted)
                             .child("HTTP"),
                     )
                     .child(
@@ -627,13 +606,13 @@ impl Desktop {
                             .flex_none()
                             .border_l_1()
                             .border_r_1()
-                            .border_color(rgb(BORDER))
+                            .border_color(t.border)
                             .child(self.choice(
                                 "http-method",
                                 "HTTP method",
                                 editor.method.clone(),
                                 &methods,
-                                method_color(&editor.method),
+                                t.method(&editor.method),
                                 busy,
                                 cx,
                                 |editor, method| editor.method = method,
@@ -644,14 +623,14 @@ impl Desktop {
                             self.product_field("request-url", &editor.url, "Request URL")
                                 .disabled(busy)
                                 .border_0()
-                                .bg(rgb(CONTROL)),
+                                .bg(t.control),
                         ),
                     ),
             )
             .child(
                 Button::new("send")
                     .primary()
-                    .bg(rgb(BRAND))
+                    .bg(t.brand)
                     .size(px(29.))
                     .rounded_md()
                     .accessibility_label("Send request")
@@ -659,9 +638,9 @@ impl Desktop {
                     .disabled(busy || self.sending.is_some())
                     .child(
                         Icon::default()
-                            .data(SEND_ICON)
+                            .path(crate::SEND_ICON)
                             .with_size(px(15.))
-                            .text_color(rgb(CANVAS)),
+                            .text_color(t.canvas),
                     )
                     .on_click(cx.listener(|app, _, window, cx| app.send(window, cx))),
             );
@@ -672,7 +651,7 @@ impl Desktop {
             .items_center()
             .px_3()
             .border_b_1()
-            .border_color(rgb(BORDER));
+            .border_color(t.border);
         for (tab, key, label) in [
             (RequestTab::Params, "params", "Params"),
             (RequestTab::Headers, "headers", "Headers"),
@@ -694,7 +673,7 @@ impl Desktop {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(section_label("PATH PARAMETERS"));
+                    .child(section_label(t, "PATH PARAMETERS"));
                 if path_parameters(&url).next().is_none() {
                     params =
                         params.child(self.quiet("Use :name in the URL to add a path parameter."));
@@ -711,7 +690,7 @@ impl Desktop {
                                         .w(px(112.))
                                         .flex_none()
                                         .text_size(px(11.))
-                                        .text_color(rgb(INK))
+                                        .text_color(t.ink)
                                         .child(format!(":{name}")),
                                 )
                                 .child(
@@ -752,7 +731,7 @@ impl Desktop {
                             self.product_field("request-name", &editor.name, "Request name")
                                 .disabled(busy)
                                 .border_0()
-                                .bg(rgb(PANE)),
+                                .bg(t.pane),
                         ),
                     )
                     .child(
@@ -799,6 +778,7 @@ impl Desktop {
         busy: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let t = self.tones();
         let (title, add_id, add_label) = match group {
             FieldList::Query => ("QUERY PARAMETERS", "add-query-param", "+ Add parameter"),
             FieldList::Headers => ("REQUEST HEADERS", "add-header", "+ Add header"),
@@ -808,7 +788,7 @@ impl Desktop {
             .flex_col()
             .rounded_md()
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(t.border)
             .child(
                 div()
                     .flex()
@@ -816,10 +796,10 @@ impl Desktop {
                     .gap_1()
                     .h(px(23.))
                     .px_1()
-                    .bg(rgb(CONTROL))
+                    .bg(t.control)
                     .child(div().w(px(24.)).flex_none())
-                    .child(section_label("NAME").flex_1())
-                    .child(section_label("VALUE").flex_1())
+                    .child(section_label(t, "NAME").flex_1())
+                    .child(section_label(t, "VALUE").flex_1())
                     .child(div().w(px(24.)).flex_none()),
             );
         for field in editor.fields(group) {
@@ -832,7 +812,7 @@ impl Desktop {
                     .px_1()
                     .py_px()
                     .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(t.border)
                     .child(
                         div().w(px(24.)).flex_none().flex().justify_center().child(
                             Checkbox::new(("enable-field", field.name.entity_id()))
@@ -857,7 +837,7 @@ impl Desktop {
                             )
                             .disabled(busy)
                             .border_0()
-                            .bg(rgb(PANE)),
+                            .bg(t.pane),
                         ),
                     )
                     .child(
@@ -869,7 +849,7 @@ impl Desktop {
                             )
                             .disabled(busy)
                             .border_0()
-                            .bg(rgb(PANE)),
+                            .bg(t.pane),
                         ),
                     )
                     .child(
@@ -895,7 +875,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap_2()
-            .child(section_label(title))
+            .child(section_label(t, title))
             .child(
                 table.child(
                     self.command(add_id, add_label)
@@ -924,24 +904,25 @@ impl Desktop {
     }
 
     fn auth_panel(&self, editor: &RequestEditor, busy: bool, cx: &mut Context<Self>) -> Div {
+        let t = self.tones();
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(section_label("AUTHENTICATION"))
+            .child(section_label(t, "AUTHENTICATION"))
             .child(
                 div()
                     .self_start()
                     .rounded_md()
-                    .bg(rgb(CONTROL))
+                    .bg(t.control)
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(t.border)
                     .child(self.choice(
                         "auth-mode",
                         "Authentication type",
                         editor.auth_mode,
                         AUTH_MODES,
-                        rgb(INK),
+                        t.ink,
                         busy,
                         cx,
                         |editor, mode| editor.auth_mode = mode,
@@ -976,6 +957,7 @@ impl Desktop {
         busy: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let t = self.tones();
         div()
             .flex()
             .flex_col()
@@ -989,15 +971,15 @@ impl Desktop {
                     .child(
                         div()
                             .rounded_md()
-                            .bg(rgb(CONTROL))
+                            .bg(t.control)
                             .border_1()
-                            .border_color(rgb(BORDER))
+                            .border_color(t.border)
                             .child(self.choice(
                                 "body-kind",
                                 "Body type",
                                 editor.body_kind,
                                 BODY_TYPES,
-                                rgb(INK),
+                                t.ink,
                                 busy,
                                 cx,
                                 |editor, mode| editor.body_kind = mode,
@@ -1040,11 +1022,12 @@ impl Desktop {
     }
 
     fn request_summary(&self, request: &Request) -> impl IntoElement {
+        let t = self.tones();
         let mut headers = div()
             .flex()
             .flex_col()
             .gap_1()
-            .child(section_label("CONFIGURED HEADERS"));
+            .child(section_label(t, "CONFIGURED HEADERS"));
         for field in request
             .headers
             .iter()
@@ -1070,7 +1053,7 @@ impl Desktop {
                         div()
                             .text_size(px(11.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(method_color(&request.method))
+                            .text_color(t.method(&request.method))
                             .child(request.method.clone()),
                     )
                     .child(self.quiet("Configured request")),
@@ -1080,6 +1063,7 @@ impl Desktop {
     }
 
     fn home_page(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.tones();
         div()
             .size_full()
             .flex()
@@ -1087,7 +1071,7 @@ impl Desktop {
             .items_start()
             .gap_3()
             .p_6()
-            .bg(rgb(CANVAS))
+            .bg(t.canvas)
             .child(
                 div()
                     .text_size(px(20.))
@@ -1096,7 +1080,7 @@ impl Desktop {
             )
             .child(
                 self.command("home-open-requests", "Open requests")
-                    .bg(rgb(CONTROL))
+                    .bg(t.control)
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.page = Page::Requests;
                         cx.notify();
@@ -1105,6 +1089,7 @@ impl Desktop {
     }
 
     fn local_database_error(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.tones();
         div()
             .size_full()
             .flex()
@@ -1121,7 +1106,7 @@ impl Desktop {
             .child(self.quiet(self.status.clone()))
             .child(
                 self.command("retry-local-database", "Retry")
-                    .bg(rgb(CONTROL))
+                    .bg(t.control)
                     .on_click(cx.listener(|app, _, window, cx| {
                         let result = app.switch_project(app.project.clone(), window, cx);
                         app.report(result, cx);
@@ -1416,6 +1401,7 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.tones();
         if let Some(mut editor) = self.current.take() {
             editor.refresh_path(window, cx);
             self.current = Some(editor);
@@ -1439,8 +1425,8 @@ impl Render for Desktop {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(CANVAS))
-            .text_color(rgb(INK))
+            .bg(t.canvas)
+            .text_color(t.ink)
             .on_action(cx.listener(|app, _: &SendRequest, window, cx| app.send(window, cx)))
             .on_action(cx.listener(|app, _: &SaveRequest, _, cx| {
                 let result = app.save_editor(cx);

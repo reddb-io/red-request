@@ -45,8 +45,16 @@ The registration uses authorization code flow, `token_endpoint_auth_method=none`
 
 ```powershell
 cargo fmt --package red-request-native --check
-cargo test --locked --no-default-features --lib
+cargo test --locked --no-default-features --lib --tests
+cargo test --locked --bin red-request
 cargo check --locked --features cloud-staging
 ```
 
-The vendored GPUI design-system package matches the delivery published by Red UI at version `v2026.11.41`. Its receipt records the source revision and content hashes.
+The vendored GPUI design-system package is the `ds-sync` delivery of `reddb-io/design-system` at `v2026.12.49`, with the `gpui-fast` feature. Its receipt records the source revision and content hashes, and `.gitattributes` keeps the vendored bytes identical to the receipt. The app opens dark, at Tiny density, with calm motion, and draws its own title bar with the design system `Navbar` and `WindowControls`. Colours come from the active palette through `apps/native/src/tones.rs`.
+
+To update it, change `version` in `design-system.manifest.json` and run `ds-sync` from a design-system checkout. Then check the app against the synced rules in `.claude/rules/reddb-design-system.md`:
+
+```powershell
+node <design-system>/scripts/producer/node_modules/tsx/dist/cli.mjs <design-system>/scripts/producer/src/cli.ts
+node <design-system>/scripts/producer/node_modules/tsx/dist/cli.mjs <design-system>/scripts/producer/src/lint-cli.ts apps/native/src
+```
