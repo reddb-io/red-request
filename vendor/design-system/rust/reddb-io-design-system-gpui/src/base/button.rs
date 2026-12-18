@@ -19,6 +19,9 @@ pub enum ButtonVariant {
     #[default]
     Secondary,
     Ghost,
+    /// A bare label for dense inline actions: no fill or edge in any state, a
+    /// minimal inset, and hover or press strengthening only the ink.
+    Text,
 }
 
 #[inline]
@@ -96,6 +99,14 @@ pub(crate) fn resolve_button_colors(
             };
             let fg = c.foreground.gpui();
             (bg, fg, transparent, c.surface.gpui(), fg, transparent)
+        }
+        (ButtonVariant::Text, Tone::Neutral) => {
+            let fg = if selected { p.ink.gpui() } else { p.muted.gpui() };
+            (transparent, fg, transparent, transparent, p.ink.gpui(), transparent)
+        }
+        (ButtonVariant::Text, tone) => {
+            let fg = feedback::colors(a, tone).foreground.gpui();
+            (transparent, fg, transparent, transparent, fg, transparent)
         }
     }
 }
@@ -215,10 +226,17 @@ impl RenderOnce for Button {
         let a = &self.appearance.for_app(cx);
         let s = a.spatial();
         let height = a.control_height(self.size);
-        let inset = a.inset_for(self.size);
+        let quiet = self.variant == ButtonVariant::Text;
+        // The Spec's text emphasis keeps only a minimal inline inset.
+        let inset = if quiet { s.gap_sm() } else { a.inset_for(self.size) };
         let (role, glyph) = match self.size.unwrap_or(a.control_size()) {
-            ControlSize::Sm => (TextRole::Caption, a.caption_glyph()),
-            ControlSize::Md | ControlSize::Lg => (a.label_role(), a.label_glyph()),
+            // The Spec's caption role and glyph pairing runs up to `sm`.
+            ControlSize::ThreeXs | ControlSize::TwoXs | ControlSize::Xs | ControlSize::Sm => {
+                (TextRole::Caption, a.caption_glyph())
+            }
+            ControlSize::Md | ControlSize::Lg | ControlSize::Xl | ControlSize::TwoXl => {
+                (a.label_role(), a.label_glyph())
+            }
         };
         let inactive = self.disabled || self.loading;
         let focus_color = a.workspace_colors().focus.gpui();
@@ -269,14 +287,16 @@ impl RenderOnce for Button {
             .border_color(if hot { hover_border } else { border })
             .bg(if hot { hover_bg } else { bg });
         el = target.text_color(if hot { hover_fg } else { fg })
-            .child(motion.face(a, face, self.variant != ButtonVariant::Ghost));
+            .child(motion.face(a, face, !matches!(self.variant, ButtonVariant::Ghost | ButtonVariant::Text)));
         if !inactive && let Some(handler) = self.on_click {
             el = el
                 .tab_index(0)
                 .on_click(move |event, window, cx| handler(event, window, cx));
         }
 
-        let mut content = div().relative().top(-motion.lift).flex().items_center().gap(px(glyph.gap));
+        // A text action changes only its ink: the label does not lift.
+        let lift = if quiet { px(0.) } else { motion.lift };
+        let mut content = div().relative().top(-lift).flex().items_center().gap(px(glyph.gap));
         if self.loading {
             content = content.child(super::loading_indicator::spinner(a, px(glyph.size), fg));
         } else if let Some(icon) = self.icon {
@@ -422,9 +442,12 @@ impl RenderOnce for IconButton {
         let extent = a.control_height(self.size).max(s.target_min());
         let (left, right) = self.joined_radii.unwrap_or_else(|| (a.radius(), a.radius()));
         let glyph_size = match self.size.unwrap_or(a.control_size()) {
-            ControlSize::Sm => s.icon_size_sm(),
+            // Below `xs` the glyph is the caption's, so it fits the shorter face.
+            ControlSize::ThreeXs | ControlSize::TwoXs => px(a.caption_glyph().size),
+            ControlSize::Xs | ControlSize::Sm => s.icon_size_sm(),
             ControlSize::Md => s.icon_size_md(),
-            ControlSize::Lg => s.icon_size_lg(),
+            ControlSize::Lg | ControlSize::Xl => s.icon_size_lg(),
+            ControlSize::TwoXl => s.icon_size_xl(),
         };
         let inactive = self.disabled || self.loading;
         let focus_color = a.workspace_colors().focus.gpui();
@@ -473,7 +496,7 @@ impl RenderOnce for IconButton {
             .border_color(if hot { hover_border } else { border })
             .bg(if hot { hover_bg } else { bg });
         el = target.text_color(if hot { hover_fg } else { fg })
-            .child(motion.face(a, face, self.variant != ButtonVariant::Ghost));
+            .child(motion.face(a, face, !matches!(self.variant, ButtonVariant::Ghost | ButtonVariant::Text)));
         if !inactive && let Some(handler) = self.on_click {
             el = el
                 .tab_index(0)

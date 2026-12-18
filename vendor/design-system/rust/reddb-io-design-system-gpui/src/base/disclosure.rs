@@ -1,15 +1,20 @@
 use super::navigation::nav_control;
-use crate::{Appearance, IconName, TextRole};
+use crate::{Appearance, IconName, TextRole, specs::disclosure as disclosure_spec};
 use gpui_kit::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window,
     base::{Button, Collapsible},
-    div, px,
+    div, prelude::FluentBuilder as _, px,
 };
 use std::rc::Rc;
 
 type OpenChange = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
+/// How a Disclosure is drawn: `Framed` (default), a bordered panel under a
+/// control-height header, or the quiet `Flush`, with no frame and no inset and a
+/// row-height header whose title is an eyebrow.
+pub type DisclosureVariant = disclosure_spec::Variant;
 
 /// A single expandable region with a named, keyboard-operable button.
 #[derive(IntoElement)]
@@ -19,6 +24,7 @@ pub struct Disclosure {
     label: SharedString,
     open: Option<bool>,
     disabled: bool,
+    variant: DisclosureVariant,
     content: Option<AnyElement>,
     on_open_change: Option<OpenChange>,
 }
@@ -37,6 +43,7 @@ impl Disclosure {
             label: label.into(),
             open: None,
             disabled: false,
+            variant: DisclosureVariant::Framed,
             content: None,
             on_open_change: None,
         }
@@ -51,6 +58,12 @@ impl Disclosure {
     /// Disables activation while preserving the current open value.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Sets how the region is drawn: `Framed` (default) or the quiet `Flush`.
+    pub fn variant(mut self, variant: DisclosureVariant) -> Self {
+        self.variant = variant;
         self
     }
 
@@ -86,6 +99,11 @@ impl RenderOnce for Disclosure {
             .measure_colors(appearance.scheme())
             .muted_surface
             .gpui();
+        // The Spec owns the flush header's row height, eyebrow role, muted ink
+        // and missing inset, and the panel's inset, the same as the web recipe.
+        let slots = disclosure_spec::resolve(disclosure_spec::Props { variant: self.variant });
+        let flush = self.variant == DisclosureVariant::Flush;
+        let ink = appearance.palette().ink.gpui();
         let icon = if open {
             IconName::ChevronUp
         } else {
@@ -97,10 +115,18 @@ impl RenderOnce for Disclosure {
                 .aria_expanded(open)
                 .disabled(self.disabled),
             appearance,
-            self.label.clone(),
+            if flush { self.label.to_uppercase().into() } else { self.label.clone() },
             false,
             self.disabled,
         )
+        .when(flush, |trigger| {
+            // A flush header changes only its ink under a pointer.
+            slots
+                .trigger
+                .apply_styled(trigger, appearance)
+                .rounded(px(0.))
+                .hover(move |style| style.text_color(ink))
+        })
         .w_full()
         .justify_between()
         .gap(appearance.spatial().gap_md())
@@ -127,21 +153,21 @@ impl RenderOnce for Disclosure {
             .flex()
             .flex_col()
             .min_w_0()
-            .border_1()
-            .border_color(rule)
-            .rounded(appearance.radius())
+            .when(!flush, |root| {
+                root.border_1().border_color(rule).rounded(appearance.radius())
+            })
             .child(trigger)
             .content(super::motion::slide_reveal(
-                appearance
-                    .text(TextRole::Body)
+                slots
+                    .content
+                    .apply(appearance.text(TextRole::Body), appearance)
                     .id((self.id.clone(), "panel"))
                     .test_support()
                     .role(Role::Region)
                     .aria_label(self.label)
                     .min_w_0()
-                    .p(appearance.spatial().inset_md())
-                    .border_t_1()
-                    .border_color(rule)
+                    .flex_col()
+                    .when(!flush, |panel| panel.border_t_1().border_color(rule))
                     .children(self.content),
                 (self.id, "panel-reveal"),
                 appearance,

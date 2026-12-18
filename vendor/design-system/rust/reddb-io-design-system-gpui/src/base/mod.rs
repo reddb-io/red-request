@@ -65,7 +65,7 @@ pub use choice::{Checkbox, CheckboxState, RadioGroup, RadioOption, Switch};
 pub use date_picker::{DatePicker, DateRangePicker};
 pub use description_list::{DescriptionList, DescriptionListGap, DescriptionListItem};
 pub use dialog::{Dialog, DialogPanel, DialogSize, Drawer, DrawerSide};
-pub use disclosure::Disclosure;
+pub use disclosure::{Disclosure, DisclosureVariant};
 pub use expandable_toolbar::{ExpandableToolbar, ToolbarAction, ToolbarDirection, ToolbarMode, ToolbarRadius};
 pub use divider::{Divider, DividerOrientation};
 pub use empty_state::{EmptyState, EmptyStateSize};
@@ -80,7 +80,7 @@ pub use loading_indicator::{LoadingIndicator, LoadingIndicatorSize};
 pub use meter::{Meter, MeterLayout};
 pub use navbar::Navbar;
 pub use window_controls::{WindowControlAction, WindowControls, perform_window_action};
-pub use navigation::{Pagination, TabItem, Tabs, TabsSize};
+pub use navigation::{Pagination, TabItem, Tabs, TabsSize, TabsVariant};
 pub use number_field::{NumberField, NumberFieldOptions, NumberFieldState};
 pub use overlays::{Popover, PopoverPanel, Tooltip};
 pub use progress::{Progress, RadialProgress, Tone};
@@ -92,7 +92,7 @@ pub use slider::{Slider, SliderEvent, SliderState, SliderValue};
 pub use snackbar::{Snackbar, SnackbarMotion, SnackbarPosition, SnackbarPresentation};
 pub use stack::{Stack, StackAlign, StackDirection, StackGap, StackJustify};
 pub use steps::{StepItem, StepLabels, StepState, Steps};
-pub use toggle::{ToggleButton, ToggleGroup, ToggleOption};
+pub use toggle::{ToggleButton, ToggleGroup, ToggleGroupVariant, ToggleOption};
 
 mod control_group;
 pub use control_group::ControlGroup;
@@ -106,13 +106,13 @@ pub use collection_state::{CollectionFeedback, CollectionState, CollectionView};
 pub(crate) use content::status_dot;
 pub use content::{
     CodeBlock, ContentMask, ContentState, ContentStateKind, Icon, IconColor, IconSize, Image, Indicator, Logo,
-    MathExpression, RadialContent, StateIllustration, Statistic, StatusIndicator, Table, Timeline,
+    MathExpression, RadialContent, StateIllustration, Statistic, StatusIndicator, Table, TableSize, Timeline,
     TimelineItem,
 };
 pub use inputs::{
     AppearanceSwitch, AudioMeter, DateField, DateRangeField, FileInput, Form, FormActionsAlign,
     FormEditMode, FormMeasure, InlineEdit, InlineEditActionStyle, InlineEditLayout,
-    InlineEditPresentation, Input, InputSize, OneTimeCodeInput, PhoneInput, Rating, SecretValue, Textarea,
+    InlineEditPresentation, Input, InputSize, InputVariant, OneTimeCodeInput, PhoneInput, Rating, SecretValue, Textarea,
     TimeField, TimeRangeField, Transfer, VoiceInput,
 };
 pub use layout::{AspectRatio, Container, GridList, List, ListContainer, MediaObject};

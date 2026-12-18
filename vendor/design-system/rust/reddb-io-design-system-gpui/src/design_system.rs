@@ -81,9 +81,16 @@ impl std::error::Error for DesignSystemError {
 /// Both fonts must match the families named in the export. The horizontal PNG
 /// marks use the light and dark variant respectively. Use slices to embed the
 /// assets in a binary, or pass owned vectors to load them from a directory.
+/// The decoded Marks an installed Design System draws.
+pub(crate) struct InstalledMarks {
+    pub(crate) marks: [Arc<Image>; 2],
+    pub(crate) symbols: Option<[Arc<Image>; 2]>,
+}
+
 pub struct BrandAssets {
     fonts: [Cow<'static, [u8]>; 2],
     marks: [Cow<'static, [u8]>; 2],
+    symbols: Option<[Cow<'static, [u8]>; 2]>,
 }
 
 impl BrandAssets {
@@ -96,7 +103,20 @@ impl BrandAssets {
         Self {
             fonts: [sans_font.into(), mono_font.into()],
             marks: [light_mark.into(), dark_mark.into()],
+            symbols: None,
         }
+    }
+
+    /// Adds the symbol-only PNG marks, black for light and white for dark, which a
+    /// compact title bar pairs with a product name. Without them
+    /// [crate::Appearance::brand_symbol_at] draws only the reserved space.
+    pub fn symbol_marks(
+        mut self,
+        light: impl Into<Cow<'static, [u8]>>,
+        dark: impl Into<Cow<'static, [u8]>>,
+    ) -> Self {
+        self.symbols = Some([light.into(), dark.into()]);
+        self
     }
 
     pub fn bundled() -> Self {
@@ -106,13 +126,20 @@ impl BrandAssets {
             include_bytes!("../assets/reddb-horizontal-color-h32.png").as_slice(),
             include_bytes!("../assets/reddb-horizontal-inverse-h32.png").as_slice(),
         )
+        .symbol_marks(
+            include_bytes!("../assets/reddb-symbol-black-64.png").as_slice(),
+            include_bytes!("../assets/reddb-symbol-white-64.png").as_slice(),
+        )
     }
 
-    pub(crate) fn install(self, cx: &App) -> Result<[Arc<Image>; 2], DesignSystemError> {
-        let marks = self
-            .marks
-            .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.into_owned())));
-        for (mark, asset) in marks.iter().zip(["light mark", "dark mark"]) {
+    pub(crate) fn install(self, cx: &App) -> Result<InstalledMarks, DesignSystemError> {
+        let png = |bytes: Cow<'static, [u8]>| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.into_owned()));
+        let marks = self.marks.map(png);
+        let symbols = self.symbols.map(|symbols| symbols.map(png));
+        let checked = marks.iter().zip(["light mark", "dark mark"]).chain(
+            symbols.iter().flatten().zip(["light symbol", "dark symbol"]),
+        );
+        for (mark, asset) in checked {
             mark.to_image_data(cx.svg_renderer()).map_err(|error| {
                 DesignSystemError::InvalidBrand {
                     asset,
@@ -126,7 +153,7 @@ impl BrandAssets {
                 asset: "fonts",
                 detail: error.to_string(),
             })?;
-        Ok(marks)
+        Ok(InstalledMarks { marks, symbols })
     }
 }
 

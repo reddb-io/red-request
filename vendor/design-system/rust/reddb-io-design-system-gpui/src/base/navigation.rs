@@ -20,12 +20,16 @@ type Change<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 /// size. The shared Spec owns each size's height, inset and type role.
 pub type TabsSize = tabs_spec::Size;
 
+/// How a Tabs draws its selection: `Underline` (default) or the quiet `Text`.
+pub type TabsVariant = tabs_spec::Variant;
+
 /// One tab with a stable value, a visible label and application-owned panel content.
 pub struct TabItem {
     value: SharedString,
     label: SharedString,
     panel: Option<AnyElement>,
     disabled: bool,
+    group: Option<SharedString>,
 }
 
 impl TabItem {
@@ -40,6 +44,7 @@ impl TabItem {
             label: label.into(),
             panel: Some(panel.into_any_element()),
             disabled: false,
+            group: None,
         }
     }
 
@@ -51,12 +56,20 @@ impl TabItem {
             label: label.into(),
             panel: None,
             disabled: false,
+            group: None,
         }
     }
 
     /// Skips this tab when moving focus and choosing a selection.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Files this tab under a group, such as `Request` or `Response`. An eyebrow
+    /// heads each run of tabs sharing a group; the tabs stay one list in order.
+    pub fn group(mut self, group: impl Into<SharedString>) -> Self {
+        self.group = Some(group.into());
         self
     }
 }
@@ -72,6 +85,7 @@ pub struct Tabs {
     axis: Axis,
     disabled: bool,
     size: TabsSize,
+    variant: TabsVariant,
     list_only: bool,
     fill: bool,
     leading: Option<AnyElement>,
@@ -96,6 +110,7 @@ impl Tabs {
             axis: Axis::Horizontal,
             disabled: false,
             size: TabsSize::Sm,
+            variant: TabsVariant::Underline,
             list_only: false,
             fill: false,
             leading: None,
@@ -113,6 +128,14 @@ impl Tabs {
     /// Draws only the tablist; the caller renders the selected section in its own region.
     pub fn list_only(mut self, list_only: bool) -> Self {
         self.list_only = list_only;
+        self
+    }
+
+    /// Sets how the selection is drawn: `Underline` (default), a rule under the
+    /// list with the active tab on a selected surface, or the quiet `Text`,
+    /// where only the active label's ink and weight change.
+    pub fn variant(mut self, variant: TabsVariant) -> Self {
+        self.variant = variant;
         self
     }
 
@@ -190,7 +213,14 @@ impl RenderOnce for Tabs {
         let slots = tabs_spec::resolve(tabs_spec::Props {
             size: self.size,
             fill: if self.fill { tabs_spec::Fill::True } else { tabs_spec::Fill::False },
+            variant: self.variant,
+            orientation: if horizontal {
+                tabs_spec::Orientation::Horizontal
+            } else {
+                tabs_spec::Orientation::Vertical
+            },
         });
+        let quiet = self.variant == TabsVariant::Text;
         let spatial = appearance.spatial();
         // The web holds each trigger to its step's control height exactly.
         let trigger_height = match self.size {
@@ -218,11 +248,26 @@ impl RenderOnce for Tabs {
             .when(horizontal, |list| {
                 list.flex_row_dir(cx)
                     .when(framed, |list| list.flex_1())
-                    .when(!framed, |list| list.border_b_1())
+                    .when(!framed && !quiet, |list| list.border_b_1())
             })
-            .when(!horizontal, |list| list.flex_col().border_e(px(1.), cx));
+            .when(!horizontal, |list| list.flex_col())
+            .when(!horizontal && !quiet, |list| list.border_e(px(1.), cx));
         let mut panel = None;
+        let mut group: Option<SharedString> = None;
         for (index, item) in self.items.into_iter().enumerate() {
+            // An eyebrow heads each run of tabs that share a group.
+            if item.group.is_some() && item.group != group {
+                if let Some(name) = item.group.as_ref() {
+                    list = list.child(
+                        slots
+                            .group
+                            .apply(div(), appearance)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name.to_uppercase()),
+                    );
+                }
+            }
+            group = item.group.clone();
             let active = selected.as_ref() == Some(&item.value);
             let disabled = self.disabled || item.disabled;
             let id = ElementId::from((self.id.clone(), item.value.to_string()));
@@ -238,14 +283,14 @@ impl RenderOnce for Tabs {
             let (tab, motion) = super::motion::selection_motion(
                 tab, id.clone(), appearance, disabled, window, cx,
             );
-            let tab = nav_control_surface(tab, appearance, item.label.clone(), active, disabled, Some(motion));
+            let tab = nav_control_surface(tab, appearance, item.label.clone(), active, disabled, Some(motion), quiet);
             list = list.child(
                 slots
                     .trigger
                     .apply_styled(tab, appearance)
                     .h(trigger_height)
-                    .when(horizontal, |tab| tab.rounded_b(px(0.)).mb(px(-1.)))
-                    .when(active, |tab| {
+                    .when(horizontal && !quiet, |tab| tab.rounded_b(px(0.)).mb(px(-1.)))
+                    .when(active && !quiet, |tab| {
                         let edge = if horizontal {
                             underline(appearance)
                         } else {
@@ -285,7 +330,7 @@ impl RenderOnce for Tabs {
             slots
                 .header
                 .apply(div(), appearance)
-                .when(horizontal, |header| header.border_b_1().border_color(rule))
+                .when(horizontal && !quiet, |header| header.border_b_1().border_color(rule))
                 .when(!horizontal, |header| header.flex_col().items_stretch())
                 .children(self.leading)
                 .child(list)
@@ -297,9 +342,8 @@ impl RenderOnce for Tabs {
         slots
             .root
             .apply(div(), appearance)
-            .when(!horizontal, |root| {
-                root.flex_row_dir(cx).gap(appearance.spatial().gap_md())
-            })
+            // The Spec insets the panel from the list's rule.
+            .when(!horizontal, |root| root.flex_row_dir(cx))
             .child(head)
             .children(panel)
     }
@@ -478,7 +522,7 @@ pub(super) fn nav_control<
     selected: bool,
     disabled: bool,
 ) -> T {
-    nav_control_surface(control, appearance, label, selected, disabled, None)
+    nav_control_surface(control, appearance, label, selected, disabled, None, false)
 }
 
 fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + FluentBuilder>(
@@ -488,8 +532,12 @@ fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + 
     selected: bool,
     disabled: bool,
     motion: Option<super::motion::ControlFrame>,
+    // The quiet `text` emphasis: no selected surface; the active label takes
+    // the full ink and the others the muted ink.
+    quiet: bool,
 ) -> T {
     let palette = appearance.palette();
+    let face_selected = selected && !quiet;
     let focus = appearance.workspace_colors().focus.gpui();
     let ink = palette.ink.gpui();
     let hover = palette.hover.gpui();
@@ -501,9 +549,9 @@ fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + 
         .relative()
         .font_family(appearance.sans_family())
         .type_role(appearance, appearance.label_role())
-        .text_color(ink)
-        .when(selected && motion.is_none(), |control| control.bg(palette.selected.gpui()))
-        .when_some(motion, |control, frame| control.child(frame.selection_face(appearance, selected)))
+        .text_color(if quiet && !selected { palette.muted.gpui() } else { ink })
+        .when(face_selected && motion.is_none(), |control| control.bg(palette.selected.gpui()))
+        .when_some(motion, |control, frame| control.child(frame.selection_face(appearance, face_selected)))
         .when(disabled, |control| {
             control.opacity(0.5).cursor_not_allowed()
         })
@@ -512,7 +560,7 @@ fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + 
             control
                 .cursor_pointer()
                 .when(tactile, |control| control.active(|style| style.top(px(1.))))
-                .when(!selected && motion.is_none(), |control| {
+                .when(!face_selected && motion.is_none(), |control| {
                     control.hover(move |style| style.bg(hover))
                 })
                 .focus_visible(move |style| super::motion::focus_ring(style, focus))

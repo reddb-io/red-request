@@ -176,6 +176,10 @@ pub enum BadgeVariant {
     Filled,
     /// Tone ink and border on the containing surface.
     Outline,
+    /// Tone ink on the muted surface, so a row of statuses shares one quiet fill.
+    Neutral,
+    /// Tone ink alone: no fill, edge or inline inset.
+    Text,
 }
 
 /// A Badge's size, relative to Density: `Sm` is the everyday chip, `Xs` a
@@ -193,6 +197,7 @@ pub struct Badge {
     variant: BadgeVariant,
     size: BadgeSize,
     series: Option<SeriesRole>,
+    mono: bool,
 }
 
 impl Badge {
@@ -210,6 +215,7 @@ impl Badge {
             variant: BadgeVariant::Tinted,
             size: BadgeSize::Sm,
             series: None,
+            mono: false,
         }
     }
 
@@ -221,6 +227,12 @@ impl Badge {
 
     /// Draws the badge in a categorical series colour instead of its tone's,
     /// for a badge that names a kind (an HTTP method) rather than a status.
+    /// Sets the label in the code family, for a token such as an HTTP method.
+    pub fn mono(mut self, mono: bool) -> Self {
+        self.mono = mono;
+        self
+    }
+
     pub fn series(mut self, series: SeriesRole) -> Self {
         self.series = Some(series);
         self
@@ -243,6 +255,8 @@ impl RenderOnce for Badge {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let appearance = &self.appearance;
         let palette = appearance.palette();
+        // The quiet fill every `Neutral` badge shares, whatever its tone.
+        let muted = colors(appearance, Tone::Neutral).surface.gpui();
         let colors = colors(appearance, self.tone);
         let foreground = colors.foreground.gpui();
         let transparent = transparent_black();
@@ -262,6 +276,8 @@ impl RenderOnce for Badge {
                     }
                     BadgeVariant::Filled => (hue, palette.canvas.gpui(), transparent),
                     BadgeVariant::Outline => (transparent, readable(hue, ink, canvas), hue),
+                    BadgeVariant::Neutral => (muted, readable(hue, ink, muted), transparent),
+                    BadgeVariant::Text => (transparent, readable(hue, ink, canvas), transparent),
                 }
             }
             (None, BadgeVariant::Tinted) => (colors.surface.gpui(), foreground, transparent),
@@ -277,10 +293,21 @@ impl RenderOnce for Badge {
                 (foreground, on_fill.gpui(), transparent)
             }
             (None, BadgeVariant::Outline) => (transparent, foreground, colors.border.gpui()),
+            (None, BadgeVariant::Neutral) => (muted, foreground, transparent),
+            (None, BadgeVariant::Text) => (transparent, foreground, transparent),
         };
         // The Spec owns the row, the edge, the radius, the type role and every
         // size's height and inline padding, the same as the web recipe.
-        let slots = badge_spec::resolve(badge_spec::Props { size: self.size });
+        let slots = badge_spec::resolve(badge_spec::Props {
+            size: self.size,
+            variant: match self.variant {
+                BadgeVariant::Tinted => badge_spec::Variant::Tinted,
+                BadgeVariant::Filled => badge_spec::Variant::Filled,
+                BadgeVariant::Outline => badge_spec::Variant::Outline,
+                BadgeVariant::Neutral => badge_spec::Variant::Neutral,
+                BadgeVariant::Text => badge_spec::Variant::Text,
+            },
+        });
         let role = match self.size {
             BadgeSize::Md | BadgeSize::Lg => appearance.label_role(),
             BadgeSize::Sm | BadgeSize::Xs => TextRole::Caption,
@@ -296,7 +323,7 @@ impl RenderOnce for Badge {
             .border_color(border)
             .bg(surface)
             .text_color(ink)
-            .font_family(appearance.sans_family())
+            .font_family(if self.mono { appearance.mono_family() } else { appearance.sans_family() })
             .type_role_tight(appearance, role)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()

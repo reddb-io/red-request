@@ -375,9 +375,14 @@ pub type SelectSize = select_spec::Size;
 impl From<ControlSize> for SelectSize {
     fn from(size: ControlSize) -> Self {
         match size {
+            ControlSize::ThreeXs => Self::ThreeXs,
+            ControlSize::TwoXs => Self::TwoXs,
+            ControlSize::Xs => Self::Xs,
             ControlSize::Sm => Self::Sm,
             ControlSize::Md => Self::Md,
             ControlSize::Lg => Self::Lg,
+            ControlSize::Xl => Self::Xl,
+            ControlSize::TwoXl => Self::TwoXl,
         }
     }
 }
@@ -459,10 +464,14 @@ impl RenderOnce for SelectionField {
         // floor and inline inset, the same as the web recipe.
         let slots = select_spec::resolve(select_spec::Props { size });
         let height = match size {
+            SelectSize::ThreeXs => spacing.control_height_3xs(),
+            SelectSize::TwoXs => spacing.control_height_2xs(),
             SelectSize::Xs => spacing.control_height_xs(),
             SelectSize::Sm => spacing.control_height_sm(),
             SelectSize::Md => spacing.control_height_md(),
             SelectSize::Lg => spacing.control_height_lg(),
+            SelectSize::Xl => spacing.control_height_xl(),
+            SelectSize::TwoXl => spacing.control_height_2xl(),
         };
         let anchor_width =
             window.use_keyed_state((self.field.id.clone(), "anchor-width"), cx, |_, _| px(0.));

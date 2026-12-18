@@ -1,4 +1,4 @@
-use super::{TreeNode, TreeView};
+use super::{TreeNode, TreeView, TreeViewSize};
 use crate::{Appearance, TextRole};
 use gpui_kit::{
     App, AppContext, Context, ElementId, Entity, EventEmitter, InteractiveElement, IntoElement,
@@ -71,6 +71,7 @@ impl JsonTree {
         Ok(cx.new(|cx| {
             let tree = cx.new(|cx| {
                 TreeView::new(tree_id, label, "", appearance.clone(), vec![root], cx)
+                    .size(TreeViewSize::TwoXs)
                     .initially_expand([0])
             });
             let observer = cx.observe(&tree, |this: &mut Self, tree, cx| {

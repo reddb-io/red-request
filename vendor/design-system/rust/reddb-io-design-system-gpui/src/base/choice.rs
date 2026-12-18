@@ -148,6 +148,7 @@ pub struct Checkbox {
     label: SharedString,
     state: CheckboxState,
     disabled: bool,
+    label_hidden: bool,
     on_change: Option<Change<CheckboxState>>,
 }
 
@@ -165,6 +166,7 @@ impl Checkbox {
             label: label.into(),
             state,
             disabled: false,
+            label_hidden: false,
             on_change: None,
         }
     }
@@ -172,6 +174,13 @@ impl Checkbox {
     /// Excludes the checkbox from activation and Tab navigation.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Keeps the label as the accessible name while drawing only the box, for
+    /// a checkbox whose row or column already says what it marks.
+    pub fn label_hidden(mut self, hidden: bool) -> Self {
+        self.label_hidden = hidden;
         self
     }
 
@@ -223,7 +232,7 @@ impl RenderOnce for Checkbox {
                 self.disabled,
             )
             .child(style.slot().child(indicator))
-            .child(self.label)
+            .when(!self.label_hidden, |row| row.child(self.label))
     }
 }
 

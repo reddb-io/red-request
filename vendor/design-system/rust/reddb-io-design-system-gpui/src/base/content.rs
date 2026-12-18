@@ -11,6 +11,8 @@ use std::sync::Arc;
 /// Canonical icon size vocabulary matching Web `Icon`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum IconSize {
+    /// The caption glyph, the size an xs Badge or tag pairs with.
+    Xs,
     Sm,
     #[default]
     Md,
@@ -73,6 +75,7 @@ impl Icon {
     /// The glyph's square from the Spec: a Density icon role, or the label's glyph size for `Text`.
     fn pixels(&self) -> Pixels {
         let size = match self.size {
+            IconSize::Xs => icon_spec::Size::Xs,
             IconSize::Sm => icon_spec::Size::Sm,
             IconSize::Md => icon_spec::Size::Md,
             IconSize::Lg => icon_spec::Size::Lg,
@@ -756,6 +759,16 @@ impl RenderOnce for Timeline {
     }
 }
 
+/// A Table row height on the row-height roles, matching Web `size`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TableSize {
+    /// Row-sm: a dense table beside a list or inspector.
+    Sm,
+    /// Row-md, one table row (default).
+    #[default]
+    Md,
+}
+
 /// Base semantic content table matching Web `kits/base/src/Table.svelte`.
 #[derive(IntoElement)]
 pub struct Table {
@@ -763,6 +776,7 @@ pub struct Table {
     headers: Vec<SharedString>,
     rows: Vec<Vec<SharedString>>,
     striped: bool,
+    size: TableSize,
 }
 
 impl Table {
@@ -776,11 +790,18 @@ impl Table {
             headers: headers.into_iter().map(Into::into).collect(),
             rows,
             striped: false,
+            size: TableSize::Md,
         }
     }
 
     pub fn striped(mut self, striped: bool) -> Self {
         self.striped = striped;
+        self
+    }
+
+    /// Sets the row height: `Sm` (row-sm) or `Md` (row-md, the default).
+    pub fn size(mut self, size: TableSize) -> Self {
+        self.size = size;
         self
     }
 }
@@ -790,6 +811,12 @@ impl RenderOnce for Table {
         let a = &self.appearance;
         let s = a.spatial();
         let p = a.palette();
+        // Each row's floor is its row-height role; `Md` keeps the table inset, as
+        // the web's `table-cell-rhythm` does, and `Sm` centres the line in row-sm.
+        let (row_height, inset) = match self.size {
+            TableSize::Sm => (s.row_sm(), px(0.)),
+            TableSize::Md => (s.row_md(), s.table_inset()),
+        };
         let mut root = div()
             .w_full()
             .min_w_0()
@@ -803,6 +830,7 @@ impl RenderOnce for Table {
         if !self.headers.is_empty() {
             let mut header_row = div()
                 .w_full()
+                .min_h(row_height)
                 .flex()
                 .flex_row()
                 .bg(p.sunken.gpui())
@@ -813,8 +841,10 @@ impl RenderOnce for Table {
                     div()
                         .flex_1()
                         .min_w_0()
+                        .flex()
+                        .items_center()
                         .px(s.inset_sm())
-                        .py(s.gap_sm())
+                        .py(inset)
                         .child(
                             a.text(TextRole::Caption)
                                 .font_weight(FontWeight::MEDIUM)
@@ -827,7 +857,7 @@ impl RenderOnce for Table {
         }
 
         for (idx, row_cells) in self.rows.into_iter().enumerate() {
-            let mut row = div().w_full().flex().flex_row();
+            let mut row = div().w_full().min_h(row_height).flex().flex_row();
             if idx > 0 {
                 row = row.border_t_1().border_color(p.border.gpui());
             }
@@ -839,8 +869,10 @@ impl RenderOnce for Table {
                     div()
                         .flex_1()
                         .min_w_0()
+                        .flex()
+                        .items_center()
                         .px(s.inset_sm())
-                        .py(s.gap_sm())
+                        .py(inset)
                         .child(Text::new(a, cell)),
                 );
             }

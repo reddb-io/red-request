@@ -1,4 +1,4 @@
-use crate::{Appearance, TextRole, TypeRole as _};
+use crate::{Appearance, TextRole, specs::fieldset as fieldset_spec};
 use gpui_kit::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -100,6 +100,9 @@ impl RenderOnce for Fieldset {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let appearance = &self.appearance;
         let palette = appearance.palette();
+        // The Spec owns the legend's role and ink, the same as the web recipe;
+        // both sides space the group on its small layout rhythm.
+        let slots = fieldset_spec::resolve(fieldset_spec::Props {});
         let gap = appearance.spatial().layout_gap_sm();
         let description = match (&self.help, &self.error) {
             (Some(help), Some(error)) => Some(format!("{help}\n{error}").into()),
@@ -110,8 +113,9 @@ impl RenderOnce for Fieldset {
             has_error: self.error.is_some(),
             description: description.clone(),
         };
-        let legend = div()
-            .type_role(appearance, appearance.label_role())
+        let legend = slots
+            .legend
+            .apply_styled(div(), appearance)
             .text_color(
                 if self.disabled {
                     palette.muted

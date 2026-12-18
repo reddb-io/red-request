@@ -2,7 +2,9 @@ use super::{Desktop, section_label};
 use crate::developer_console::{Level, Source};
 use reddb_design_system_gpui::{
     ControlSize,
-    base::{Badge, BadgeSize, StatusIndicator, ToggleGroup, ToggleOption, Tone},
+    base::{
+        Badge, BadgeSize, StatusIndicator, ToggleGroup, ToggleGroupVariant, ToggleOption, Tone,
+    },
     gpui::{component::IconName, prelude::FluentBuilder as _, *},
 };
 
@@ -76,6 +78,7 @@ impl Desktop {
                         ToggleOption::new("reddb", "RedDB"),
                     ],
                 )
+                .variant(ToggleGroupVariant::Filled)
                 .label_hidden(true)
                 .size(ControlSize::Sm)
                 .value(filter)

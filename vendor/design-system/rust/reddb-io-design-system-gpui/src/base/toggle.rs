@@ -1,5 +1,5 @@
 use super::roving::RovingFocus;
-use crate::{Appearance, ControlSize, TextRole, TypeRole as _};
+use crate::{Appearance, ControlSize, TextRole, TypeRole as _, specs::toggle_group as toggle_group_spec};
 use gpui_kit::{
     App, Axis, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
@@ -24,7 +24,14 @@ pub struct ToggleButton {
     disabled: bool,
     size: Option<ControlSize>,
     on_change: Option<Change<bool>>,
+    // A segment of a `Filled` group: its selected fill alone marks it pressed.
+    filled: bool,
 }
+
+/// A ToggleGroup's emphasis: `Outline` (default), edged and split by
+/// dividers, or the quiet `Filled`, a muted track with no outer edge where the
+/// pressed option's fill alone marks it.
+pub type ToggleGroupVariant = toggle_group_spec::Variant;
 
 impl ToggleButton {
     /// Creates a toggle with a stable ID, visible label and current pressed state.
@@ -43,6 +50,7 @@ impl ToggleButton {
             disabled: false,
             size: None,
             on_change: None,
+            filled: false,
         }
     }
 
@@ -70,7 +78,11 @@ impl ToggleButton {
         let focus = appearance.workspace_colors().focus.gpui();
         let ink = palette.ink.gpui();
         let effective_size = self.size.unwrap_or(appearance.control_size());
-        let role = if effective_size == ControlSize::Sm { TextRole::Caption } else { appearance.label_role() };
+        let role = if matches!(effective_size, ControlSize::ThreeXs | ControlSize::TwoXs | ControlSize::Xs | ControlSize::Sm) {
+            TextRole::Caption
+        } else {
+            appearance.label_role()
+        };
         let (button, motion) = super::motion::selection_motion(
             Toggle::new(self.id.clone()), self.id, appearance, self.disabled, window, cx,
         );
@@ -102,7 +114,7 @@ impl ToggleButton {
                     .right_0()
                     .bottom_0()
                     .h(px(2.))
-                    .when(self.pressed, |indicator| indicator.bg(ink)),
+                    .when(self.pressed && !self.filled, |indicator| indicator.bg(ink)),
             )
             .child(
                 div()
@@ -176,6 +188,7 @@ pub struct ToggleGroup {
     disabled: bool,
     label_hidden: bool,
     size: Option<ControlSize>,
+    variant: ToggleGroupVariant,
     on_change: Option<Change<SharedString>>,
 }
 
@@ -198,6 +211,7 @@ impl ToggleGroup {
             disabled: false,
             label_hidden: false,
             size: None,
+            variant: ToggleGroupVariant::Outline,
             on_change: None,
         }
     }
@@ -217,6 +231,12 @@ impl ToggleGroup {
     /// Disables all segment activation while keeping the selected state visible.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Sets the emphasis: `Outline` (default) or the quiet `Filled`.
+    pub fn variant(mut self, variant: ToggleGroupVariant) -> Self {
+        self.variant = variant;
         self
     }
 
@@ -292,6 +312,24 @@ impl RenderOnce for ToggleGroup {
         let rows = count.div_ceil(columns).max(1);
         let parent = self.option_parent.as_ref().unwrap_or(&self.id);
         let height = appearance.control_height(self.size);
+        // The Spec owns the contour and the emphasis, the same as the web recipe.
+        let slots = toggle_group_spec::resolve(toggle_group_spec::Props {
+            size: match self.size.unwrap_or(appearance.control_size()) {
+                ControlSize::ThreeXs => toggle_group_spec::Size::ThreeXs,
+                ControlSize::TwoXs => toggle_group_spec::Size::TwoXs,
+                ControlSize::Xs => toggle_group_spec::Size::Xs,
+                ControlSize::Sm => toggle_group_spec::Size::Sm,
+                ControlSize::Md => toggle_group_spec::Size::Md,
+                ControlSize::Lg => toggle_group_spec::Size::Lg,
+                ControlSize::Xl => toggle_group_spec::Size::Xl,
+                ControlSize::TwoXl => toggle_group_spec::Size::TwoXl,
+            },
+            variant: self.variant,
+        });
+        let filled = self.variant == ToggleGroupVariant::Filled;
+        // An outline contour's 1px edge sits outside its segments; a filled track has none.
+        let edge_width = if filled { px(0.) } else { px(1.) };
+        let segment_height = height - edge_width * 2.;
         let segments = self
             .options
             .into_iter()
@@ -307,7 +345,7 @@ impl RenderOnce for ToggleGroup {
                     option.label,
                     pressed,
                 )
-                .map(|mut button| { button.icon = option.icon; button })
+                .map(|mut button| { button.icon = option.icon; button.filled = filled; button })
                 .disabled(self.disabled || option.disabled)
                 .when_some(self.size, |button, size| button.size(size))
                 .when_some(change, |button, change| {
@@ -318,12 +356,12 @@ impl RenderOnce for ToggleGroup {
                     })
                 })
                 .native(window, cx)
-                .h(height - px(2.))
+                .h(segment_height)
                 .when(self.columns.is_some(), |el| el.w(gpui_kit::relative(1. / columns as f32)))
-                .when(index / columns + 1 < rows, |el| el.border_b_1())
+                .when(!filled && index / columns + 1 < rows, |el| el.border_b_1())
                 .flex_shrink_0()
                 .border_color(edge)
-                .when((index + 1) % columns != 0 && index + 1 < count, |button| button.border_e(px(1.), cx))
+                .when(!filled && (index + 1) % columns != 0 && index + 1 < count, |button| button.border_e(px(1.), cx))
                 .when(index == 0, |button| button.rounded_s(radius, cx))
                 .when(index + 1 == count, |button| button.rounded_e(radius, cx))
                 .when_some(tab, |button, (handle, stop)| {
@@ -338,9 +376,10 @@ impl RenderOnce for ToggleGroup {
             .max_w_full()
             .when(self.columns.is_none(), |group| group.overflow_x_scroll().track_scroll(&scroll))
             .when(self.columns.is_some(), |group| group.flex_wrap().w_full())
-            .h((height - px(2.)) * rows as f32 + px(2.))
-            .border_1()
-            .border_color(edge)
+            .h(segment_height * rows as f32 + edge_width * 2.);
+        let group = slots
+            .list
+            .apply_styled(group, appearance)
             .rounded(radius)
             .on_key_down(move |event, window, cx| {
                 let axis = match event.keystroke.key.as_str() {

@@ -164,6 +164,7 @@ struct DesignSystem {
     primary: design_system::ThemeProjection,
     alternate: Option<design_system::ThemeProjection>,
     marks: [Arc<Image>; 2],
+    symbols: Option<[Arc<Image>; 2]>,
 }
 
 // Retained controls and regional Appearance clones share the same selector.
@@ -201,13 +202,20 @@ pub enum Surface {
     Overlay,
 }
 
-/// Inheritable control height step for controls composed inside a group or toolbar.
+/// Inheritable control height step for controls composed inside a group or
+/// toolbar: eight steps relative to Density, `ThreeXs` (the web's `3xs`) to `TwoXl`
+/// (`2xl`). At Tiny they are 14, 16, 20, 22, 24, 28, 32 and 36px.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ControlSize {
+    ThreeXs,
+    TwoXs,
+    Xs,
     Sm,
     #[default]
     Md,
     Lg,
+    Xl,
+    TwoXl,
 }
 
 /// An application-wide color scheme paired with density and composition context
@@ -478,7 +486,7 @@ impl Appearance {
             return Err(DesignSystemError::AlreadyInstalled);
         }
         let DesignSystemBundle { primary, alternate, brand } = bundle;
-        let marks = brand.install(cx)?;
+        let design_system::InstalledMarks { marks, symbols } = brand.install(cx)?;
         gpui_kit::init(cx);
         let system = Rc::new(DesignSystem {
             scheme: Cell::new(initial_scheme),
@@ -486,6 +494,7 @@ impl Appearance {
             primary,
             alternate,
             marks,
+            symbols,
         });
         let appearance = Self {
             system,
@@ -690,19 +699,28 @@ impl Appearance {
     pub fn control_height(&self, size: Option<ControlSize>) -> Pixels {
         let s = self.spatial();
         match size.unwrap_or(self.control_size) {
+            ControlSize::ThreeXs => s.control_height_3xs(),
+            ControlSize::TwoXs => s.control_height_2xs(),
+            ControlSize::Xs => s.control_height_xs(),
             ControlSize::Sm => s.control_height_sm(),
             ControlSize::Md => s.control_height_md(),
             ControlSize::Lg => s.control_height_lg(),
+            ControlSize::Xl => s.control_height_xl(),
+            ControlSize::TwoXl => s.control_height_2xl(),
         }
     }
 
     /// Horizontal inset resolved for `size` (or the inherited `control_size()` when `None`).
     pub fn inset_for(&self, size: Option<ControlSize>) -> Pixels {
         let s = self.spatial();
+        // The Spec's inline inset per step: the steps below `sm` keep a gap's
+        // width, and the steps above `lg` keep `lg`'s.
         match size.unwrap_or(self.control_size) {
+            ControlSize::ThreeXs | ControlSize::TwoXs => s.gap_sm(),
+            ControlSize::Xs => s.gap_md(),
             ControlSize::Sm => s.inset_sm(),
             ControlSize::Md => s.inset_md(),
-            ControlSize::Lg => s.inset_lg(),
+            ControlSize::Lg | ControlSize::Xl | ControlSize::TwoXl => s.inset_lg(),
         }
     }
 
@@ -828,6 +846,21 @@ impl Appearance {
             .w(symbol * 4.)
             .h(symbol)
             .object_fit(ObjectFit::Contain)
+    }
+
+    /// The symbol-only Mark, `symbol` tall and square, for the active scheme: black on
+    /// light, white on dark. A compact title bar pairs it with a product name, never
+    /// with the RedDB wordmark. Without [design_system::BrandAssets::symbol_marks] it
+    /// reserves the same space and draws nothing.
+    pub fn brand_symbol_at(&self, symbol: Pixels) -> AnyElement {
+        match &self.system.symbols {
+            Some(symbols) => img(symbols[usize::from(self.scheme() == Scheme::Dark)].clone())
+                .w(symbol)
+                .h(symbol)
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => div().w(symbol).h(symbol).into_any_element(),
+        }
     }
 
     pub fn panel(&self) -> Div {

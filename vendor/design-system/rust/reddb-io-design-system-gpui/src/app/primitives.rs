@@ -420,8 +420,8 @@ impl RenderOnce for StatusBar {
     }
 }
 
-/// A ListRow's size, relative to Density: `Xs` below a table row, `Sm` exactly a one-line
-/// table row at every stop, `Md` (default) a row you can hit with a thumb, `Lg` a roomy
+/// A ListRow's size, relative to Density: `Xs` the row-xs role, `Sm` (default) the row-sm
+/// role, `Md` the row-md role (exactly a one-line table row at every stop), `Lg` a roomy
 /// row. The shared Spec owns their geometry.
 pub type ListRowSize = list_row_spec::Size;
 
@@ -454,7 +454,7 @@ impl ListRow {
             id: id.into(),
             title: title.into(),
             description: None,
-            size: ListRowSize::Md,
+            size: ListRowSize::Sm,
             selected: false,
             disabled: false,
             depth: 0,
@@ -476,7 +476,7 @@ impl ListRow {
         self.description(subtitle)
     }
 
-    /// Sets the size: `Xs`, `Sm` (a table row), `Md` (default) or `Lg`.
+    /// Sets the size: `Xs`, `Sm` (default), `Md` (a table row) or `Lg`.
     pub fn size(mut self, size: ListRowSize) -> Self {
         self.size = size;
         self

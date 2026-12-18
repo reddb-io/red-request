@@ -7,8 +7,9 @@ use crate::{ResponseMode, ResponseTab};
 use reddb_design_system_gpui::{
     ControlSize, IconName, SeriesRole, TextRole,
     base::{
-        Badge, BadgeSize, ButtonVariant, Disclosure, EmptyState, EmptyStateSize, StatusIndicator,
-        TabItem, Tabs, ToggleGroup, ToggleOption, Tone,
+        Badge, BadgeSize, BadgeVariant, ButtonVariant, Disclosure, DisclosureVariant, EmptyState,
+        EmptyStateSize, StatusIndicator, TabItem, Tabs, TabsVariant, ToggleGroup,
+        ToggleGroupVariant, ToggleOption, Tone,
     },
     data::JsonTree,
     gpui::{component::tooltip::Tooltip, prelude::FluentBuilder as _, *},
@@ -68,6 +69,8 @@ impl Desktop {
                 .child(
                     Badge::new(a, "response-status", response.status.to_string())
                         .size(BadgeSize::Xs)
+                        .variant(BadgeVariant::Text)
+                        .mono(true)
                         .tone(tone),
                 )
                 .child(self.quiet(format_duration(response.elapsed)))
@@ -115,11 +118,16 @@ impl Desktop {
                 a,
                 "response-sections",
                 "Response sections",
-                sections
-                    .iter()
-                    .map(|(_, value, label)| TabItem::new(*value, *label, div())),
+                sections.iter().map(|(tab, value, label)| {
+                    TabItem::new(*value, *label, div()).group(if *tab == ResponseTab::Request {
+                        "Request"
+                    } else {
+                        "Response"
+                    })
+                }),
             )
             .axis(Axis::Vertical)
+            .variant(TabsVariant::Text)
             .list_only(true)
             .fill(true)
             .value(current)
@@ -242,6 +250,7 @@ impl Desktop {
             "response-headers",
             format!("Headers ({})", response.headers.len()),
         )
+        .variant(DisclosureVariant::Flush)
         .open(self.response_headers_open)
         .on_open_change(cx.listener(|app, open: &bool, _, cx| {
             app.response_headers_open = *open;
@@ -295,6 +304,7 @@ impl Desktop {
             .gap(px(t.sp.gap_md))
             .child(
                 ToggleGroup::new(&self.skin, "response-mode", "Body view", options)
+                    .variant(ToggleGroupVariant::Filled)
                     .label_hidden(true)
                     .size(ControlSize::Sm)
                     .value(match mode {

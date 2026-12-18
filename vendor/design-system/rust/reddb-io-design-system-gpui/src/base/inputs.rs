@@ -19,12 +19,22 @@ use std::rc::Rc;
 /// owns each size's height and inline inset.
 pub type InputSize = input_spec::Size;
 
+/// An Input's emphasis: `Outline` (default) on the page ground, or `Filled`,
+/// the quiet field for a dense tool: a muted fill and a subtle edge that
+/// brightens with focus.
+pub type InputVariant = input_spec::Variant;
+
 impl From<ControlSize> for InputSize {
     fn from(size: ControlSize) -> Self {
         match size {
+            ControlSize::ThreeXs => Self::ThreeXs,
+            ControlSize::TwoXs => Self::TwoXs,
+            ControlSize::Xs => Self::Xs,
             ControlSize::Sm => Self::Sm,
             ControlSize::Md => Self::Md,
             ControlSize::Lg => Self::Lg,
+            ControlSize::Xl => Self::Xl,
+            ControlSize::TwoXl => Self::TwoXl,
         }
     }
 }
@@ -33,10 +43,14 @@ impl From<ControlSize> for InputSize {
 pub(crate) fn field_height(a: &Appearance, size: InputSize) -> gpui_kit::Pixels {
     let s = a.spatial();
     match size {
+        InputSize::ThreeXs => s.control_height_3xs(),
+        InputSize::TwoXs => s.control_height_2xs(),
         InputSize::Xs => s.control_height_xs(),
         InputSize::Sm => s.control_height_sm(),
         InputSize::Md => s.control_height_md(),
         InputSize::Lg => s.control_height_lg(),
+        InputSize::Xl => s.control_height_xl(),
+        InputSize::TwoXl => s.control_height_2xl(),
     }
 }
 
@@ -54,6 +68,7 @@ pub struct Input {
     leading: Option<Icon>,
     quiet: bool,
     group: Option<(SpecSlot, Join)>,
+    variant: InputVariant,
 }
 
 impl Input {
@@ -75,6 +90,7 @@ impl Input {
             leading: None,
             quiet: false,
             group: None,
+            variant: InputVariant::Outline,
         }
     }
 
@@ -99,6 +115,12 @@ impl Input {
     /// Drops the box, so the field reads as a line of the panel that holds it.
     pub fn quiet(mut self) -> Self {
         self.quiet = true;
+        self
+    }
+
+    /// Sets the emphasis: `Outline` (default) or the quiet `Filled`.
+    pub fn variant(mut self, variant: InputVariant) -> Self {
+        self.variant = variant;
         self
     }
 
@@ -132,10 +154,14 @@ impl RenderOnce for Input {
         let size = self.size.unwrap_or_else(|| a.control_size().into());
         // The Spec owns the row, the edge, the radius and the size's height
         // floor and inline inset, the same as the web recipe.
-        let slots = input_spec::resolve(input_spec::Props { size });
+        let slots = input_spec::resolve(input_spec::Props { size, variant: self.variant });
+        let filled = self.variant == InputVariant::Filled;
         let height = field_height(a, size);
         let border = if self.invalid {
             a.palette().danger
+        } else if filled {
+            // The quiet edge; the focus ring brings back the bright one.
+            a.palette().border
         } else {
             a.workspace_colors().edge
         };
@@ -151,7 +177,13 @@ impl RenderOnce for Input {
             .py_0()
             .font_family(a.sans_family())
             .type_role(a, a.field_role())
-            .bg(if self.quiet { transparent_black() } else { a.palette().canvas.gpui() })
+            .bg(if self.quiet {
+                transparent_black()
+            } else if filled {
+                super::feedback::colors(a, super::Tone::Neutral).surface.gpui()
+            } else {
+                a.palette().canvas.gpui()
+            })
             .border_color(if self.quiet && !self.invalid { transparent_black() } else { border.gpui() })
             .when(self.disabled, |input| input.opacity(0.5))
             .when_some(self.leading, |input, icon| {

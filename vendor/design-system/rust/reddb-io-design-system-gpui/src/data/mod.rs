@@ -4,6 +4,7 @@ mod charts;
 mod listing;
 pub use listing::{Listing, ListingSchema, ListingSort, ListingDirection};
 mod json_tree;
+mod key_value_table;
 mod kpi_card;
 mod plot;
 mod table;
@@ -19,13 +20,14 @@ pub use charts::{
     TimeSeries, TimeSeriesDataset, TimeSeriesPoint, MonitorOptions, MonitorView, CountPlacement, LegendOverflow,
 };
 pub use json_tree::{JsonTree, JsonTreeError, JsonTreeEvent};
+pub use key_value_table::{KeyValueRow, KeyValueTable, KeyValueTableSize};
 pub use kpi_card::{KpiCard, KpiPolarity};
 pub use table::{
     DataColumn, DataTable, DataTableEdit, DataTableEvent, DataTableQuery, SortDirection,
     TableActionItem, TableActionTone, TableBulkBarPosition,
 };
 pub use table_explorer::{ExplorerError, ExplorerRecord, TableExplorer};
-pub use tree::{TreeNode, TreeView};
+pub use tree::{TreeNode, TreeView, TreeViewSize};
 
 mod metric_strip;
 pub use metric_strip::MetricStrip;

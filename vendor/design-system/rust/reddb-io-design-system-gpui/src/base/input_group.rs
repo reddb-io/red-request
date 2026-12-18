@@ -17,10 +17,12 @@ pub type InputGroupSize = spec::Size;
 
 impl From<ControlSize> for InputGroupSize {
     fn from(size: ControlSize) -> Self {
+        // InputGroup draws `xs`–`lg`: smaller steps take `xs`, larger take `lg`.
         match size {
+            ControlSize::ThreeXs | ControlSize::TwoXs | ControlSize::Xs => Self::Xs,
             ControlSize::Sm => Self::Sm,
             ControlSize::Md => Self::Md,
-            ControlSize::Lg => Self::Lg,
+            ControlSize::Lg | ControlSize::Xl | ControlSize::TwoXl => Self::Lg,
         }
     }
 }

@@ -6,9 +6,12 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, Window, WindowControlArea, div, px,
 };
 
-// Match the application masthead's horizontal Mark and mandatory clearspace.
+// Match the application masthead's horizontal Mark; its mandatory clearspace is a
+// quarter of the symbol on every side.
 const SYMBOL: f32 = 20.;
-const CLEARSPACE: f32 = SYMBOL / 4.;
+// A product's compact brand: the symbol at the Brand's minimum, so with its clearspace
+// (16 + 2 × 4 = 24px) a title bar holds row-md, 28px at Tiny.
+const PRODUCT_SYMBOL: f32 = 16.;
 
 /// An expanded desktop masthead with optional identity, destinations and actions.
 #[derive(IntoElement)]
@@ -17,6 +20,7 @@ pub struct Navbar {
     id: ElementId,
     label: SharedString,
     show_logo: bool,
+    product: Option<SharedString>,
     home: Option<Link>,
     leading: Option<AnyElement>,
     links: Vec<Link>,
@@ -36,6 +40,7 @@ impl Navbar {
             id: id.into(),
             label: label.into(),
             show_logo: false,
+            product: None,
             home: None,
             leading: None,
             links: Vec::new(),
@@ -66,6 +71,14 @@ impl Navbar {
             href,
             open,
         ));
+        self
+    }
+
+    /// Names the product this bar belongs to, such as `Red Request`. With the Logo shown
+    /// the identity becomes the compact brand: the RedDB symbol, then this name, never
+    /// the RedDB wordmark beside a product name. Without the Logo it is the name alone.
+    pub fn product(mut self, name: impl Into<SharedString>) -> Self {
+        self.product = Some(name.into());
         self
     }
 
@@ -101,9 +114,14 @@ impl RenderOnce for Navbar {
         let tokens = &appearance.system.tokens;
         let (_, height) = tokens.content_control_heights(appearance.density());
         let rule = tokens.measure_colors(appearance.scheme()).muted_surface;
+        let symbol = if self.product.is_some() { PRODUCT_SYMBOL } else { SYMBOL };
         let logo = self.show_logo.then(|| {
-            let mark = appearance.brand_mark_at(px(SYMBOL));
-            let box_with_clearspace = div().p(px(CLEARSPACE)).child(mark);
+            let mark = if self.product.is_some() {
+                appearance.brand_symbol_at(px(symbol))
+            } else {
+                appearance.brand_mark_at(px(symbol)).into_any_element()
+            };
+            let box_with_clearspace = div().p(px(symbol / 4.)).child(mark);
             if let Some(home) = self.home {
                 home.content(box_with_clearspace).into_any_element()
             } else {
@@ -118,12 +136,20 @@ impl RenderOnce for Navbar {
         let gap = appearance.spatial().gap_md();
         let row = div()
             .w_full()
-            .min_h(height.max(px(SYMBOL + 2. * CLEARSPACE)))
+            .min_h(height.max(px(symbol * 1.5)))
             .flex()
             .items_center()
             .gap(gap)
             .px(appearance.spatial().inset_md())
             .children(logo)
+            .children(self.product.map(|name| {
+                appearance
+                    .text(TextRole::Label)
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .child(name)
+            }))
             .children(self.leading)
             .children(self.links)
             .children(self.actions.map(|actions| {

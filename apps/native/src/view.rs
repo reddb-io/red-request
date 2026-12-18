@@ -9,13 +9,13 @@ use reddb_design_system_gpui::{
     app::{SidebarPanel, SidebarRailItem, SplitView},
     base::{
         Badge, BadgeSize, Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow,
-        IconButton, Input as DsInput, InputGroup, InputGroupSize, Navbar, TabItem, Tabs, Text,
-        WindowControlAction, WindowControls, perform_window_action,
+        IconButton, Input as DsInput, InputGroup, InputGroupSize, Navbar, TabItem, Tabs,
+        TabsVariant, Text, WindowControlAction, WindowControls, perform_window_action,
     },
+    data::{KeyValueRow, KeyValueTable, KeyValueTableSize},
     gpui::{
         component::{
             Disableable as _, Icon, IconName,
-            checkbox::Checkbox,
             input::{Input, InputState},
             menu::{DropdownMenu as _, PopupMenuItem},
         },
@@ -25,8 +25,6 @@ use reddb_design_system_gpui::{
 };
 use uuid::Uuid;
 
-/// DS-bundled glyph for removing a row.
-const REMOVE_ICON: &str = "reddb/icons/x.svg";
 /// DS-bundled glyph for creating an item.
 const ADD_ICON: &str = "reddb/icons/plus.svg";
 /// DS-bundled glyph for deleting a stored item.
@@ -79,10 +77,9 @@ impl Desktop {
                 app.page = Page::Cloud;
                 cx.notify();
             }));
-        let t = self.tones();
         Navbar::new(&self.skin, "title", "Red Request")
             .logo(true)
-            .leading(div().text_color(t.muted).child("Red Request"))
+            .product("Red Request")
             .actions(account)
             .window_controls(WindowControls::new(&self.skin, "window").on_action(
                 move |action, window, cx| {
@@ -103,7 +100,7 @@ impl Desktop {
     /// A quiet text command, the DS ghost button at the small control size.
     fn command(&self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> DsButton {
         DsButton::new(&self.skin, id, label)
-            .variant(ButtonVariant::Ghost)
+            .variant(ButtonVariant::Text)
             .size(ControlSize::Sm)
     }
 
@@ -192,6 +189,7 @@ impl Desktop {
     fn method_badge(&self, id: impl Into<ElementId>, method: &str) -> Badge {
         Badge::new(&self.skin, id, method.to_owned())
             .size(BadgeSize::Xs)
+            .mono(true)
             .when_some(method_series(method), |badge, series| badge.series(series))
     }
 
@@ -602,6 +600,7 @@ impl Desktop {
                     .iter()
                     .map(|(_, value, label)| TabItem::new(*value, *label, div())),
             )
+            .variant(TabsVariant::Text)
             .list_only(true)
             .value(current)
             .on_change(cx.listener(|app, value: &SharedString, _, cx| {
@@ -727,151 +726,117 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Div {
         let t = self.tones();
-        let (title, add_id, add_label) = match group {
-            FieldList::Query => ("QUERY PARAMETERS", "add-query-param", "+ Add parameter"),
-            FieldList::Headers => ("REQUEST HEADERS", "add-header", "+ Add header"),
+        let (title, label, add_label) = match group {
+            FieldList::Query => ("QUERY PARAMETERS", "Query parameters", "Add parameter"),
+            FieldList::Headers => ("REQUEST HEADERS", "Request headers", "Add header"),
         };
-        // Same geometry as the DS table: a sunken Caption-medium heading and
-        // one-line rows of exactly `table_row`, borders included. Heading text is
-        // inset like the field text so both columns line up to the pixel.
-        let heading = |label: &'static str| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .pl(self.skin.control_inset())
-                .truncate()
-                .child(label)
-        };
-        let mut table = div()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .rounded(self.skin.radius())
-            .border_1()
-            .border_color(t.border)
-            .child(
-                div()
-                    .h(t.row())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(t.sp.gap_md))
-                    .px(px(t.sp.gap_md))
-                    .bg(t.sunken)
-                    .text_size(t.caption)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.ink)
-                    .child(div().w(t.slot()).flex_none())
-                    .child(heading("Name"))
-                    .child(heading("Value"))
-                    .child(div().w(t.slot()).flex_none()),
-            );
-        for field in editor.fields(group) {
-            let id = field.id;
-            table = table.child(
-                div()
-                    .h(t.row())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(t.sp.gap_md))
-                    .px(px(t.sp.gap_md))
-                    .border_t_1()
-                    .border_color(t.border)
-                    .child(
-                        div().w(t.slot()).flex_none().flex().justify_center().child(
-                            Checkbox::new(("enable-field", field.name.entity_id()))
-                                .checked(field.enabled)
-                                .disabled(busy)
-                                .on_click(cx.listener(move |app, checked: &bool, _, cx| {
-                                    if let Some(row) = app.current.as_mut().and_then(|editor| {
-                                        editor.fields_mut(group).iter_mut().find(|row| row.id == id)
-                                    }) {
-                                        row.enabled = *checked;
-                                        app.schedule_save(cx);
-                                    }
-                                })),
-                        ),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            self.product_field(
-                                ("field-name", field.name.entity_id()),
-                                &field.name,
-                                "Name",
-                            )
-                            .disabled(busy)
-                            .border_0()
-                            .bg(t.pane),
-                        ),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            self.product_field(
-                                ("field-value", field.value.entity_id()),
-                                &field.value,
-                                "Value",
-                            )
-                            .disabled(busy)
-                            .border_0()
-                            .bg(t.pane),
-                        ),
-                    )
-                    .child(
-                        self.icon_button(
-                            ("remove-field", field.name.entity_id()),
-                            "Remove row",
-                            Icon::default().path(REMOVE_ICON),
-                            false,
-                        )
-                        .disabled(busy)
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if let Some(editor) = &mut app.current {
-                                editor.fields_mut(group).retain(|row| row.id != id);
-                                app.schedule_save(cx);
-                            }
-                        })),
-                    ),
+        let owner = cx.entity().downgrade();
+        let (request, generation) = (editor.id, self.workspace_generation);
+        let fields = editor.fields(group);
+        let mut table = KeyValueTable::new(
+            &self.skin,
+            match group {
+                FieldList::Query => "query-fields",
+                FieldList::Headers => "header-fields",
+            },
+            label,
+        )
+        .size(KeyValueTableSize::Sm)
+        .editable(!busy)
+        .toggleable(true)
+        .add_label(add_label)
+        .rows(fields.iter().map(|field| {
+            KeyValueRow::new(
+                field.id.to_string(),
+                field.name.read(cx).value(),
+                field.value.read(cx).value(),
+            )
+            .enabled(field.enabled)
+        }))
+        .on_rows_change(move |rows, window, cx| {
+            let _ = owner.update(cx, |app, cx| {
+                app.apply_field_rows(request, generation, group, rows, window, cx)
+            });
+        });
+        for field in fields {
+            table = table.fields(
+                field.id.to_string(),
+                self.product_field(("field-name", field.name.entity_id()), &field.name, "Name")
+                    .disabled(busy)
+                    .border_0()
+                    .bg(transparent_black()),
+                self.product_field(
+                    ("field-value", field.value.entity_id()),
+                    &field.value,
+                    "Value",
+                )
+                .disabled(busy)
+                .border_0()
+                .bg(transparent_black()),
             );
         }
-        let id = editor.id;
         div()
             .flex()
             .flex_col()
             .gap(px(t.sp.gap_lg))
             .child(section_label(&self.skin, title))
-            .child(
-                table.child(
-                    div()
-                        .h(t.row())
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .px(px(t.sp.gap_md))
-                        .border_t_1()
-                        .border_color(t.border)
-                        .child(self.command(add_id, add_label).disabled(busy).on_click(
-                            cx.listener(move |app, _, window, cx| {
-                                if let Some(editor) =
-                                    app.current.as_mut().filter(|editor| editor.id == id)
-                                {
-                                    let row = super::editor::FieldEditor::new(
-                                        &HttpField {
-                                            name: String::new(),
-                                            value: String::new(),
-                                            enabled: true,
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                    row.name.read(cx).focus_handle(cx).focus(window, cx);
-                                    editor.fields_mut(group).push(row);
-                                    cx.notify();
-                                }
-                            }),
-                        )),
-                ),
-            )
+            .child(table)
+    }
+
+    /// Applies the DS table's next rows to the open editor: kept rows keep their
+    /// fields and take the new enabled state, removed rows drop, and a new row gets
+    /// blank fields with the name focused.
+    fn apply_field_rows(
+        &mut self,
+        request: Uuid,
+        generation: u64,
+        group: FieldList,
+        rows: &[KeyValueRow],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_is_syncing() || self.workspace_generation != generation {
+            return;
+        }
+        let Some(editor) = self.current.as_mut().filter(|editor| editor.id == request) else {
+            return;
+        };
+        let mut previous = std::mem::take(editor.fields_mut(group));
+        let mut focus = None;
+        let next = rows
+            .iter()
+            .map(|row| {
+                match previous
+                    .iter()
+                    .position(|field| field.id.to_string() == row.id.as_ref())
+                {
+                    Some(index) => {
+                        let mut field = previous.swap_remove(index);
+                        field.enabled = row.enabled;
+                        field
+                    }
+                    None => {
+                        let field = super::editor::FieldEditor::new(
+                            &HttpField {
+                                name: row.name.to_string(),
+                                value: row.value.to_string(),
+                                enabled: row.enabled,
+                            },
+                            window,
+                            cx,
+                        );
+                        focus = Some(field.name.clone());
+                        field
+                    }
+                }
+            })
+            .collect();
+        *editor.fields_mut(group) = next;
+        if let Some(name) = focus {
+            name.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        self.schedule_save(cx);
+        cx.notify();
     }
 
     fn auth_panel(&self, editor: &RequestEditor, busy: bool, cx: &mut Context<Self>) -> Div {

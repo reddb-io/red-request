@@ -1,4 +1,4 @@
-use crate::{Appearance, TextRole};
+use crate::{Appearance, TextRole, specs::tree_view as spec};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
@@ -46,6 +46,10 @@ struct VisibleNode {
     expanded: Option<bool>,
 }
 
+/// A TreeView row height on the row-height roles: `TwoXs` (a dense inspector such as
+/// JsonTree), `Xs`, or `Sm` (default). The shared Spec owns the row's geometry.
+pub type TreeViewSize = spec::Size;
+
 /// A virtualized tree with a single tab stop and keyboard navigation.
 pub struct TreeView {
     id: ElementId,
@@ -60,6 +64,7 @@ pub struct TreeView {
     search: (String, Option<Instant>),
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    size: TreeViewSize,
 }
 
 impl TreeView {
@@ -84,6 +89,7 @@ impl TreeView {
             search: Default::default(),
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            size: TreeViewSize::default(),
         };
         view.rebuild();
         view
@@ -92,6 +98,12 @@ impl TreeView {
     pub fn initially_expand(mut self, ids: impl IntoIterator<Item = usize>) -> Self {
         self.expanded.extend(ids);
         self.rebuild();
+        self
+    }
+
+    /// Sets the row height: `TwoXs`, `Xs` or `Sm` (default).
+    pub fn size(mut self, size: TreeViewSize) -> Self {
+        self.size = size;
         self
     }
 
@@ -308,12 +320,15 @@ impl Render for TreeView {
                             let a = &view.appearance;
                             let gap = a.spatial().gap_md();
                             let p = a.palette();
+                            let slots = spec::resolve(spec::Props { size: view.size });
                             range
                                 .map(|index| {
                                     let row = &view.visible[index];
                                     let active = view.selected == Some(row.id);
                                     let (id, expanded) = (row.id, row.expanded);
-                                    div()
+                                    // The Spec owns the row: flex, centred, on its row-height
+                                    // role, so uniform_list measures that pitch.
+                                    slots.row.apply(div(), a)
                                         .id(("tree-node", id))
                                         .test_support()
                                         .role(Role::TreeItem)
@@ -336,13 +351,8 @@ impl Render for TreeView {
                                         .hover(|style| style.bg(p.hover.gpui()))
                                         .cursor_pointer()
                                         .overflow_hidden()
-                                        .h(a.spatial().control_height_md())
                                         .w_full()
-                                        .flex()
-                                        .items_center()
-                                        .gap(gap)
-                                        .pl(a.spatial().inset_md() + gap * row.level as f32 * 2.)
-                                        .pr(a.spatial().inset_md())
+                                        .pl(a.spatial().inset_sm() + a.spatial().inset_md() * row.level as f32)
                                         .child(div().w(gap * 2.).flex_none().child(
                                             match expanded {
                                                 Some(true) => "▾",
