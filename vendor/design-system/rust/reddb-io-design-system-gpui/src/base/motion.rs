@@ -335,21 +335,6 @@ impl ControlFrame {
     }
 }
 
-/// Applies subtle tactile press feedback (`top(+1px)` while active) when the
-/// current `MotionLevel` enables tactile press (`press_scale < 1.0`).
-/// Collapses to a no-op under `MotionLevel::Calm` or when disabled.
-pub(crate) fn with_tactile_press<E: Styled + InteractiveElement + StatefulInteractiveElement>(
-    el: E,
-    appearance: &Appearance,
-    disabled: bool,
-) -> E {
-    if disabled || appearance.motion_spec().press_scale >= 0.999 {
-        el
-    } else {
-        el.relative().active(|style| style.top(px(1.)))
-    }
-}
-
 /// Applies card/surface hover lift and ambient glow driven by `Appearance::motion_spec()`.
 /// - `Calm`: static (no lift, no glow)
 /// - `Tactile`: subtle ambient hover shadow (`glow_opacity: 0.08`)

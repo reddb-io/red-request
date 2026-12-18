@@ -1,5 +1,5 @@
 use super::{CollectionQuery, Field};
-use crate::{Appearance, Density, IconName, TextRole, TypeRole as _};
+use crate::{Appearance, ControlSize, Density, IconName, TextRole, TypeRole as _, specs::select as select_spec};
 use gpui::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, Role,
@@ -299,6 +299,9 @@ impl Selection {
             placeholder: None,
             clearable: false,
             disabled: false,
+            size: None,
+            inline: false,
+            bare: false,
         }
     }
 }
@@ -363,6 +366,21 @@ impl Combobox {
     }
 }
 
+/// A Select's size, relative to Density: `Xs` for a dense inline choice (an
+/// HTTP method in an address bar), then `Sm`, `Md` and `Lg`, level with a
+/// Button of the same size. The shared Spec owns each size's height and inset.
+pub type SelectSize = select_spec::Size;
+
+impl From<ControlSize> for SelectSize {
+    fn from(size: ControlSize) -> Self {
+        match size {
+            ControlSize::Sm => Self::Sm,
+            ControlSize::Md => Self::Md,
+            ControlSize::Lg => Self::Lg,
+        }
+    }
+}
+
 /// A styled Select or Combobox view. Build it from the persistent control in each render.
 #[derive(IntoElement)]
 pub struct SelectionField {
@@ -371,6 +389,9 @@ pub struct SelectionField {
     placeholder: Option<SharedString>,
     clearable: bool,
     disabled: bool,
+    size: Option<SelectSize>,
+    inline: bool,
+    bare: bool,
 }
 
 impl SelectionField {
@@ -391,6 +412,26 @@ impl SelectionField {
         self.disabled = disabled;
         self
     }
+
+    /// Sets the size: `Xs`, `Sm`, `Md` or `Lg`. A `ControlSize` converts; unset follows the region's control size.
+    pub fn size(mut self, size: impl Into<SelectSize>) -> Self {
+        self.size = Some(size.into());
+        self
+    }
+
+    /// Draws the control alone, without the visible label, help or error rows.
+    /// The label stays its accessible name, for a choice whose purpose the row
+    /// around it already shows, such as the method in an address bar.
+    pub fn inline(mut self, inline: bool) -> Self {
+        self.inline = inline;
+        self
+    }
+
+    /// Drops the edge and the fill, for a Select inside a frame that draws them, such as an InputGroup.
+    pub fn bare(mut self, bare: bool) -> Self {
+        self.bare = bare;
+        self
+    }
 }
 
 impl RenderOnce for SelectionField {
@@ -399,7 +440,16 @@ impl RenderOnce for SelectionField {
         let appearance = &self.field.appearance;
         let spacing = appearance.spatial();
         let palette = appearance.palette();
-        let height = appearance.control_height(None);
+        let size = self.size.unwrap_or_else(|| appearance.control_size().into());
+        // The Spec owns the row, the edge, the radius and the size's height
+        // floor and inline inset, the same as the web recipe.
+        let slots = select_spec::resolve(select_spec::Props { size });
+        let height = match size {
+            SelectSize::Xs => spacing.control_height_xs(),
+            SelectSize::Sm => spacing.control_height_sm(),
+            SelectSize::Md => spacing.control_height_md(),
+            SelectSize::Lg => spacing.control_height_lg(),
+        };
         let anchor_width =
             window.use_keyed_state((self.field.id.clone(), "anchor-width"), cx, |_, _| px(0.));
         let body = appearance.text_size(TextRole::Body);
@@ -424,21 +474,23 @@ impl RenderOnce for SelectionField {
             .disabled(self.disabled)
             .with_size(popup_size)
             .menu_width(menu_width)
-            .menu_max_h(spacing.control_height_md() * 8.)
+            .menu_max_h(spacing.control_height_md() * 8.);
+        let bare = self.bare && !self.field.is_invalid();
+        let control = slots
+            .root
+            .apply_styled(control, appearance)
             .h(height)
-            .px(appearance.inset_for(None))
             .py_0()
-            .rounded(appearance.radius())
-            .border_color(self.field.border_color().gpui())
-            .bg(palette.canvas.gpui())
+            .border_color(if bare { gpui::transparent_black() } else { self.field.border_color().gpui() })
+            .bg(if self.bare { gpui::transparent_black() } else { palette.canvas.gpui() })
             .font_family(appearance.sans_family())
             .type_role(appearance, TextRole::Body)
             .text_color(palette.ink.gpui());
         let selection = self.selection.clone();
         let can_clear = self.clearable && !self.disabled && selection.value(cx).is_some();
-        self.field.control(
-            (!self.disabled).then(|| self.selection.native.focus_handle(cx)),
-            div()
+        let focus = (!self.disabled).then(|| self.selection.native.focus_handle(cx));
+        let inline = self.inline;
+        let frame = div()
                 .h(height)
                 .when(can_clear, |el| {
                     el.on_key_down(move |event, window, cx| {
@@ -460,7 +512,11 @@ impl RenderOnce for SelectionField {
                         });
                     }
                 })
-                .child(control),
-        )
+                .child(control);
+        if inline {
+            frame.into_any_element()
+        } else {
+            self.field.control(focus, frame)
+        }
     }
 }

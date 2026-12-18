@@ -1,4 +1,4 @@
-use crate::{Appearance, TextRole, TypeRole as _};
+use crate::{Appearance, TextRole, TypeRole as _, specs::tabs as tabs_spec};
 use gpui_kit::{
     AnyElement, App, Axis, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
@@ -15,11 +15,16 @@ use std::rc::Rc;
 
 type Change<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 
+/// A Tabs' size, relative to Density: `Xs` for a dense tool strip, then
+/// `Sm` (default), `Md` and `Lg`, level with a Button or field of the same
+/// size. The shared Spec owns each size's height, inset and type role.
+pub type TabsSize = tabs_spec::Size;
+
 /// One tab with a stable value, a visible label and application-owned panel content.
 pub struct TabItem {
     value: SharedString,
     label: SharedString,
-    panel: AnyElement,
+    panel: Option<AnyElement>,
     disabled: bool,
 }
 
@@ -33,7 +38,18 @@ impl TabItem {
         Self {
             value: value.into(),
             label: label.into(),
-            panel: panel.into_any_element(),
+            panel: Some(panel.into_any_element()),
+            disabled: false,
+        }
+    }
+
+    /// Creates a tab with no panel, for a list-only Tabs whose caller draws
+    /// the selected section in its own region.
+    pub fn tab(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self {
+            value: value.into(),
+            label: label.into(),
+            panel: None,
             disabled: false,
         }
     }
@@ -55,6 +71,11 @@ pub struct Tabs {
     value: Option<SharedString>,
     axis: Axis,
     disabled: bool,
+    size: TabsSize,
+    list_only: bool,
+    fill: bool,
+    leading: Option<AnyElement>,
+    actions: Option<AnyElement>,
     on_change: Option<Change<SharedString>>,
 }
 
@@ -74,8 +95,48 @@ impl Tabs {
             value: None,
             axis: Axis::Horizontal,
             disabled: false,
+            size: TabsSize::Sm,
+            list_only: false,
+            fill: false,
+            leading: None,
+            actions: None,
             on_change: None,
         }
+    }
+
+    /// Sets the size: `Xs`, `Sm` (default), `Md` or `Lg`, each relative to Density.
+    pub fn size(mut self, size: TabsSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Draws only the tablist; the caller renders the selected section in its own region.
+    pub fn list_only(mut self, list_only: bool) -> Self {
+        self.list_only = list_only;
+        self
+    }
+
+    /// Fills the parent's height: the panel, or a vertical tablist, takes the height left.
+    pub fn fill(mut self, fill: bool) -> Self {
+        self.fill = fill;
+        self
+    }
+
+    /// Places content before the tablist, outside its keyboard navigation.
+    pub fn leading(mut self, leading: impl IntoElement) -> Self {
+        self.leading = Some(leading.into_any_element());
+        self
+    }
+
+    /// Places actions beside the tablist, outside its keyboard navigation.
+    pub fn actions(mut self, actions: impl IntoElement) -> Self {
+        self.actions = Some(actions.into_any_element());
+        self
+    }
+
+    /// Sets the tablist's axis by its web name: `Horizontal` or `Vertical`.
+    pub fn orientation(self, orientation: Axis) -> Self {
+        self.axis(orientation)
     }
 
     /// Selects an enabled tab. An unavailable value resolves to the first enabled one.
@@ -123,25 +184,43 @@ impl RenderOnce for Tabs {
                     .map(|item| item.value.clone())
             });
         let horizontal = self.axis == Axis::Horizontal;
+        // The Spec owns the rows, the gap, the list and trigger heights, each
+        // size's trigger inset and type role, the panel inset and how a filled
+        // Tabs gives the panel the height left, the same as the web recipe.
+        let slots = tabs_spec::resolve(tabs_spec::Props {
+            size: self.size,
+            fill: if self.fill { tabs_spec::Fill::True } else { tabs_spec::Fill::False },
+        });
+        let spatial = appearance.spatial();
+        // The web holds each trigger to its step's control height exactly.
+        let trigger_height = match self.size {
+            TabsSize::Xs => spatial.control_height_xs(),
+            TabsSize::Sm => spatial.control_height_sm(),
+            TabsSize::Md => spatial.control_height_md(),
+            TabsSize::Lg => spatial.control_height_lg(),
+        };
         let rule = appearance
             .system
             .tokens
             .measure_colors(appearance.scheme())
             .muted_surface
             .gpui();
+        let framed = self.leading.is_some() || self.actions.is_some();
         let total = self.items.len();
-        let mut list = KitTabs::new(self.id.clone())
+        let list = KitTabs::new(self.id.clone())
             .axis(self.axis)
-            .aria_label(self.label)
+            .aria_label(self.label);
+        let mut list = slots
+            .list
+            .apply_styled(list, appearance)
             .min_w_0()
-            .gap(appearance.spatial().gap_md())
             .border_color(rule)
             .when(horizontal, |list| {
-                list.flex_row_dir(cx).flex_wrap().border_b_1()
+                list.flex_row_dir(cx)
+                    .when(framed, |list| list.flex_1())
+                    .when(!framed, |list| list.border_b_1())
             })
-            .when(!horizontal, |list| {
-                list.flex().flex_col().border_e(px(1.), cx)
-            });
+            .when(!horizontal, |list| list.flex_col().border_e(px(1.), cx));
         let mut panel = None;
         for (index, item) in self.items.into_iter().enumerate() {
             let active = selected.as_ref() == Some(&item.value);
@@ -159,8 +238,12 @@ impl RenderOnce for Tabs {
             let (tab, motion) = super::motion::selection_motion(
                 tab, id.clone(), appearance, disabled, window, cx,
             );
+            let tab = nav_control_surface(tab, appearance, item.label.clone(), active, disabled, Some(motion));
             list = list.child(
-                nav_control_surface(tab, appearance, item.label.clone(), active, disabled, Some(motion))
+                slots
+                    .trigger
+                    .apply_styled(tab, appearance)
+                    .h(trigger_height)
                     .when(horizontal, |tab| tab.rounded_b(px(0.)).mb(px(-1.)))
                     .when(active, |tab| {
                         let edge = if horizontal {
@@ -177,33 +260,47 @@ impl RenderOnce for Tabs {
                         tab.child(edge)
                     }),
             );
-            if active {
-                panel = Some(super::motion::slide_reveal(
-                    appearance
-                        .text(TextRole::Body)
-                        .id((id.clone(), "panel"))
-                        .test_support()
-                        .role(Role::TabPanel)
-                        .aria_label(item.label)
-                        .min_w_0()
-                        .flex_1()
-                        .py(appearance.control_inset())
-                        .child(item.panel),
-                    (id, "panel-reveal"),
-                    appearance,
-                    px(0.),
-                    px(4.),
-                ));
+            if active && !self.list_only {
+                if let Some(content) = item.panel {
+                    panel = Some(super::motion::slide_reveal(
+                        slots
+                            .content
+                            .apply(appearance.text(TextRole::Body), appearance)
+                            .id((id.clone(), "panel"))
+                            .test_support()
+                            .role(Role::TabPanel)
+                            .aria_label(item.label)
+                            .min_w_0()
+                            .flex_1()
+                            .child(content),
+                        (id, "panel-reveal"),
+                        appearance,
+                        px(0.),
+                        px(4.),
+                    ));
+                }
             }
         }
-        div()
-            .flex()
-            .min_w_0()
-            .when(horizontal, |root| root.flex_col())
+        let head = if framed {
+            slots
+                .header
+                .apply(div(), appearance)
+                .when(horizontal, |header| header.border_b_1().border_color(rule))
+                .when(!horizontal, |header| header.flex_col().items_stretch())
+                .children(self.leading)
+                .child(list)
+                .children(self.actions)
+                .into_any_element()
+        } else {
+            list.into_any_element()
+        };
+        slots
+            .root
+            .apply(div(), appearance)
             .when(!horizontal, |root| {
                 root.flex_row_dir(cx).gap(appearance.spatial().gap_md())
             })
-            .child(list)
+            .child(head)
             .children(panel)
     }
 }

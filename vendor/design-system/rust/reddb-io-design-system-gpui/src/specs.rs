@@ -7,15 +7,16 @@
 #![allow(dead_code)]
 
 use crate::{Appearance, TextRole, TypeRole as _};
-use gpui_kit::{AnyElement, Div, ElementId, FontWeight, IntoElement as _, Pixels, Styled as _, px, transparent_black};
+use gpui_kit::{AnyElement, Div, ElementId, FontWeight, IntoElement as _, Pixels, Styled, px, transparent_black};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecDirection { Column, Row }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecAlign { Stretch, Start, Center, End, Baseline }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecJustify { Start, Center, End, Between }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecGap { None, GlyphCaption, GlyphLabel, Sm, Md, Lg, LayoutSm, LayoutMd, LayoutLg, Section }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecPadding { None, GapSm, GapMd, Sm, Md, Lg, Section }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecMinHeight { ControlXs, ControlSm, ControlMd, ControlLg, TargetMin }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecPadding { None, GapSm, GapMd, TableInset, Sm, Md, Lg, Section }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecMinHeight { Zero, ControlXs, ControlSm, ControlMd, ControlLg, TableRow, TargetMin }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecMinWidth { Zero, TargetMin }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecBox { IconSm, IconMd, IconLg, IconXl, Glyph }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecRadius { None, Sm, Md, Lg, Full }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecSurface { Transparent, Base, Raised, Sunken, Overlay, Primary, Muted }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecBorder { None, Muted, ControlEdge, Primary, Transparent }
@@ -38,6 +39,9 @@ pub struct SpecSlot {
     pub min_height: Option<SpecMinHeight>,
     pub min_width: Option<SpecMinWidth>,
     pub width_full: Option<bool>,
+    pub height_full: Option<bool>,
+    pub square: Option<SpecBox>,
+    pub grow: Option<bool>,
     pub radius: Option<SpecRadius>,
     pub surface: Option<SpecSurface>,
     pub border: Option<SpecBorder>,
@@ -65,12 +69,25 @@ impl SpecSlot {
         })
     }
 
+    /// The square a `box` slot draws: a Density icon role, or the label's glyph size.
+    pub fn resolve_box(&self, a: &Appearance) -> Option<Pixels> {
+        let s = a.spatial();
+        self.square.map(|b| match b {
+            SpecBox::IconSm => s.icon_size_sm(),
+            SpecBox::IconMd => s.icon_size_md(),
+            SpecBox::IconLg => s.icon_size_lg(),
+            SpecBox::IconXl => s.icon_size_xl(),
+            SpecBox::Glyph => px(a.label_glyph().size),
+        })
+    }
+
     fn resolve_padding(p: SpecPadding, a: &Appearance) -> Pixels {
         let s = a.spatial();
         match p {
             SpecPadding::None => px(0.),
             SpecPadding::GapSm => s.gap_sm(),
             SpecPadding::GapMd => s.gap_md(),
+            SpecPadding::TableInset => s.table_inset(),
             SpecPadding::Sm => s.inset_sm(),
             SpecPadding::Md => s.inset_md(),
             SpecPadding::Lg => s.inset_lg(),
@@ -79,7 +96,17 @@ impl SpecSlot {
     }
 
     /// Apply every resolved token from this slot directly onto a GPUI `Div`.
-    pub fn apply(&self, mut el: Div, a: &Appearance) -> Div {
+    pub fn apply(&self, el: Div, a: &Appearance) -> Div {
+        let mut el = self.apply_styled(el, a);
+        if self.motion == Some(SpecMotion::HoverLift) {
+            el = crate::base::motion::with_hover_lift(el, a, false);
+        }
+        el
+    }
+
+    /// Apply the slot's layout, spacing, edge, colour and type tokens onto any styled element,
+    /// such as a GPUI Kit tab list or button that is not a `Div`. Motion stays with `apply`.
+    pub fn apply_styled<E: Styled>(&self, mut el: E, a: &Appearance) -> E {
         let s = a.spatial();
         let p = a.palette();
         el = el.flex();
@@ -112,10 +139,12 @@ impl SpecSlot {
         if let Some(pad) = self.padding_y { el = el.py(Self::resolve_padding(pad, a)); }
         if let Some(mh) = self.min_height {
             let h = match mh {
+                SpecMinHeight::Zero => px(0.),
                 SpecMinHeight::ControlXs => s.control_height_xs(),
                 SpecMinHeight::ControlSm => s.control_height_sm(),
                 SpecMinHeight::ControlMd => s.control_height_md(),
                 SpecMinHeight::ControlLg => s.control_height_lg(),
+                SpecMinHeight::TableRow => s.table_row(),
                 SpecMinHeight::TargetMin => s.target_min(),
             };
             el = el.min_h(h);
@@ -127,6 +156,9 @@ impl SpecSlot {
             };
         }
         if self.width_full == Some(true) { el = el.w_full(); }
+        if self.height_full == Some(true) { el = el.h_full(); }
+        if let Some(square) = self.resolve_box(a) { el = el.size(square); }
+        if self.grow == Some(true) { el = el.flex_1(); }
         if let Some(radius) = self.radius {
             el = match radius {
                 SpecRadius::None => el.rounded(px(0.)),
@@ -183,9 +215,6 @@ impl SpecSlot {
             });
         }
         if self.overflow == Some(SpecOverflow::Hidden) { el = el.overflow_hidden(); }
-        if self.motion == Some(SpecMotion::HoverLift) {
-            el = crate::base::motion::with_hover_lift(el, a, false);
-        }
         el
     }
 
@@ -920,6 +949,62 @@ pub mod divider {
     }
 }
 
+pub mod dropdown_menu {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct Slots {
+        pub content: SpecSlot,
+        pub item: SpecSlot,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub enum Size {
+        Lg,
+        #[default]
+        Md,
+        Sm,
+        Xs,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct Props {
+        pub size: Size,
+    }
+
+    pub fn resolve(props: Props) -> Slots {
+        let mut slots = Slots::default();
+        slots.content.padding = Some(SpecPadding::Sm);
+        slots.item.direction = Some(SpecDirection::Row);
+        slots.item.align = Some(SpecAlign::Center);
+        slots.item.width_full = Some(true);
+        slots.item.radius = Some(SpecRadius::Md);
+        slots.item.text = Some(SpecText::Foreground);
+        slots.item.type_role = Some(SpecTypeRole::Label);
+        slots.item.weight = Some(SpecWeight::Regular);
+        match props.size {
+            Size::Lg => {
+                slots.item.padding_x = Some(SpecPadding::Lg);
+                slots.item.min_height = Some(SpecMinHeight::ControlLg);
+            }
+            Size::Md => {
+                slots.item.padding_x = Some(SpecPadding::Md);
+                slots.item.min_height = Some(SpecMinHeight::ControlMd);
+            }
+            Size::Sm => {
+                slots.item.padding_x = Some(SpecPadding::Sm);
+                slots.item.min_height = Some(SpecMinHeight::ControlSm);
+            }
+            Size::Xs => {
+                slots.item.padding_x = Some(SpecPadding::GapMd);
+                slots.item.min_height = Some(SpecMinHeight::ControlXs);
+                slots.item.type_role = Some(SpecTypeRole::Caption);
+            }
+        }
+        slots
+    }
+}
+
 pub mod empty_state {
     use super::*;
 
@@ -1063,6 +1148,98 @@ pub mod heading {
     }
 }
 
+pub mod icon {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct Slots {
+        pub root: SpecSlot,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub enum Size {
+        Lg,
+        #[default]
+        Md,
+        Sm,
+        Text,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct Props {
+        pub size: Size,
+    }
+
+    pub fn resolve(props: Props) -> Slots {
+        let mut slots = Slots::default();
+        match props.size {
+            Size::Lg => {
+                slots.root.square = Some(SpecBox::IconLg);
+            }
+            Size::Md => {
+                slots.root.square = Some(SpecBox::IconMd);
+            }
+            Size::Sm => {
+                slots.root.square = Some(SpecBox::IconSm);
+            }
+            Size::Text => {
+                slots.root.square = Some(SpecBox::Glyph);
+            }
+        }
+        slots
+    }
+}
+
+pub mod input {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct Slots {
+        pub root: SpecSlot,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub enum Size {
+        Lg,
+        #[default]
+        Md,
+        Sm,
+        Xs,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct Props {
+        pub size: Size,
+    }
+
+    pub fn resolve(props: Props) -> Slots {
+        let mut slots = Slots::default();
+        slots.root.align = Some(SpecAlign::Center);
+        slots.root.width_full = Some(true);
+        slots.root.radius = Some(SpecRadius::Md);
+        slots.root.border = Some(SpecBorder::ControlEdge);
+        match props.size {
+            Size::Lg => {
+                slots.root.padding_x = Some(SpecPadding::Lg);
+                slots.root.min_height = Some(SpecMinHeight::ControlLg);
+            }
+            Size::Md => {
+                slots.root.padding_x = Some(SpecPadding::Md);
+                slots.root.min_height = Some(SpecMinHeight::ControlMd);
+            }
+            Size::Sm => {
+                slots.root.padding_x = Some(SpecPadding::Sm);
+                slots.root.min_height = Some(SpecMinHeight::ControlSm);
+            }
+            Size::Xs => {
+                slots.root.padding_x = Some(SpecPadding::GapMd);
+                slots.root.min_height = Some(SpecMinHeight::ControlXs);
+            }
+        }
+        slots
+    }
+}
+
 pub mod notification {
     use super::*;
 
@@ -1099,6 +1276,56 @@ pub mod notification {
         slots.title.text = Some(SpecText::Foreground);
         slots.title.type_role = Some(SpecTypeRole::Body);
         slots.title.weight = Some(SpecWeight::Medium);
+        slots
+    }
+}
+
+pub mod select {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct Slots {
+        pub root: SpecSlot,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub enum Size {
+        Lg,
+        #[default]
+        Md,
+        Sm,
+        Xs,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct Props {
+        pub size: Size,
+    }
+
+    pub fn resolve(props: Props) -> Slots {
+        let mut slots = Slots::default();
+        slots.root.align = Some(SpecAlign::Center);
+        slots.root.width_full = Some(true);
+        slots.root.radius = Some(SpecRadius::Md);
+        slots.root.border = Some(SpecBorder::ControlEdge);
+        match props.size {
+            Size::Lg => {
+                slots.root.padding_x = Some(SpecPadding::Lg);
+                slots.root.min_height = Some(SpecMinHeight::ControlLg);
+            }
+            Size::Md => {
+                slots.root.padding_x = Some(SpecPadding::Md);
+                slots.root.min_height = Some(SpecMinHeight::ControlMd);
+            }
+            Size::Sm => {
+                slots.root.padding_x = Some(SpecPadding::Sm);
+                slots.root.min_height = Some(SpecMinHeight::ControlSm);
+            }
+            Size::Xs => {
+                slots.root.padding_x = Some(SpecPadding::GapMd);
+                slots.root.min_height = Some(SpecMinHeight::ControlXs);
+            }
+        }
         slots
     }
 }
@@ -1251,8 +1478,17 @@ pub mod tabs {
     pub struct Slots {
         pub content: SpecSlot,
         pub header: SpecSlot,
+        pub inner: SpecSlot,
         pub list: SpecSlot,
         pub root: SpecSlot,
+        pub trigger: SpecSlot,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub enum Fill {
+        #[default]
+        False,
+        True,
     }
 
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -1261,10 +1497,12 @@ pub mod tabs {
         Md,
         #[default]
         Sm,
+        Xs,
     }
 
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     pub struct Props {
+        pub fill: Fill,
         pub size: Size,
     }
 
@@ -1276,23 +1514,57 @@ pub mod tabs {
         slots.header.wrap = Some(true);
         slots.header.align = Some(SpecAlign::Center);
         slots.header.gap = Some(SpecGap::Sm);
-        slots.header.border = Some(SpecBorder::Muted);
+        slots.header.min_width = Some(SpecMinWidth::Zero);
+        slots.inner.direction = Some(SpecDirection::Column);
+        slots.inner.min_width = Some(SpecMinWidth::Zero);
         slots.list.direction = Some(SpecDirection::Row);
         slots.list.wrap = Some(true);
-        slots.list.align = Some(SpecAlign::Center);
         slots.list.gap = Some(SpecGap::Sm);
         slots.root.direction = Some(SpecDirection::Column);
         slots.root.min_width = Some(SpecMinWidth::Zero);
         slots.root.width_full = Some(true);
+        slots.trigger.justify = Some(SpecJustify::Center);
+        match props.fill {
+            Fill::False => {
+            }
+            Fill::True => {
+                slots.root.min_height = Some(SpecMinHeight::Zero);
+                slots.root.height_full = Some(true);
+                slots.inner.min_height = Some(SpecMinHeight::Zero);
+                slots.inner.grow = Some(true);
+                slots.content.min_height = Some(SpecMinHeight::Zero);
+                slots.content.grow = Some(true);
+                slots.content.overflow = Some(SpecOverflow::Auto);
+            }
+        }
         match props.size {
             Size::Lg => {
                 slots.list.min_height = Some(SpecMinHeight::ControlLg);
+                slots.trigger.gap = Some(SpecGap::GlyphLabel);
+                slots.trigger.padding_x = Some(SpecPadding::Lg);
+                slots.trigger.min_height = Some(SpecMinHeight::ControlLg);
+                slots.trigger.type_role = Some(SpecTypeRole::Label);
             }
             Size::Md => {
                 slots.list.min_height = Some(SpecMinHeight::ControlMd);
+                slots.trigger.gap = Some(SpecGap::GlyphLabel);
+                slots.trigger.padding_x = Some(SpecPadding::Md);
+                slots.trigger.min_height = Some(SpecMinHeight::ControlMd);
+                slots.trigger.type_role = Some(SpecTypeRole::Label);
             }
             Size::Sm => {
                 slots.list.min_height = Some(SpecMinHeight::ControlSm);
+                slots.trigger.gap = Some(SpecGap::GlyphCaption);
+                slots.trigger.padding_x = Some(SpecPadding::Sm);
+                slots.trigger.min_height = Some(SpecMinHeight::ControlSm);
+                slots.trigger.type_role = Some(SpecTypeRole::Caption);
+            }
+            Size::Xs => {
+                slots.list.min_height = Some(SpecMinHeight::ControlXs);
+                slots.trigger.gap = Some(SpecGap::GlyphCaption);
+                slots.trigger.padding_x = Some(SpecPadding::GapMd);
+                slots.trigger.min_height = Some(SpecMinHeight::ControlXs);
+                slots.trigger.type_role = Some(SpecTypeRole::Caption);
             }
         }
         slots

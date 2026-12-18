@@ -1,11 +1,8 @@
-use crate::{
-    Appearance, TextRole,
-    specs::{heading, text},
-};
+use crate::{Appearance, TextRole, specs::heading, specs::text};
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, px,
+    Refineable as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, TestSupportExt as _, Window, div, px,
 };
 
 /// Semantic reading width matching Web `Prose` and `Container` measures.
@@ -123,6 +120,18 @@ pub struct Text {
     role: TextRole,
     muted: Option<bool>,
     medium: bool,
+    style: StyleRefinement,
+}
+
+/// Text's ink, matching the web's `ink`: `Default` or `Muted`.
+pub type TextInk = text::Ink;
+
+/// Layout refinements from the caller (a flex share, truncation, a margin)
+/// land on the Text's root after its type role and ink.
+impl Styled for Text {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
 }
 
 impl Text {
@@ -134,7 +143,14 @@ impl Text {
             role: TextRole::Body,
             muted: None,
             medium: false,
+            style: StyleRefinement::default(),
         }
+    }
+
+    /// Sets the ink by its web name: `Default`, or `Muted` for secondary copy.
+    pub fn ink(mut self, ink: TextInk) -> Self {
+        self.muted = Some(matches!(ink, TextInk::Muted));
+        self
     }
 
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
@@ -197,6 +213,7 @@ impl RenderOnce for Text {
         if self.medium {
             el = el.font_weight(FontWeight::MEDIUM);
         }
+        el.style().refine(&self.style);
         if let Some(id) = self.id {
             el.id(id).test_support().into_any_element()
         } else {

@@ -2,8 +2,8 @@ use super::{Tone, feedback};
 use crate::{Appearance, ControlSize, TextRole, TypeRole as _};
 use gpui_kit::{
     App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled,
-    TestSupportExt as _, Window,
+    ParentElement, Refineable as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, TestSupportExt as _, Window,
     accesskit::Toggled,
     component::{Icon, Sizable, tooltip::Tooltip},
     div,
@@ -117,6 +117,15 @@ pub struct Button {
     tooltip: Option<SharedString>,
     icon: Option<Icon>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    style: StyleRefinement,
+}
+
+/// Layout refinements from the caller (a flex share, a margin, a width) land on
+/// the Button's root after the Design System's own geometry.
+impl Styled for Button {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
 }
 
 impl Button {
@@ -138,6 +147,7 @@ impl Button {
             tooltip: None,
             icon: None,
             on_click: None,
+            style: StyleRefinement::default(),
         }
     }
 
@@ -179,8 +189,9 @@ impl Button {
         self
     }
 
-    pub fn icon(mut self, icon: Icon) -> Self {
-        self.icon = Some(icon);
+    /// Leads the label with a glyph: an `IconName` or any GPUI Kit `Icon`.
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.icon = Some(icon.into());
         self
     }
 
@@ -266,6 +277,7 @@ impl RenderOnce for Button {
             content = content.child(icon.with_size(px(glyph.size) * motion.scale));
         }
 
+        el.style().refine(&self.style);
         el.child(content.child(self.label))
     }
 }
@@ -292,6 +304,13 @@ pub struct IconButton {
     expanded: Option<bool>,
     joined_radii: Option<(gpui_kit::Pixels, gpui_kit::Pixels)>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    style: StyleRefinement,
+}
+
+impl Styled for IconButton {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
 }
 
 impl IconButton {
@@ -299,14 +318,14 @@ impl IconButton {
         appearance: &Appearance,
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
-        icon: Icon,
+        icon: impl Into<Icon>,
     ) -> Self {
         Self {
             appearance: appearance.clone(),
             id: id.into(),
             label: label.into(),
             tooltip: None,
-            icon,
+            icon: icon.into(),
             variant: ButtonVariant::Ghost,
             tone: Tone::Neutral,
             size: None,
@@ -318,6 +337,7 @@ impl IconButton {
             expanded: None,
             joined_radii: None,
             on_click: None,
+            style: StyleRefinement::default(),
         }
     }
 
@@ -493,6 +513,7 @@ impl RenderOnce for IconButton {
             );
         }
 
+        el.style().refine(&self.style);
         el
     }
 }

@@ -1,5 +1,5 @@
 use super::{Button, ButtonVariant, Date, DateRange, ToggleGroup, ToggleOption, Tone, feedback, typography::Text};
-use crate::{Appearance, ControlSize, Density, Scheme, TextRole, TypeRole as _};
+use crate::{Appearance, ControlSize, Density, Scheme, TextRole, TypeRole as _, specs::input as input_spec};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
@@ -13,6 +13,32 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
+/// An Input's size, relative to Density: `Xs` for a dense inline field, then
+/// `Sm`, `Md` and `Lg`, level with a Button of the same size. The shared Spec
+/// owns each size's height and inline inset.
+pub type InputSize = input_spec::Size;
+
+impl From<ControlSize> for InputSize {
+    fn from(size: ControlSize) -> Self {
+        match size {
+            ControlSize::Sm => Self::Sm,
+            ControlSize::Md => Self::Md,
+            ControlSize::Lg => Self::Lg,
+        }
+    }
+}
+
+/// The control height a field size resolves to at the appearance's Density.
+pub(crate) fn field_height(a: &Appearance, size: InputSize) -> gpui_kit::Pixels {
+    let s = a.spatial();
+    match size {
+        InputSize::Xs => s.control_height_xs(),
+        InputSize::Sm => s.control_height_sm(),
+        InputSize::Md => s.control_height_md(),
+        InputSize::Lg => s.control_height_lg(),
+    }
+}
+
 /// Canonical single-line text input inheriting ControlSize and Density tokens.
 #[derive(IntoElement)]
 pub struct Input {
@@ -20,8 +46,10 @@ pub struct Input {
     id: ElementId,
     state: Entity<InputState>,
     label: SharedString,
-    size: Option<ControlSize>,
+    size: Option<InputSize>,
     invalid: bool,
+    disabled: bool,
+    readonly: bool,
     leading: Option<Icon>,
     quiet: bool,
 }
@@ -40,9 +68,23 @@ impl Input {
             label: label.into(),
             size: None,
             invalid: false,
+            disabled: false,
+            readonly: false,
             leading: None,
             quiet: false,
         }
+    }
+
+    /// Blocks focus and editing and dims the field, as the web's `disabled`.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Keeps the value focusable, selectable and copyable but rejects edits, as the web's `readonly`.
+    pub fn readonly(mut self, readonly: bool) -> Self {
+        self.readonly = readonly;
+        self
     }
 
     /// Draws a muted glyph before the text.
@@ -57,8 +99,9 @@ impl Input {
         self
     }
 
-    pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+    /// Sets the size: `Xs`, `Sm`, `Md` or `Lg`. A `ControlSize` converts; unset follows the region's control size.
+    pub fn size(mut self, size: impl Into<InputSize>) -> Self {
+        self.size = Some(size.into());
         self
     }
 
@@ -71,8 +114,11 @@ impl Input {
 impl RenderOnce for Input {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let height = a.control_height(self.size);
-        let inset = a.inset_for(self.size);
+        let size = self.size.unwrap_or_else(|| a.control_size().into());
+        // The Spec owns the row, the edge, the radius and the size's height
+        // floor and inline inset, the same as the web recipe.
+        let slots = input_spec::resolve(input_spec::Props { size });
+        let height = field_height(a, size);
         let border = if self.invalid {
             a.palette().danger
         } else {
@@ -82,14 +128,17 @@ impl RenderOnce for Input {
             .id(self.id)
             .aria_label(self.label)
             .with_size(Size::Size(height))
-            .w_full()
-            .px(inset)
+            .disabled(self.disabled)
+            .readonly(self.readonly);
+        let input = slots
+            .root
+            .apply_styled(input, a)
             .py_0()
             .font_family(a.sans_family())
             .type_role(a, a.field_role())
             .bg(if self.quiet { transparent_black() } else { a.palette().canvas.gpui() })
             .border_color(if self.quiet && !self.invalid { transparent_black() } else { border.gpui() })
-            .rounded(a.radius())
+            .when(self.disabled, |input| input.opacity(0.5))
             .when_some(self.leading, |input, icon| {
                 input.prefix(
                     div()

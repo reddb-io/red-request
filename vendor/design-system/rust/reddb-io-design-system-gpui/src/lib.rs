@@ -38,37 +38,41 @@ use std::{borrow::Cow, cell::Cell, rc::Rc, sync::Arc};
 pub(crate) type Children = smallvec::SmallVec<[AnyElement; 4]>;
 
 const BUNDLED_ICONS: &[(&str, &[u8])] = &[
+    ("reddb/icons/arrow-left-from-line.svg", include_bytes!("../assets/icons/arrow-left-from-line.svg")),
+    ("reddb/icons/arrow-right-from-line.svg", include_bytes!("../assets/icons/arrow-right-from-line.svg")),
     ("reddb/icons/check.svg", include_bytes!("../assets/icons/check.svg")),
     ("reddb/icons/chevron-down.svg", include_bytes!("../assets/icons/chevron-down.svg")),
     ("reddb/icons/chevron-left.svg", include_bytes!("../assets/icons/chevron-left.svg")),
     ("reddb/icons/chevron-right.svg", include_bytes!("../assets/icons/chevron-right.svg")),
     ("reddb/icons/chevron-up.svg", include_bytes!("../assets/icons/chevron-up.svg")),
     ("reddb/icons/code.svg", include_bytes!("../assets/icons/code.svg")),
+    ("reddb/icons/copy.svg", include_bytes!("../assets/icons/copy.svg")),
     ("reddb/icons/database.svg", include_bytes!("../assets/icons/database.svg")),
+    ("reddb/icons/external-link.svg", include_bytes!("../assets/icons/external-link.svg")),
     ("reddb/icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
+    ("reddb/icons/folder.svg", include_bytes!("../assets/icons/folder.svg")),
     ("reddb/icons/funnel.svg", include_bytes!("../assets/icons/funnel.svg")),
     ("reddb/icons/funnel-x.svg", include_bytes!("../assets/icons/funnel-x.svg")),
+    ("reddb/icons/home.svg", include_bytes!("../assets/icons/home.svg")),
     ("reddb/icons/loader.svg", include_bytes!("../assets/icons/loader.svg")),
+    ("reddb/icons/maximize.svg", include_bytes!("../assets/icons/maximize.svg")),
+    ("reddb/icons/menu.svg", include_bytes!("../assets/icons/menu.svg")),
+    ("reddb/icons/mic.svg", include_bytes!("../assets/icons/mic.svg")),
     ("reddb/icons/pencil.svg", include_bytes!("../assets/icons/pencil.svg")),
     ("reddb/icons/play.svg", include_bytes!("../assets/icons/play.svg")),
     ("reddb/icons/plug.svg", include_bytes!("../assets/icons/plug.svg")),
-    ("reddb/icons/trash.svg", include_bytes!("../assets/icons/trash.svg")),
     ("reddb/icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
+    ("reddb/icons/refresh.svg", include_bytes!("../assets/icons/refresh.svg")),
+    ("reddb/icons/restore.svg", include_bytes!("../assets/icons/restore.svg")),
     ("reddb/icons/search.svg", include_bytes!("../assets/icons/search.svg")),
+    ("reddb/icons/send.svg", include_bytes!("../assets/icons/send.svg")),
+    ("reddb/icons/settings.svg", include_bytes!("../assets/icons/settings.svg")),
     ("reddb/icons/sliders-horizontal.svg", include_bytes!("../assets/icons/sliders-horizontal.svg")),
+    ("reddb/icons/trash.svg", include_bytes!("../assets/icons/trash.svg")),
+    ("reddb/icons/window-maximize.svg", include_bytes!("../assets/icons/window-maximize.svg")),
+    ("reddb/icons/window-minimize.svg", include_bytes!("../assets/icons/window-minimize.svg")),
+    ("reddb/icons/window-restore.svg", include_bytes!("../assets/icons/window-restore.svg")),
     ("reddb/icons/x.svg", include_bytes!("../assets/icons/x.svg")),
-    (
-        "reddb/icons/window-minimize.svg",
-        include_bytes!("../assets/icons/window-minimize.svg"),
-    ),
-    (
-        "reddb/icons/window-maximize.svg",
-        include_bytes!("../assets/icons/window-maximize.svg"),
-    ),
-    (
-        "reddb/icons/window-restore.svg",
-        include_bytes!("../assets/icons/window-restore.svg"),
-    ),
 ];
 
 /// Zero-allocation static `AssetSource` serving the RedDB Design System's bundled
@@ -268,10 +272,37 @@ pub enum ButtonStyle {
     Segment { selected: bool },
 }
 
-/// Bundled Lucide icons used by the RedDB components.
-#[derive(Clone, Copy)]
+/// The Design System's one icon vocabulary: every glyph the web `Icon` draws by
+/// name (`BUILTIN_ICON_NAMES`), from the same Lucide geometry. It converts into
+/// GPUI Kit's `Icon`, so any part that takes an icon takes an `IconName`.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum IconName {
+    Menu,
     ChevronDown,
+    ArrowLeftFromLine,
+    ArrowRightFromLine,
+    X,
+    Maximize,
+    Restore,
+    Mic,
+    Eye,
+    Pencil,
+    Check,
+    Copy,
+    Trash,
+    Plus,
+    Refresh,
+    ExternalLink,
+    Search,
+    Funnel,
+    FunnelX,
+    WindowMinimize,
+    WindowMaximize,
+    WindowRestore,
+    Send,
+    Home,
+    Folder,
+    Settings,
     ChevronLeft,
     ChevronRight,
     ChevronUp,
@@ -279,23 +310,128 @@ pub enum IconName {
     Database,
     Play,
     Plug,
+    Loader,
+    SlidersHorizontal,
 }
 
 impl IconName {
-    fn check(size: Pixels) -> Icon {
-        Icon::default()
-            .path("reddb/icons/check.svg")
-            .with_size(size)
+    /// Every glyph, in the web's `BUILTIN_ICON_NAMES` order.
+    pub const ALL: [Self; 35] = [
+        Self::Menu,
+        Self::ChevronDown,
+        Self::ArrowLeftFromLine,
+        Self::ArrowRightFromLine,
+        Self::X,
+        Self::Maximize,
+        Self::Restore,
+        Self::Mic,
+        Self::Eye,
+        Self::Pencil,
+        Self::Check,
+        Self::Copy,
+        Self::Trash,
+        Self::Plus,
+        Self::Refresh,
+        Self::ExternalLink,
+        Self::Search,
+        Self::Funnel,
+        Self::FunnelX,
+        Self::WindowMinimize,
+        Self::WindowMaximize,
+        Self::WindowRestore,
+        Self::Send,
+        Self::Home,
+        Self::Folder,
+        Self::Settings,
+        Self::ChevronLeft,
+        Self::ChevronRight,
+        Self::ChevronUp,
+        Self::Code,
+        Self::Database,
+        Self::Play,
+        Self::Plug,
+        Self::Loader,
+        Self::SlidersHorizontal,
+    ];
+
+    pub(crate) fn check(size: Pixels) -> Icon {
+        Self::Check.render(size)
     }
 
     pub(crate) fn eye() -> Icon {
-        Icon::default().path("reddb/icons/eye.svg")
+        Self::Eye.into()
+    }
+
+    /// The glyph's web name, as `<Icon icon="…">` spells it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Menu => "menu",
+            Self::ChevronDown => "chevron-down",
+            Self::ArrowLeftFromLine => "arrow-left-from-line",
+            Self::ArrowRightFromLine => "arrow-right-from-line",
+            Self::X => "x",
+            Self::Maximize => "maximize",
+            Self::Restore => "restore",
+            Self::Mic => "mic",
+            Self::Eye => "eye",
+            Self::Pencil => "pencil",
+            Self::Check => "check",
+            Self::Copy => "copy",
+            Self::Trash => "trash",
+            Self::Plus => "plus",
+            Self::Refresh => "refresh",
+            Self::ExternalLink => "external-link",
+            Self::Search => "search",
+            Self::Funnel => "funnel",
+            Self::FunnelX => "funnel-x",
+            Self::WindowMinimize => "window-minimize",
+            Self::WindowMaximize => "window-maximize",
+            Self::WindowRestore => "window-restore",
+            Self::Send => "send",
+            Self::Home => "home",
+            Self::Folder => "folder",
+            Self::Settings => "settings",
+            Self::ChevronLeft => "chevron-left",
+            Self::ChevronRight => "chevron-right",
+            Self::ChevronUp => "chevron-up",
+            Self::Code => "code",
+            Self::Database => "database",
+            Self::Play => "play",
+            Self::Plug => "plug",
+            Self::Loader => "loader",
+            Self::SlidersHorizontal => "sliders-horizontal",
+        }
     }
 
     /// Static asset path registered by [`Assets`].
     pub const fn path(self) -> &'static str {
         match self {
+            Self::Menu => "reddb/icons/menu.svg",
             Self::ChevronDown => "reddb/icons/chevron-down.svg",
+            Self::ArrowLeftFromLine => "reddb/icons/arrow-left-from-line.svg",
+            Self::ArrowRightFromLine => "reddb/icons/arrow-right-from-line.svg",
+            Self::X => "reddb/icons/x.svg",
+            Self::Maximize => "reddb/icons/maximize.svg",
+            Self::Restore => "reddb/icons/restore.svg",
+            Self::Mic => "reddb/icons/mic.svg",
+            Self::Eye => "reddb/icons/eye.svg",
+            Self::Pencil => "reddb/icons/pencil.svg",
+            Self::Check => "reddb/icons/check.svg",
+            Self::Copy => "reddb/icons/copy.svg",
+            Self::Trash => "reddb/icons/trash.svg",
+            Self::Plus => "reddb/icons/plus.svg",
+            Self::Refresh => "reddb/icons/refresh.svg",
+            Self::ExternalLink => "reddb/icons/external-link.svg",
+            Self::Search => "reddb/icons/search.svg",
+            Self::Funnel => "reddb/icons/funnel.svg",
+            Self::FunnelX => "reddb/icons/funnel-x.svg",
+            Self::WindowMinimize => "reddb/icons/window-minimize.svg",
+            Self::WindowMaximize => "reddb/icons/window-maximize.svg",
+            Self::WindowRestore => "reddb/icons/window-restore.svg",
+            Self::Send => "reddb/icons/send.svg",
+            Self::Home => "reddb/icons/home.svg",
+            Self::Folder => "reddb/icons/folder.svg",
+            Self::Settings => "reddb/icons/settings.svg",
             Self::ChevronLeft => "reddb/icons/chevron-left.svg",
             Self::ChevronRight => "reddb/icons/chevron-right.svg",
             Self::ChevronUp => "reddb/icons/chevron-up.svg",
@@ -303,11 +439,19 @@ impl IconName {
             Self::Database => "reddb/icons/database.svg",
             Self::Play => "reddb/icons/play.svg",
             Self::Plug => "reddb/icons/plug.svg",
+            Self::Loader => "reddb/icons/loader.svg",
+            Self::SlidersHorizontal => "reddb/icons/sliders-horizontal.svg",
         }
     }
 
     pub fn render(self, size: Pixels) -> Icon {
         Icon::default().path(self.path()).with_size(size)
+    }
+}
+
+impl From<IconName> for Icon {
+    fn from(name: IconName) -> Self {
+        Icon::default().path(name.path())
     }
 }
 

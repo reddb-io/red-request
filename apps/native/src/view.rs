@@ -5,7 +5,7 @@ mod response_view;
 
 use red_request_native::model::{BodyKind, HttpField, path_parameters};
 use reddb_design_system_gpui::{
-    Appearance, ButtonStyle, ControlSize, TextRole,
+    Appearance, ButtonStyle, ControlSize, IconName as DsIcon, TextRole,
     app::{SidebarPanel, SidebarRailItem, SplitView},
     base::{
         Badge, BadgeSize, Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow,
@@ -166,7 +166,7 @@ impl Desktop {
             None,
             vec![
                 SidebarRailItem::new(HOME, "Home", Icon::from(IconName::LayoutDashboard)),
-                SidebarRailItem::new(REQUESTS, "Requests", Icon::default().path(crate::SEND_ICON)),
+                SidebarRailItem::new(REQUESTS, "Requests", Icon::from(DsIcon::Send)),
             ],
             vec![
                 SidebarRailItem::new(PROJECT, "Switch project", Icon::from(IconName::FolderOpen))
@@ -222,11 +222,11 @@ impl Desktop {
             .gap(px(t.sp.gap_lg))
             .px(px(t.sp.inset_md))
             .child(
-                div().min_w_0().flex_1().child(
-                    Text::new(a, self.project_name())
-                        .role(TextRole::Body)
-                        .medium(true),
-                ),
+                Text::new(a, self.project_name())
+                    .role(TextRole::Body)
+                    .medium(true)
+                    .min_w_0()
+                    .flex_1(),
             )
             .child(
                 self.command("import-yaml", "Import…")
@@ -274,11 +274,11 @@ impl Desktop {
                     false,
                 )
                 .child(
-                    reddb_design_system_gpui::IconName::render(
+                    DsIcon::render(
                         if collapsed {
-                            reddb_design_system_gpui::IconName::ChevronRight
+                            DsIcon::ChevronRight
                         } else {
-                            reddb_design_system_gpui::IconName::ChevronDown
+                            DsIcon::ChevronDown
                         },
                         px(t.sp.icon_size_sm),
                     )
@@ -582,17 +582,12 @@ impl Desktop {
                 ),
             )
             .child(
-                IconButton::new(
-                    &self.skin,
-                    "send",
-                    "Send request",
-                    Icon::default().path(crate::SEND_ICON),
-                )
-                .variant(ButtonVariant::Primary)
-                .tooltip("Send request (Ctrl+Enter)")
-                .loading(self.sending == Some(id))
-                .disabled(busy || self.sending.is_some())
-                .on_click(cx.listener(|app, _, window, cx| app.send(window, cx))),
+                IconButton::new(&self.skin, "send", "Send request", Icon::from(DsIcon::Send))
+                    .variant(ButtonVariant::Primary)
+                    .tooltip("Send request (Ctrl+Enter)")
+                    .loading(self.sending == Some(id))
+                    .disabled(busy || self.sending.is_some())
+                    .on_click(cx.listener(|app, _, window, cx| app.send(window, cx))),
             );
 
         const REQUEST_TABS: [(RequestTab, &str, &str); 4] = [
@@ -605,7 +600,7 @@ impl Desktop {
             .iter()
             .find(|(tab, _, _)| *tab == self.request_tab)
             .map_or("params", |(_, value, _)| *value);
-        // List-only DS tabs: the panel below must fill the remaining height.
+        // List-only DS tabs: the request content below fills the remaining height.
         let tabs = div().flex_none().px(px(t.sp.inset_md)).child(
             Tabs::new(
                 &self.skin,
@@ -615,6 +610,7 @@ impl Desktop {
                     .iter()
                     .map(|(_, value, label)| TabItem::new(*value, *label, div())),
             )
+            .list_only(true)
             .value(current)
             .on_change(cx.listener(|app, value: &SharedString, _, cx| {
                 if let Some((tab, _, _)) = REQUEST_TABS
@@ -1037,7 +1033,7 @@ impl Desktop {
                         "{} requests stored offline in RedDB",
                         self.workspace.data.requests.len()
                     ))
-                    .icon(reddb_design_system_gpui::IconName::Database)
+                    .icon(DsIcon::Database)
                     .bordered(false)
                     .action(
                         DsButton::new(&self.skin, "home-open-requests", "Open requests")
@@ -1065,7 +1061,7 @@ impl Desktop {
                     "Local database unavailable",
                 )
                 .description(self.status.clone())
-                .icon(reddb_design_system_gpui::IconName::Database)
+                .icon(DsIcon::Database)
                 .bordered(false)
                 .action(
                     DsButton::new(&self.skin, "retry-local-database", "Retry")
@@ -1226,7 +1222,7 @@ impl Desktop {
                     .size(px(40.))
                     .rounded_lg()
                     .bg(self.skin.palette().selected.gpui())
-                    .child(reddb_design_system_gpui::IconName::Database.render(px(20.))),
+                    .child(DsIcon::Database.render(px(20.))),
             )
             .child(
                 self.skin
@@ -1265,7 +1261,7 @@ impl Desktop {
                     databases = databases.child(
                         self.dense_row(SharedString::from(format!("db-{}", database.id)), false)
                             .child(
-                                reddb_design_system_gpui::IconName::Database
+                                DsIcon::Database
                                     .render(px(t.sp.icon_size_md))
                                     .text_color(t.muted),
                             )

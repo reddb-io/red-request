@@ -32,30 +32,6 @@ use reddb_design_system_gpui::{Appearance, Assets, Density, MotionLevel, Scheme}
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Lucide icons come from the design system's asset source (`icons/<name>.svg`).
-pub(crate) const SEND_ICON: &str = "red-request/icons/send.svg";
-
-/// Lucide glyphs the app needs beyond the kit's default embedded set. They are
-/// layered ahead of the DS `Assets` so every other icon still comes from the DS.
-struct AppAssets;
-
-impl AssetSource for AppAssets {
-    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        Ok(match path {
-            SEND_ICON => Some(std::borrow::Cow::Borrowed(include_bytes!(
-                "../assets/icons/send.svg"
-            ))),
-            _ => None,
-        })
-    }
-
-    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        Ok(SEND_ICON
-            .starts_with(path)
-            .then(|| SharedString::from(SEND_ICON))
-            .into_iter()
-            .collect())
-    }
-}
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -882,50 +858,48 @@ fn main() -> Result<()> {
     let opened = runtime.block_on(open_workspace(project.as_deref()));
     let open_elapsed = start.elapsed();
     // Developer tools open dark, at Tiny density, with calm motion.
-    application()
-        .with_assets(Assets::with_custom(AppAssets))
-        .run(move |cx| {
-            let skin = Appearance::initialize(cx, Scheme::Dark)
-                .region(Some(Density::Tiny))
-                .with_motion(MotionLevel::Calm);
-            cx.bind_keys([
-                KeyBinding::new("ctrl-enter", SendRequest, None),
-                KeyBinding::new("cmd-enter", SendRequest, None),
-                KeyBinding::new("ctrl-s", SaveRequest, None),
-                KeyBinding::new("cmd-s", SaveRequest, None),
-            ]);
-            let bounds = Bounds::centered(None, size(px(1170.), px(820.)), cx);
-            if let Err(error) = reddb_design_system_gpui::gpui::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(760.), px(620.))),
-                    // The app draws its own title bar and window buttons (DS Navbar).
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Red Request".into()),
-                        appears_transparent: true,
-                        ..Default::default()
-                    }),
-                    window_decorations: Some(WindowDecorations::Client),
+    application().with_assets(Assets).run(move |cx| {
+        let skin = Appearance::initialize(cx, Scheme::Dark)
+            .region(Some(Density::Tiny))
+            .with_motion(MotionLevel::Calm);
+        cx.bind_keys([
+            KeyBinding::new("ctrl-enter", SendRequest, None),
+            KeyBinding::new("cmd-enter", SendRequest, None),
+            KeyBinding::new("ctrl-s", SaveRequest, None),
+            KeyBinding::new("cmd-s", SaveRequest, None),
+        ]);
+        let bounds = Bounds::centered(None, size(px(1170.), px(820.)), cx);
+        if let Err(error) = reddb_design_system_gpui::gpui::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(760.), px(620.))),
+                // The app draws its own title bar and window buttons (DS Navbar).
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Red Request".into()),
+                    appears_transparent: true,
                     ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    let desktop = cx.new(|cx| {
-                        Desktop::new(skin, runtime, opened, open_elapsed, project, window, cx)
-                    });
-                    let owner = desktop.downgrade();
-                    window.on_window_should_close(cx, move |_, cx| {
-                        owner
-                            .update(cx, |app, cx| app.flush_before_close(cx))
-                            .unwrap_or(true)
-                    });
-                    desktop
-                },
-            ) {
-                eprintln!("Could not open Red Request: {error}");
-                cx.quit();
-            }
-            cx.activate(true);
-        });
+                }),
+                window_decorations: Some(WindowDecorations::Client),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                let desktop = cx.new(|cx| {
+                    Desktop::new(skin, runtime, opened, open_elapsed, project, window, cx)
+                });
+                let owner = desktop.downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    owner
+                        .update(cx, |app, cx| app.flush_before_close(cx))
+                        .unwrap_or(true)
+                });
+                desktop
+            },
+        ) {
+            eprintln!("Could not open Red Request: {error}");
+            cx.quit();
+        }
+        cx.activate(true);
+    });
     Ok(())
 }

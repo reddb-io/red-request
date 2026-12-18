@@ -80,13 +80,13 @@ pub use loading_indicator::{LoadingIndicator, LoadingIndicatorSize};
 pub use meter::{Meter, MeterLayout};
 pub use navbar::Navbar;
 pub use window_controls::{WindowControlAction, WindowControls, perform_window_action};
-pub use navigation::{Pagination, TabItem, Tabs};
+pub use navigation::{Pagination, TabItem, Tabs, TabsSize};
 pub use number_field::{NumberField, NumberFieldOptions, NumberFieldState};
 pub use overlays::{Popover, PopoverPanel, Tooltip};
 pub use progress::{Progress, RadialProgress, Tone};
 pub use scroll_area::{ScrollArea, ScrollAreaOrientation, ScrollAreaVariant};
 pub use search::CollectionQuery;
-pub use selection::{Combobox, SearchSelect, Select, SelectOption, Selection, SelectionField};
+pub use selection::{Combobox, SearchSelect, Select, SelectOption, SelectSize, Selection, SelectionField};
 pub use skeleton::{Skeleton, SkeletonShape};
 pub use slider::{Slider, SliderEvent, SliderState, SliderValue};
 pub use snackbar::{Snackbar, SnackbarMotion, SnackbarPosition, SnackbarPresentation};
@@ -98,18 +98,18 @@ mod control_group;
 pub use control_group::ControlGroup;
 
 pub(crate) mod menu;
-pub use menu::{DropdownMenu, MenuAction};
+pub use menu::{DropdownMenu, DropdownMenuSize, MenuAction};
 pub use collection_state::{CollectionFeedback, CollectionState, CollectionView};
 pub(crate) use content::status_dot;
 pub use content::{
-    CodeBlock, ContentMask, ContentState, ContentStateKind, Icon, IconSize, Image, Indicator, Logo,
+    CodeBlock, ContentMask, ContentState, ContentStateKind, Icon, IconColor, IconSize, Image, Indicator, Logo,
     MathExpression, RadialContent, StateIllustration, Statistic, StatusIndicator, Table, Timeline,
     TimelineItem,
 };
 pub use inputs::{
     AppearanceSwitch, AudioMeter, DateField, DateRangeField, FileInput, Form, FormActionsAlign,
     FormEditMode, FormMeasure, InlineEdit, InlineEditActionStyle, InlineEditLayout,
-    InlineEditPresentation, Input, OneTimeCodeInput, PhoneInput, Rating, SecretValue, Textarea,
+    InlineEditPresentation, Input, InputSize, OneTimeCodeInput, PhoneInput, Rating, SecretValue, Textarea,
     TimeField, TimeRangeField, Transfer, VoiceInput,
 };
 pub use layout::{AspectRatio, Container, GridList, List, ListContainer, MediaObject};
@@ -120,4 +120,4 @@ pub use presentation::{
     BulletsSlide, Deck, FigureSlide, QuoteSlide, SectionSlide, SlideFrame, TitleSlide,
     TwoColumnSlide,
 };
-pub use typography::{Eyebrow, Heading, Label, Measure, Prose, SectionHeading, Text};
+pub use typography::{Eyebrow, Heading, Label, Measure, Prose, SectionHeading, Text, TextInk};

@@ -1,5 +1,5 @@
 use super::{EmptyState, LoadingIndicator, Tone, feedback, typography::Text};
-use crate::{Appearance, IconName, TextRole, TypeRole as _};
+use crate::{Appearance, IconName, TextRole, TypeRole as _, specs::icon as icon_spec};
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, Image as GpuiImage, InteractiveElement as _,
     IntoElement, ObjectFit, ParentElement, Pixels, RenderOnce, Role, SharedString,
@@ -18,12 +18,29 @@ pub enum IconSize {
     Text,
 }
 
+/// Semantic ink for an Icon, matching Web `ICON_COLORS`. `Current` inherits
+/// the surrounding text colour, so a glyph follows its control's states.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum IconColor {
+    #[default]
+    Current,
+    Foreground,
+    InkMuted,
+    Primary,
+    OnPrimary,
+    FeedbackDangerForeground,
+    FeedbackSuccessForeground,
+    FeedbackWarningForeground,
+    FeedbackInfoForeground,
+}
+
 /// Canonical Design System Icon wrapper over bundled Lucide glyphs.
 #[derive(IntoElement)]
 pub struct Icon {
     appearance: Appearance,
     name: IconName,
     size: IconSize,
+    color: IconColor,
 }
 
 impl Icon {
@@ -32,7 +49,14 @@ impl Icon {
             appearance: appearance.clone(),
             name,
             size: IconSize::Md,
+            color: IconColor::Current,
         }
+    }
+
+    /// Replaces the glyph, by its one Design System name.
+    pub fn icon(mut self, name: IconName) -> Self {
+        self.name = name;
+        self
     }
 
     pub fn size(mut self, size: IconSize) -> Self {
@@ -40,20 +64,48 @@ impl Icon {
         self
     }
 
+    /// Strokes the glyph in a semantic ink; `Current` (default) inherits the text colour.
+    pub fn color(mut self, color: IconColor) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// The glyph's square from the Spec: a Density icon role, or the label's glyph size for `Text`.
     fn pixels(&self) -> Pixels {
-        let s = self.appearance.spatial();
-        match self.size {
-            IconSize::Sm => s.icon_size_sm(),
-            IconSize::Md => s.icon_size_md(),
-            IconSize::Lg => s.icon_size_lg(),
-            IconSize::Text => self.appearance.text_size(TextRole::Body),
-        }
+        let size = match self.size {
+            IconSize::Sm => icon_spec::Size::Sm,
+            IconSize::Md => icon_spec::Size::Md,
+            IconSize::Lg => icon_spec::Size::Lg,
+            IconSize::Text => icon_spec::Size::Text,
+        };
+        icon_spec::resolve(icon_spec::Props { size })
+            .root
+            .resolve_box(&self.appearance)
+            .unwrap_or_else(|| self.appearance.spatial().icon_size_md())
     }
 }
 
 impl RenderOnce for Icon {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.name.render(self.pixels())
+        let a = &self.appearance;
+        let palette = a.palette();
+        let tone = |tone| feedback::colors(a, tone).foreground;
+        let ink = match self.color {
+            IconColor::Current => None,
+            IconColor::Foreground => Some(palette.ink),
+            IconColor::InkMuted => Some(palette.muted),
+            IconColor::Primary => Some(palette.primary),
+            IconColor::OnPrimary => Some(palette.on_primary),
+            IconColor::FeedbackDangerForeground => Some(tone(Tone::Danger)),
+            IconColor::FeedbackSuccessForeground => Some(tone(Tone::Success)),
+            IconColor::FeedbackWarningForeground => Some(tone(Tone::Warning)),
+            IconColor::FeedbackInfoForeground => Some(tone(Tone::Info)),
+        };
+        let glyph = self.name.render(self.pixels());
+        match ink {
+            Some(ink) => glyph.text_color(ink.gpui()),
+            None => glyph,
+        }
     }
 }
 

@@ -108,8 +108,8 @@ impl Desktop {
             .iter()
             .find(|(tab, _, _)| *tab == self.response_tab)
             .map_or("body", |(_, value, _)| *value);
-        // The DS tab list cannot stretch to the panel height, so it drives an
-        // application-owned content region instead of hosting the panel itself.
+        // A list-only tablist that fills the column; the content region beside it
+        // stays application-owned so each section keeps its own scrolling.
         let nav = div().flex_none().p(px(t.sp.gap_md)).child(
             Tabs::new(
                 a,
@@ -120,6 +120,8 @@ impl Desktop {
                     .map(|(_, value, label)| TabItem::new(*value, *label, div())),
             )
             .axis(Axis::Vertical)
+            .list_only(true)
+            .fill(true)
             .value(current)
             .on_change(cx.listener(move |app, value: &SharedString, _, cx| {
                 if let Some((tab, _, _)) =
