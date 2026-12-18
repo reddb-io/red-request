@@ -1,17 +1,20 @@
 use super::Tone;
-use crate::{Appearance, TextRole, tokens::FeedbackColors};
+use crate::{Appearance, TextRole, tokens::FeedbackColors, TypeRole as _};
 use gpui::{
     App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, component::tag::Tag, div, prelude::FluentBuilder as _, px,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
     transparent_black,
 };
 use gpui_kit as gpui;
 
-fn colors(appearance: &Appearance, tone: Tone) -> FeedbackColors {
+pub(crate) fn colors(appearance: &Appearance, tone: Tone) -> FeedbackColors {
     let palette = appearance.palette();
     let measurements = appearance.system.tokens.measure_colors(appearance.scheme());
     let neutral = FeedbackColors {
+        fill: None,
+        fill_active: None,
+        on_fill: None,
         foreground: palette.ink,
         surface: measurements.muted_surface,
         border: measurements.muted_surface,
@@ -34,6 +37,9 @@ fn colors(appearance: &Appearance, tone: Tone) -> FeedbackColors {
         Tone::Danger => (palette.danger, palette.danger_surface),
     };
     FeedbackColors {
+        fill: None,
+        fill_active: None,
+        on_fill: None,
         foreground,
         surface,
         border: palette.border,
@@ -106,7 +112,7 @@ impl RenderOnce for Alert {
                 .tokens
                 .choice_spacing(appearance.density())
                 .gap))
-            .px(appearance.spacing().cell_inset())
+            .px(appearance.spatial().inset_md())
             .py(appearance.control_inset())
             .rounded(appearance.radius())
             .border_1()
@@ -200,16 +206,19 @@ impl RenderOnce for Badge {
             .role(Role::Label)
             .aria_label(self.label.clone())
             .flex_none()
-            .child(
-                Tag::custom(surface, ink, border)
-                    .rounded(appearance.radius())
-                    .px(appearance.spacing().gap())
-                    .py(px(2.))
-                    .font_family(appearance.sans_family())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(appearance.text_size(TextRole::Caption))
-                    .whitespace_nowrap()
-                    .child(self.label),
-            )
+            .flex()
+            .items_center()
+            .rounded(appearance.radius())
+            .border_1()
+            .border_color(border)
+            .bg(surface)
+            .text_color(ink)
+            .px(appearance.spatial().gap_md())
+            .py(px(2.))
+            .font_family(appearance.sans_family())
+            .type_role_tight(appearance, TextRole::Caption)
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .child(self.label)
     }
 }
