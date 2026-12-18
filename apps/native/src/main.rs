@@ -23,6 +23,7 @@ use red_request_native::{
     secrets, sync,
 };
 use reddb_design_system_gpui::base::{Select, SelectOption};
+use reddb_design_system_gpui::data::JsonTreeEvent;
 use reddb_design_system_gpui::gpui::component::input::InputState;
 use reddb_design_system_gpui::gpui::*;
 use reddb_design_system_gpui::{Appearance, Assets, Density, MotionLevel, Scheme};
@@ -722,7 +723,10 @@ impl Desktop {
             cx,
         )
         .ok()?;
-        let subscription = cx.observe_in(&tree, window, |app, tree, window, cx| {
+        let subscription = cx.subscribe_in(&tree, window, |app, tree, event, window, cx| {
+            if !matches!(event, JsonTreeEvent::SelectedChange(_)) {
+                return;
+            }
             let Some(pointer) = tree.read(cx).selected_pointer(cx).map(str::to_owned) else {
                 return;
             };
