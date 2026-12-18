@@ -1,4 +1,4 @@
-use super::{CollectionQuery, Field};
+use super::{CollectionQuery, Field, input_group::Join};
 use crate::{Appearance, ControlSize, Density, IconName, TextRole, TypeRole as _, specs::select as select_spec};
 use gpui::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
@@ -302,6 +302,7 @@ impl Selection {
             size: None,
             inline: false,
             bare: false,
+            join: Join::default(),
         }
     }
 }
@@ -392,6 +393,7 @@ pub struct SelectionField {
     size: Option<SelectSize>,
     inline: bool,
     bare: bool,
+    join: Join,
 }
 
 impl SelectionField {
@@ -430,6 +432,18 @@ impl SelectionField {
     /// Drops the edge and the fill, for a Select inside a frame that draws them, such as an InputGroup.
     pub fn bare(mut self, bare: bool) -> Self {
         self.bare = bare;
+        self
+    }
+
+    /// Takes `size` unless the caller named one.
+    pub(crate) fn default_size(mut self, size: SelectSize) -> Self {
+        self.size.get_or_insert(size);
+        self
+    }
+
+    /// Squares the corners that meet a neighbour in an InputGroup.
+    pub(crate) fn join(mut self, join: Join) -> Self {
+        self.join = join;
         self
     }
 }
@@ -486,6 +500,7 @@ impl RenderOnce for SelectionField {
             .font_family(appearance.sans_family())
             .type_role(appearance, TextRole::Body)
             .text_color(palette.ink.gpui());
+        let control = self.join.apply(control);
         let selection = self.selection.clone();
         let can_clear = self.clearable && !self.disabled && selection.value(cx).is_some();
         let focus = (!self.disabled).then(|| self.selection.native.focus_handle(cx));

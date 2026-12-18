@@ -1,9 +1,9 @@
 use super::Tone;
-use crate::{Appearance, SeriesRole, TextRole, specs::badge as badge_spec, tokens::FeedbackColors, TypeRole as _};
+use crate::{Appearance, SeriesRole, TextRole, specs::alert as alert_spec, specs::badge as badge_spec, tokens::FeedbackColors, TypeRole as _};
 use gpui::{
     App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
     transparent_black,
 };
 use gpui_kit as gpui;
@@ -46,6 +46,10 @@ pub(crate) fn colors(appearance: &Appearance, tone: Tone) -> FeedbackColors {
     }
 }
 
+/// An Alert's size, relative to Density: `Xs`, `Sm`, `Md` (default) or `Lg`.
+/// The shared Spec owns each size's inset and type role.
+pub type AlertSize = alert_spec::Size;
+
 /// A styled feedback message. Danger is an alert; other tones are status updates.
 #[derive(IntoElement)]
 pub struct Alert {
@@ -54,6 +58,7 @@ pub struct Alert {
     message: SharedString,
     title: Option<SharedString>,
     tone: Tone,
+    size: AlertSize,
 }
 
 impl Alert {
@@ -69,7 +74,14 @@ impl Alert {
             message: message.into(),
             title: None,
             tone: Tone::Neutral,
+            size: AlertSize::Md,
         }
+    }
+
+    /// Sets the size: the inset and type role, each relative to Density.
+    pub fn size(mut self, size: AlertSize) -> Self {
+        self.size = size;
+        self
     }
 
     /// Adds a visible heading and uses the message as its accessible description.
@@ -94,8 +106,12 @@ impl RenderOnce for Alert {
         } else {
             colors.border.gpui()
         };
-        appearance
-            .text(TextRole::Body)
+        // The Spec owns the radius, the edge and the size's inset and type
+        // role, the same as the web recipe; the tone colours them.
+        let slots = alert_spec::resolve(alert_spec::Props { size: self.size });
+        slots
+            .root
+            .apply(div(), appearance)
             .font_family(appearance.sans_family())
             .id(self.id)
             .test_support()
@@ -107,15 +123,7 @@ impl RenderOnce for Alert {
             .aria_label(self.title.clone().unwrap_or_else(|| self.message.clone()))
             .flex()
             .flex_col()
-            .gap(px(appearance
-                .system
-                .tokens
-                .choice_spacing(appearance.density())
-                .gap))
-            .px(appearance.spatial().inset_md())
-            .py(appearance.control_inset())
-            .rounded(appearance.radius())
-            .border_1()
+            .gap(appearance.spatial().gap_sm())
             .border_color(border)
             .bg(colors.surface.gpui())
             .text_color(colors.foreground.gpui())
@@ -125,6 +133,37 @@ impl RenderOnce for Alert {
             })
             .child(self.message)
     }
+}
+
+/// The alpha of a tinted series Badge's surface.
+const SERIES_TINT: f32 = 0.15;
+/// WCAG 2 contrast for small text, the size a Badge label is drawn at.
+const TEXT_CONTRAST: f32 = 4.5;
+
+/// `a` moved toward `b` by `t`, in sRGB, opaque.
+fn mix(a: gpui::Hsla, b: gpui::Hsla, t: f32) -> gpui::Hsla {
+    let (a, b): (gpui::Rgba, gpui::Rgba) = (a.into(), b.into());
+    gpui::Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: 1. }.into()
+}
+
+fn luminance(c: gpui::Hsla) -> f32 {
+    let c: gpui::Rgba = c.into();
+    let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+}
+
+/// WCAG 2 contrast ratio between two opaque colours.
+pub(crate) fn contrast(a: gpui::Hsla, b: gpui::Hsla) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// `hue` as text on `ground`: itself when it reads, else the first tenth-step toward `ink` that does.
+fn readable(hue: gpui::Hsla, ink: gpui::Hsla, ground: gpui::Hsla) -> gpui::Hsla {
+    (0..=10)
+        .map(|step| mix(hue, ink, step as f32 / 10.))
+        .find(|candidate| contrast(*candidate, ground) >= TEXT_CONTRAST)
+        .unwrap_or(ink)
 }
 
 /// The emphasis of a Badge, independent of its semantic tone.
@@ -210,14 +249,19 @@ impl RenderOnce for Badge {
         let (surface, ink, border) = match (self.series, self.variant) {
             (Some(series), variant) => {
                 let hue = appearance.series_color(series).gpui();
+                let canvas = palette.canvas.gpui();
+                let ink = palette.ink.gpui();
                 match variant {
                     BadgeVariant::Tinted => {
                         let mut tint = hue;
-                        tint.a *= 0.15;
-                        (tint, hue, transparent)
+                        tint.a *= SERIES_TINT;
+                        // Series hues are drawn for >=3:1 marks, not text: the
+                        // label steps toward the ink until it reads on the tint.
+                        let ground = mix(canvas, hue, SERIES_TINT);
+                        (tint, readable(hue, ink, ground), transparent)
                     }
                     BadgeVariant::Filled => (hue, palette.canvas.gpui(), transparent),
-                    BadgeVariant::Outline => (transparent, hue, hue),
+                    BadgeVariant::Outline => (transparent, readable(hue, ink, canvas), hue),
                 }
             }
             (None, BadgeVariant::Tinted) => (colors.surface.gpui(), foreground, transparent),
@@ -257,5 +301,37 @@ impl RenderOnce for Badge {
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
             .child(self.label)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SERIES_TINT, TEXT_CONTRAST, contrast, mix, readable};
+    use crate::{Scheme, SeriesRole, design_system::DesignSystemBundle};
+
+    #[test]
+    fn tinted_and_outline_series_labels_read_for_every_role_in_both_schemes() {
+        let bundle = DesignSystemBundle::bundled();
+        let tokens = &bundle.primary.tokens;
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            let palette = tokens.palette(scheme);
+            let (canvas, ink) = (palette.canvas.gpui(), palette.ink.gpui());
+            for role in [
+                SeriesRole::One,
+                SeriesRole::Two,
+                SeriesRole::Three,
+                SeriesRole::Four,
+                SeriesRole::Five,
+                SeriesRole::Six,
+                SeriesRole::Highlight,
+            ] {
+                let hue = tokens.series_color(scheme, role).gpui();
+                let tint = mix(canvas, hue, SERIES_TINT);
+                let tinted = contrast(readable(hue, ink, tint), tint);
+                let outline = contrast(readable(hue, ink, canvas), canvas);
+                assert!(tinted >= TEXT_CONTRAST, "{scheme:?} {role:?} tinted {tinted:.2}");
+                assert!(outline >= TEXT_CONTRAST, "{scheme:?} {role:?} outline {outline:.2}");
+            }
+        }
     }
 }

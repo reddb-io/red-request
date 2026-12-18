@@ -50,7 +50,7 @@ cargo test --locked --bin red-request
 cargo check --locked --features cloud-staging
 ```
 
-The vendored GPUI design-system package is the `ds-sync` delivery of `reddb-io/design-system` at `v2026.12.52`, with the `gpui-fast` feature. Its receipt records the source revision and content hashes, and `.gitattributes` keeps the vendored bytes identical to the receipt. The app opens dark, at Tiny density, with calm motion, and draws its own title bar with the design system `Navbar` and `WindowControls`. Colours come from the active palette through `apps/native/src/tones.rs`.
+The vendored GPUI design-system package is the `ds-sync` delivery of `reddb-io/design-system` at `v2026.12.55`, with the `gpui-fast` feature. Its receipt records the source revision and content hashes, and `.gitattributes` keeps the vendored bytes identical to the receipt. The app opens dark, at Tiny density, with calm motion, and draws its own title bar with the design system `Navbar` and `WindowControls`. Colours come from the active palette through `apps/native/src/tones.rs`.
 
 To update it, change `version` in `design-system.manifest.json` and run `ds-sync` from a design-system checkout. Then check the app against the synced rules in `.claude/rules/reddb-design-system.md`:
 

@@ -218,7 +218,7 @@ impl Desktop {
                 let tip = value.clone();
                 div()
                     .id(("response-header", index))
-                    .h(t.row())
+                    .h(px(t.sp.row_xs))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -250,7 +250,7 @@ impl Desktop {
         .content(
             div()
                 .id("response-headers-table")
-                .max_h(t.row() * 8.)
+                .max_h(px(t.sp.row_xs) * 8.)
                 .overflow_y_scroll()
                 .children(rows),
         )
@@ -425,6 +425,7 @@ impl Desktop {
         let mut rows = div().id("response-raw-lines").size_full().overflow_scroll();
         rows = rows.children(matches.by_ref().take(DISPLAY_LIMIT).map(|(index, line)| {
             div()
+                .h(px(t.sp.row_code))
                 .flex()
                 .flex_none()
                 .gap(px(t.sp.gap_lg))
@@ -448,13 +449,9 @@ impl Desktop {
         div().flex_1().min_h_0().child(rows)
     }
 
-    /// Mono text at caption size: the DS code role is 14 px at every density,
-    /// which is too large for dense bodies and tables.
+    /// Text in the DS Code role: mono, 12 px at Tiny.
     pub(super) fn code_text(&self, text: impl Into<SharedString>) -> Div {
-        self.skin
-            .text(TextRole::Caption)
-            .font_family(self.skin.mono_family())
-            .child(text.into())
+        self.skin.text(TextRole::Code).child(text.into())
     }
 
     fn hex_body(&self, bytes: &[u8]) -> Div {
@@ -480,6 +477,7 @@ impl Desktop {
                     })
                     .collect();
                 div()
+                    .h(px(t.sp.row_code))
                     .flex()
                     .flex_none()
                     .gap(px(t.sp.gap_lg))
@@ -521,7 +519,7 @@ impl Desktop {
         {
             list = list.child(
                 div()
-                    .min_h(px(t.sp.table_row))
+                    .min_h(px(t.sp.row_xs))
                     .flex()
                     .items_center()
                     .gap(px(t.sp.gap_lg))
@@ -643,7 +641,7 @@ impl Desktop {
     fn detail_row(&self, label: &'static str, value: String) -> Div {
         let t = self.tones();
         div()
-            .min_h(t.row())
+            .min_h(px(t.sp.row_xs))
             .py(px(t.sp.table_inset))
             .flex()
             .items_center()

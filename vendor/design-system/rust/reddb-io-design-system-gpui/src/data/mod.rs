@@ -18,7 +18,7 @@ pub use charts::{
     BarCategory, BarChart, ChartCurve, ChartSize, Histogram, Sparkline, SparklineVariant,
     TimeSeries, TimeSeriesDataset, TimeSeriesPoint, MonitorOptions, MonitorView, CountPlacement, LegendOverflow,
 };
-pub use json_tree::{JsonTree, JsonTreeError};
+pub use json_tree::{JsonTree, JsonTreeError, JsonTreeEvent};
 pub use kpi_card::{KpiCard, KpiPolarity};
 pub use table::{
     DataColumn, DataTable, DataTableEdit, DataTableEvent, DataTableQuery, SortDirection,

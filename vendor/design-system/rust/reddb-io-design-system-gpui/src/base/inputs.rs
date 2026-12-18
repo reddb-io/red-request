@@ -1,5 +1,6 @@
 use super::{Button, ButtonVariant, Date, DateRange, ToggleGroup, ToggleOption, Tone, feedback, typography::Text};
-use crate::{Appearance, ControlSize, Density, Scheme, TextRole, TypeRole as _, specs::input as input_spec};
+use super::input_group::Join;
+use crate::{Appearance, ControlSize, Density, Scheme, TextRole, TypeRole as _, specs::SpecSlot, specs::input as input_spec};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
@@ -52,6 +53,7 @@ pub struct Input {
     readonly: bool,
     leading: Option<Icon>,
     quiet: bool,
+    group: Option<(SpecSlot, Join)>,
 }
 
 impl Input {
@@ -72,6 +74,7 @@ impl Input {
             readonly: false,
             leading: None,
             quiet: false,
+            group: None,
         }
     }
 
@@ -107,6 +110,18 @@ impl Input {
 
     pub fn invalid(mut self, invalid: bool) -> Self {
         self.invalid = invalid;
+        self
+    }
+
+    /// Takes `size` unless the caller named one.
+    pub(crate) fn default_size(mut self, size: InputSize) -> Self {
+        self.size.get_or_insert(size);
+        self
+    }
+
+    /// Draws the Input as an InputGroup's field: the group's slot, joined to its neighbours.
+    pub(crate) fn group_part(mut self, slot: SpecSlot, join: Join) -> Self {
+        self.group = Some((slot, join));
         self
     }
 }
@@ -147,6 +162,10 @@ impl RenderOnce for Input {
                         .child(icon.with_size(a.spatial().icon_size_sm())),
                 )
             });
+        let input = match self.group {
+            Some((slot, join)) => join.apply(slot.apply_styled(input, a)),
+            None => input,
+        };
         Styled::h(input, height)
     }
 }

@@ -150,6 +150,7 @@ impl Desktop {
             };
             list = list.child(
                 self.dense_row(("developer-entry", id), self.developer.selected == Some(id))
+                    .h(px(t.sp.row_xs))
                     .rounded_none()
                     .child(StatusIndicator::new(&self.skin, entry.event.source.label()).tone(tone))
                     .child(

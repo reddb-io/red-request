@@ -1,12 +1,13 @@
 use super::{TreeNode, TreeView};
 use crate::{Appearance, TextRole};
 use gpui_kit::{
-    App, AppContext, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
+    App, AppContext, Context, ElementId, Entity, EventEmitter, InteractiveElement, IntoElement,
+    ParentElement,
     Role, SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window,
     div,
 };
 use serde_json::Value;
-use std::{error::Error, fmt, sync::Arc};
+use std::{collections::BTreeSet, error::Error, fmt, sync::Arc};
 
 const MAX_DEPTH: usize = 128;
 const MAX_NODES: usize = 10_000;
@@ -29,14 +30,30 @@ impl fmt::Display for JsonTreeError {
 
 impl Error for JsonTreeError {}
 
+/// What a [`JsonTree`] reports as the reader moves through it, like Web
+/// `onselectedchange` and `onexpandedchange`. Paths use the web's dotted form:
+/// `nested.items.0`, or `$` for a scalar root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JsonTreeEvent {
+    /// The selected node's dotted path.
+    SelectedChange(SharedString),
+    /// The dotted paths of the nodes held open, in document order.
+    ExpandedChange(Vec<SharedString>),
+}
+
 /// A read-only JSON inspector built on the shared keyboard TreeView.
 pub struct JsonTree {
     id: ElementId,
     appearance: Appearance,
     tree: Entity<TreeView>,
     pointers: Vec<SharedString>,
+    paths: Vec<SharedString>,
+    selected: Option<usize>,
+    expanded: BTreeSet<usize>,
     _observer: Subscription,
 }
+
+impl EventEmitter<JsonTreeEvent> for JsonTree {}
 
 impl JsonTree {
     pub fn create(
@@ -48,6 +65,7 @@ impl JsonTree {
     ) -> Result<Entity<Self>, JsonTreeError> {
         let mut pointers = Vec::new();
         let root = build_node("$".into(), String::new(), value, 0, &mut pointers)?;
+        let paths = pointers.iter().map(|pointer| dotted_path(pointer)).collect();
         let id = id.into();
         let tree_id = ElementId::NamedChild(Arc::new(id.clone()), "nodes".into());
         Ok(cx.new(|cx| {
@@ -55,12 +73,31 @@ impl JsonTree {
                 TreeView::new(tree_id, label, "", appearance.clone(), vec![root], cx)
                     .initially_expand([0])
             });
-            let observer = cx.observe(&tree, |_, _, cx| cx.notify());
+            let observer = cx.observe(&tree, |this: &mut Self, tree, cx| {
+                let (selected, expanded) = {
+                    let tree = tree.read(cx);
+                    (tree.selected(), tree.expanded().iter().copied().collect::<BTreeSet<_>>())
+                };
+                if selected != this.selected {
+                    this.selected = selected;
+                    if let Some(path) = selected.and_then(|id| this.paths.get(id)) {
+                        cx.emit(JsonTreeEvent::SelectedChange(path.clone()));
+                    }
+                }
+                if expanded != this.expanded {
+                    this.expanded = expanded;
+                    cx.emit(JsonTreeEvent::ExpandedChange(this.expanded()));
+                }
+                cx.notify();
+            });
             Self {
                 id,
                 appearance,
                 tree,
                 pointers,
+                paths,
+                selected: None,
+                expanded: BTreeSet::from([0]),
                 _observer: observer,
             }
         }))
@@ -69,6 +106,21 @@ impl JsonTree {
     /// The selected JSON Pointer. The root is the empty pointer.
     pub fn selected_pointer(&self, cx: &App) -> Option<&str> {
         Some(self.pointers.get(self.tree.read(cx).selected()?)?.as_str())
+    }
+
+    /// The selected node's dotted path, as Web `selected` names it.
+    pub fn selected(&self, cx: &App) -> Option<&str> {
+        Some(self.paths.get(self.tree.read(cx).selected()?)?.as_str())
+    }
+
+    /// The dotted paths of the nodes held open, as Web `expanded` lists them. The
+    /// root object or array is always open on the web, so it is not listed.
+    pub fn expanded(&self) -> Vec<SharedString> {
+        self.expanded
+            .iter()
+            .filter(|&&id| id != 0)
+            .filter_map(|&id| self.paths.get(id).cloned())
+            .collect()
     }
 }
 
@@ -176,6 +228,20 @@ fn build_node(
     })
 }
 
+/// The web's dotted path for a JSON Pointer: segments joined by `.`, `$` for the root.
+fn dotted_path(pointer: &str) -> SharedString {
+    if pointer.is_empty() {
+        return "$".into();
+    }
+    pointer
+        .split('/')
+        .skip(1)
+        .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
+        .collect::<Vec<_>>()
+        .join(".")
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,5 +259,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["", "/a~1~0.b", "/a~1~0.b/0", "/a~1~0.b/1"]
         );
+        // Events name nodes the way the web does: dotted, unescaped, `$` for the root.
+        assert_eq!(dotted_path("/a~1~0.b/1").as_ref(), "a/~.b.1");
+        assert_eq!(dotted_path("").as_ref(), "$");
     }
 }

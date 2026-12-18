@@ -161,6 +161,12 @@ impl Button {
         self
     }
 
+    /// Takes `size` unless the caller named one.
+    pub(crate) fn default_size(mut self, size: ControlSize) -> Self {
+        self.size.get_or_insert(size);
+        self
+    }
+
     pub fn size(mut self, size: ControlSize) -> Self {
         self.size = Some(size);
         self

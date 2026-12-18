@@ -1,11 +1,11 @@
 use crate::base::{
     Badge, Button, ButtonVariant, Card, Meter, Text, Tone, feedback, status_dot,
 };
-use crate::{Appearance, ControlSize, IconName, TextRole};
+use crate::{Appearance, ControlSize, IconName, TextRole, specs::list_row as list_row_spec};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, px,
+    MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use std::rc::Rc;
 
@@ -267,16 +267,179 @@ impl RenderOnce for NodeBadge {
     }
 }
 
-/// Canonical application list row with leading slot, title/subtitle, and trailing slot.
+/// Size of a [`StatusBar`], from its Component Spec: xs–lg match the control heights.
+pub use crate::specs::status_bar::Size as StatusBarSize;
+
+/// One reading in a [`StatusBar`]: a short label, optionally toned, at the bar's start or end.
+#[derive(Clone)]
+pub struct StatusBarItem {
+    id: SharedString,
+    label: SharedString,
+    end: bool,
+    tone: Option<Tone>,
+    description: Option<SharedString>,
+    interactive: bool,
+}
+
+impl StatusBarItem {
+    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            end: false,
+            tone: None,
+            description: None,
+            interactive: false,
+        }
+    }
+
+    /// Places the reading in the bar's end group, like Web `side: "end"`.
+    pub fn end(mut self) -> Self {
+        self.end = true;
+        self
+    }
+
+    /// Draws a feedback mark before the label; the label still carries the meaning.
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = Some(tone);
+        self
+    }
+
+    /// Longer detail, read with the label by assistive technology.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Makes the reading pressable; pressing it calls the bar's `on_select`.
+    pub fn interactive(mut self) -> Self {
+        self.interactive = true;
+        self
+    }
+}
+
+/// The strip along the bottom of an application window, with start and end groups of readings.
+#[derive(IntoElement)]
+pub struct StatusBar {
+    appearance: Appearance,
+    id: ElementId,
+    label: SharedString,
+    size: StatusBarSize,
+    items: Vec<StatusBarItem>,
+    on_select: Option<Rc<dyn Fn(&SharedString, &mut Window, &mut App)>>,
+}
+
+impl StatusBar {
+    pub fn new(appearance: &Appearance, id: impl Into<ElementId>) -> Self {
+        Self {
+            appearance: appearance.clone(),
+            id: id.into(),
+            label: "Status".into(),
+            size: StatusBarSize::default(),
+            items: Vec::new(),
+            on_select: None,
+        }
+    }
+
+    /// The bar's accessible name. Defaults to "Status".
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    pub fn size(mut self, size: StatusBarSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn item(mut self, item: StatusBarItem) -> Self {
+        self.items.push(item);
+        self
+    }
+
+    pub fn items(mut self, items: impl IntoIterator<Item = StatusBarItem>) -> Self {
+        self.items.extend(items);
+        self
+    }
+
+    /// Called with the id of an interactive reading when it is pressed.
+    pub fn on_select(mut self, handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for StatusBar {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let a = &self.appearance;
+        let p = a.palette();
+        let spec = crate::specs::status_bar::resolve(crate::specs::status_bar::Props { size: self.size });
+        let reading = |item: &StatusBarItem| {
+            let mut el = spec.item.apply(div(), a).flex_none().min_w_0().whitespace_nowrap();
+            if let Some(tone) = item.tone {
+                el = el.child(status_dot(a, tone));
+            }
+            el.child(div().min_w_0().truncate().child(item.label.clone()))
+        };
+        let group = |end: bool| {
+            let mut el = spec.group.apply(div(), a);
+            for item in self.items.iter().filter(|item| item.end == end) {
+                let name: SharedString = match &item.description {
+                    Some(detail) => format!("{}, {}", item.label, detail).into(),
+                    None => item.label.clone(),
+                };
+                let id = ElementId::from((self.id.clone(), item.id.clone()));
+                if let (true, Some(cb)) = (item.interactive, self.on_select.clone()) {
+                    let key = item.id.clone();
+                    el = el.child(
+                        reading(item)
+                            .id(id)
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label(name)
+                            .cursor_pointer()
+                            .hover(|st| st.bg(p.hover.gpui()))
+                            .on_click(move |_, win, cx| cb(&key, win, cx)),
+                    );
+                } else {
+                    el = el.child(reading(item).id(id).test_support().aria_label(name));
+                }
+            }
+            el
+        };
+        let mut root = spec
+            .root
+            .apply(div(), a)
+            .border_t_1()
+            .border_color(p.border.gpui())
+            .child(group(false));
+        if self.items.iter().any(|item| item.end) {
+            root = root.child(group(true));
+        }
+        root.id(self.id.clone()).test_support().role(Role::Group).aria_label(self.label)
+    }
+}
+
+/// A ListRow's size, relative to Density: `Xs` below a table row, `Sm` exactly a one-line
+/// table row at every stop, `Md` (default) a row you can hit with a thumb, `Lg` a roomy
+/// row. The shared Spec owns their geometry.
+pub type ListRowSize = list_row_spec::Size;
+
+/// A row in a list: leading affordance, a title over an optional description, a trailing
+/// rail and an action rail. Pressing the action never activates the row.
 #[derive(IntoElement)]
 pub struct ListRow {
     appearance: Appearance,
     id: ElementId,
     title: SharedString,
-    subtitle: Option<SharedString>,
+    description: Option<SharedString>,
+    size: ListRowSize,
     selected: bool,
+    disabled: bool,
+    depth: usize,
     leading: Option<AnyElement>,
     trailing: Option<AnyElement>,
+    action: Option<AnyElement>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
@@ -290,21 +453,50 @@ impl ListRow {
             appearance: appearance.clone(),
             id: id.into(),
             title: title.into(),
-            subtitle: None,
+            description: None,
+            size: ListRowSize::Md,
             selected: false,
+            disabled: false,
+            depth: 0,
             leading: None,
             trailing: None,
+            action: None,
             on_click: None,
         }
     }
 
-    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
-        self.subtitle = Some(subtitle.into());
+    /// The secondary line under the title.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
         self
     }
 
+    /// The secondary line under the title; the same as [`ListRow::description`].
+    pub fn subtitle(self, subtitle: impl Into<SharedString>) -> Self {
+        self.description(subtitle)
+    }
+
+    /// Sets the size: `Xs`, `Sm` (a table row), `Md` (default) or `Lg`.
+    pub fn size(mut self, size: ListRowSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Marks the row as the one the list is currently about.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// The row cannot be activated: it keeps its place, half-strength.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Nesting level, from 0: each level indents the row by one inset, as in a tree.
+    pub fn depth(mut self, depth: usize) -> Self {
+        self.depth = depth;
         self
     }
 
@@ -315,6 +507,12 @@ impl ListRow {
 
     pub fn trailing(mut self, element: impl IntoElement) -> Self {
         self.trailing = Some(element.into_any_element());
+        self
+    }
+
+    /// A control at the row's end that acts on its own: pressing it never activates the row.
+    pub fn action(mut self, element: impl IntoElement) -> Self {
+        self.action = Some(element.into_any_element());
         self
     }
 
@@ -330,45 +528,61 @@ impl ListRow {
 impl RenderOnce for ListRow {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let s = a.spatial();
         let p = a.palette();
-        let mut copy = div().flex_1().min_w_0().flex().flex_col().gap(px(2.));
-        copy = copy.child(Text::new(a, self.title.clone()).role(TextRole::Body).medium(true));
-        if let Some(sub) = self.subtitle {
-            copy = copy.child(Text::new(a, sub).role(TextRole::Caption).muted(true));
+        let slots = list_row_spec::resolve(list_row_spec::Props { size: self.size });
+        let title = slots
+            .title
+            .apply(div(), a)
+            .block()
+            .truncate()
+            .when(self.selected, |title| title.font_weight(FontWeight::MEDIUM))
+            .child(self.title.clone());
+        let mut copy = slots.text.apply(div(), a).flex_1().gap(px(2.)).child(title);
+        if let Some(description) = self.description {
+            copy = copy.child(slots.description.apply(div(), a).block().truncate().child(description));
         }
 
-        let mut row = div()
+        let interactive = self.on_click.is_some() && !self.disabled;
+        let mut row = slots
+            .root
+            .apply(div(), a)
             .id(self.id)
             .test_support()
             .role(Role::ListItem)
             .aria_label(self.title)
-            .w_full()
             .min_w_0()
-            .px(s.inset_md())
-            .py(s.inset_sm())
-            .rounded(a.radius())
-            .bg(if self.selected {
-                p.sunken.gpui()
-            } else {
-                p.canvas.gpui()
-            })
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(s.gap_md());
+            .border_b_1()
+            .border_color(p.border.gpui())
+            .when(self.selected, |row| row.bg(p.selected.gpui()))
+            .when(self.disabled, |row| row.opacity(0.5));
 
+        if self.depth > 0 {
+            row = row.child(div().flex_none().w(a.spatial().inset_md() * self.depth as f32));
+        }
         if let Some(leading) = self.leading {
-            row = row.child(div().flex_none().child(leading));
+            row = row.child(slots.leading.apply(div(), a).flex_none().child(leading));
         }
         row = row.child(copy);
         if let Some(trailing) = self.trailing {
-            row = row.child(div().flex_none().child(trailing));
+            row = row.child(slots.trailing.apply(div(), a).flex_none().child(trailing));
         }
-        if let Some(cb) = self.on_click {
+        if let Some(action) = self.action {
+            // The row arms its click on mouse down while bubbling; stopping it here keeps a
+            // press on the action from ever reaching the row.
+            row = row.child(
+                slots
+                    .action
+                    .apply(div(), a)
+                    .flex_none()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(action),
+            );
+        }
+        if let (true, Some(cb)) = (interactive, self.on_click) {
+            let selected = self.selected;
             row = row
                 .cursor_pointer()
-                .hover(|st| st.bg(p.sunken.gpui()))
+                .when(!selected, |row| row.hover(|st| st.bg(p.hover.gpui())))
                 .on_click(move |ev, win, cx| cb(ev, win, cx));
         }
         row
@@ -818,11 +1032,15 @@ impl RenderOnce for ErrorBoundary {
 }
 
 /// Framed action panel pairing heading, explanatory copy, and explicit action trigger(s).
+///
+/// Like Web `ActionPanel`: a raised Card whose heading is the title and
+/// description, then the caller's content, then the actions aligned to the end.
 #[derive(IntoElement)]
 pub struct ActionPanel {
     appearance: Appearance,
     title: SharedString,
     description: SharedString,
+    content: crate::Children,
     actions: crate::Children,
 }
 
@@ -836,6 +1054,7 @@ impl ActionPanel {
             appearance: appearance.clone(),
             title: title.into(),
             description: description.into(),
+            content: crate::Children::new(),
             actions: crate::Children::new(),
         }
     }
@@ -844,40 +1063,34 @@ impl ActionPanel {
         self.actions.push(element.into_any_element());
         self
     }
+
+    /// The action triggers, in order, like Web `actions`.
+    pub fn actions(mut self, elements: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.actions.extend(elements.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+}
+
+impl ParentElement for ActionPanel {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.content.extend(elements);
+    }
 }
 
 impl RenderOnce for ActionPanel {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let s = a.spatial();
-        let mut row = div()
-            .w_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(s.gap_md())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(s.gap_sm())
-                    .child(Text::new(a, self.title).role(TextRole::Heading).medium(true))
-                    .child(Text::new(a, self.description).role(TextRole::Caption).muted(true)),
-            );
-        if !self.actions.is_empty() {
-            row = row.child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(s.gap_sm())
-                    .children(self.actions),
-            );
+        let spec = crate::specs::action_panel::resolve(crate::specs::action_panel::Props::default());
+        let mut card = Card::new(a).raised(true).title(self.title);
+        if !self.description.is_empty() {
+            card = card.description(self.description);
         }
-        Card::new(a).child(row)
+        if !self.content.is_empty() {
+            card = card.child(spec.content.apply(div(), a).children(self.content));
+        }
+        if !self.actions.is_empty() {
+            card = card.footer(spec.actions.apply(div(), a).children(self.actions));
+        }
+        card
     }
 }

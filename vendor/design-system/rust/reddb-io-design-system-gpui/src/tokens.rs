@@ -219,6 +219,30 @@ pub struct SpatialRoles {
     /// A delivery older than the role reads 0 and takes its introduced size.
     #[serde(default)]
     pub control_height_xs: f32,
+    /// The 3xs step: an inline tag. Older deliveries read 0 and take the introduced size.
+    #[serde(default)]
+    pub control_height_3xs: f32,
+    /// The 2xs step: a badge or chip.
+    #[serde(default)]
+    pub control_height_2xs: f32,
+    /// The xl step: a pane header or title bar.
+    #[serde(default)]
+    pub control_height_xl: f32,
+    /// The 2xl step.
+    #[serde(default)]
+    pub control_height_2xl: f32,
+    /// Row roles, a row's height by what it holds: a code line, a tree or inspector row,
+    /// a header/log/key-value readout, a list or navigation row, a data table row.
+    #[serde(default)]
+    pub row_code: f32,
+    #[serde(default)]
+    pub row_2xs: f32,
+    #[serde(default)]
+    pub row_xs: f32,
+    #[serde(default)]
+    pub row_sm: f32,
+    #[serde(default)]
+    pub row_md: f32,
     pub control_height_sm: f32,
     pub control_height_md: f32,
     pub control_height_lg: f32,
@@ -249,6 +273,15 @@ pub struct SpatialRoles {
 
 impl SpatialRoles {
     #[inline] pub fn control_height_xs(self) -> Pixels { px(self.control_height_xs) }
+    #[inline] pub fn control_height_3xs(self) -> Pixels { px(self.control_height_3xs) }
+    #[inline] pub fn control_height_2xs(self) -> Pixels { px(self.control_height_2xs) }
+    #[inline] pub fn control_height_xl(self) -> Pixels { px(self.control_height_xl) }
+    #[inline] pub fn control_height_2xl(self) -> Pixels { px(self.control_height_2xl) }
+    #[inline] pub fn row_code(self) -> Pixels { px(self.row_code) }
+    #[inline] pub fn row_2xs(self) -> Pixels { px(self.row_2xs) }
+    #[inline] pub fn row_xs(self) -> Pixels { px(self.row_xs) }
+    #[inline] pub fn row_sm(self) -> Pixels { px(self.row_sm) }
+    #[inline] pub fn row_md(self) -> Pixels { px(self.row_md) }
     #[inline] pub fn control_height_sm(self) -> Pixels { px(self.control_height_sm) }
     #[inline] pub fn control_height_md(self) -> Pixels { px(self.control_height_md) }
     #[inline] pub fn control_height_lg(self) -> Pixels { px(self.control_height_lg) }
@@ -687,6 +720,7 @@ impl Tokens {
             if roles.control_height_xs == 0. {
                 roles.control_height_xs = introduced_control_height_xs(density);
             }
+            fill_introduced_steps(&mut roles, density);
             return roles;
         }
         let s = self.spacing(density);
@@ -725,7 +759,17 @@ impl Tokens {
             switch_thumb_size: choice.switch_thumb,
             table_inset,
             table_row,
+            control_height_3xs: 0.,
+            control_height_2xs: 0.,
+            control_height_xl: 0.,
+            control_height_2xl: 0.,
+            row_code: 0.,
+            row_2xs: 0.,
+            row_xs: 0.,
+            row_sm: 0.,
+            row_md: 0.,
         }
+        .with_introduced_steps(density)
     }
 
     pub fn control_inset(&self, density: Density) -> Pixels {
@@ -800,6 +844,38 @@ mod tests {
             Density::ALL.map(|density| tokens.spatial_roles(density).section_gap),
             [40., 48., 64., 96.]
         );
+    }
+}
+
+/// The size steps and row roles each stop shipped with (#1027), for a delivery older
+/// than them: a field a delivery does not carry reads 0 and takes its value here.
+fn fill_introduced_steps(roles: &mut SpatialRoles, density: Density) {
+    let i = match density {
+        Density::Tiny => 0,
+        Density::Compact => 1,
+        Density::Comfortable => 2,
+        Density::Spacious => 3,
+    };
+    let fill = |value: &mut f32, steps: [f32; 4]| {
+        if *value == 0. {
+            *value = steps[i];
+        }
+    };
+    fill(&mut roles.control_height_3xs, [14., 16., 18., 22.]);
+    fill(&mut roles.control_height_2xs, [16., 18., 20., 24.]);
+    fill(&mut roles.control_height_xl, [32., 40., 44., 56.]);
+    fill(&mut roles.control_height_2xl, [36., 44., 48., 64.]);
+    fill(&mut roles.row_code, [18., 20., 22., 24.]);
+    fill(&mut roles.row_2xs, [20., 22., 24., 28.]);
+    fill(&mut roles.row_xs, [22., 24., 28., 32.]);
+    fill(&mut roles.row_sm, [24., 28., 32., 40.]);
+    fill(&mut roles.row_md, [28., 32., 40., 48.]);
+}
+
+impl SpatialRoles {
+    fn with_introduced_steps(mut self, density: Density) -> Self {
+        fill_introduced_steps(&mut self, density);
+        self
     }
 }
 

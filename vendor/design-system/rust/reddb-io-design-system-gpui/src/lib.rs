@@ -647,8 +647,8 @@ impl Appearance {
     }
 
     /// Compatibility shim for callers older than the composition protocol.
-    /// Under the unified global contract, Density affects spatial roles only.
-    #[deprecated(note = "Returns the same Appearance: Density does not change typography. Use the Appearance as it is.")]
+    /// Density's type scale already applies through `text_size`.
+    #[deprecated(note = "Returns the same Appearance: text_size already applies the Density type scale. Use the Appearance as it is.")]
     #[inline]
     pub fn with_density_typography(&self) -> Self {
         self.clone()
@@ -734,11 +734,21 @@ impl Appearance {
             TextRole::Heading => typography.heading,
             TextRole::Title => typography.title,
         };
-        px(size * self.density_type_scale())
+        // Caption is the readability floor: Density never resizes it, and no
+        // scaled role drops below it. Same rule as the web type roles.
+        if matches!(role, TextRole::Caption) {
+            return px(size);
+        }
+        px((size * self.density_type_scale()).round().max(typography.caption))
     }
 
+    /// The Density stop's type factor, `DENSITY_TYPE_SCALE` in the tokens:
+    /// Tiny reads one step smaller, the other stops at full size.
     fn density_type_scale(&self) -> f32 {
-        1.
+        match self.density() {
+            Density::Tiny => 0.875,
+            _ => 1.,
+        }
     }
 
     /// Resolves the Theme's line-height ratio against the current size of the text role.

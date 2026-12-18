@@ -9,8 +9,8 @@ use reddb_design_system_gpui::{
     app::{SidebarPanel, SidebarRailItem, SplitView},
     base::{
         Badge, BadgeSize, Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow,
-        IconButton, Navbar, TabItem, Tabs, Text, WindowControlAction, WindowControls,
-        perform_window_action,
+        IconButton, Input as DsInput, InputGroup, InputGroupSize, Navbar, TabItem, Tabs, Text,
+        WindowControlAction, WindowControls, perform_window_action,
     },
     gpui::{
         component::{
@@ -38,15 +38,8 @@ use super::{
 };
 use crate::tones::{Tones, method_series};
 
-const HTTP_METHODS: &[(&str, &str)] = &[
-    ("GET", "GET"),
-    ("POST", "POST"),
-    ("PUT", "PUT"),
-    ("PATCH", "PATCH"),
-    ("DELETE", "DELETE"),
-    ("HEAD", "HEAD"),
-    ("OPTIONS", "OPTIONS"),
-];
+pub(crate) const HTTP_METHODS: &[&str] =
+    &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
 const BODY_TYPES: &[(BodyKind, &str)] = &[
     (BodyKind::None, "None"),
@@ -273,6 +266,7 @@ impl Desktop {
                     SharedString::from(format!("collection-{collection}")),
                     false,
                 )
+                .h(px(t.sp.row_md))
                 .child(
                     DsIcon::render(
                         if collapsed {
@@ -407,12 +401,13 @@ impl Desktop {
     ///
     /// The DS `ListRow` pads and stacks two lines at every density (about 40 px at
     /// Tiny), so dense lists compose this from DS tokens until a dense variant ships.
+    /// A list row at the DS `row-sm` height; callers set `.h()` for another row role.
     pub(super) fn dense_row(&self, id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
         let t = self.tones();
         let hover = t.control;
         div()
             .id(id)
-            .h(px(t.sp.table_row))
+            .h(px(t.sp.row_sm))
             .flex_none()
             .flex()
             .items_center()
@@ -544,12 +539,8 @@ impl Desktop {
         };
         let busy = busy || self.store.is_none();
         let id = editor.id;
-        let methods = HTTP_METHODS
-            .iter()
-            .map(|(method, label)| (method.to_string(), *label))
-            .collect::<Vec<_>>();
-        // Three standard controls side by side, so the row is exactly one control
-        // high and lines up with the send button; no wrapper border adds pixels.
+        // The DS address bar: method Select, URL Input and Send Button joined at
+        // the standard control height, after a quiet protocol label.
         let address = div()
             .h(t.control_height())
             .flex()
@@ -566,28 +557,29 @@ impl Desktop {
                     .text_color(t.muted)
                     .child("HTTP"),
             )
-            .child(self.choice(
-                "http-method",
-                "HTTP method",
-                editor.method.clone(),
-                &methods,
-                busy,
-                cx,
-                |editor, method| editor.method = method,
-            ))
             .child(
                 div().flex_1().min_w_0().child(
-                    self.product_field("request-url", &editor.url, "Request URL")
-                        .disabled(busy),
+                    InputGroup::new(&self.skin, "request-address", "Request")
+                        .size(InputGroupSize::Md)
+                        .addon(
+                            self.method_select
+                                .render(&self.skin, "http-method", "HTTP method")
+                                .disabled(busy),
+                        )
+                        .field(
+                            DsInput::new(&self.skin, "request-url", &editor.url, "Request URL")
+                                .disabled(busy),
+                        )
+                        .action(
+                            DsButton::new(&self.skin, "send", "Send")
+                                .variant(ButtonVariant::Primary)
+                                .icon(Icon::from(DsIcon::Send))
+                                .tooltip("Send request (Ctrl+Enter)")
+                                .loading(self.sending == Some(id))
+                                .disabled(busy || self.sending.is_some())
+                                .on_click(cx.listener(|app, _, window, cx| app.send(window, cx))),
+                        ),
                 ),
-            )
-            .child(
-                IconButton::new(&self.skin, "send", "Send request", Icon::from(DsIcon::Send))
-                    .variant(ButtonVariant::Primary)
-                    .tooltip("Send request (Ctrl+Enter)")
-                    .loading(self.sending == Some(id))
-                    .disabled(busy || self.sending.is_some())
-                    .on_click(cx.listener(|app, _, window, cx| app.send(window, cx))),
             );
 
         const REQUEST_TABS: [(RequestTab, &str, &str); 4] = [
@@ -1350,6 +1342,7 @@ impl Desktop {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.tones();
+        self.sync_method_select(window, cx);
         if let Some(mut editor) = self.current.take() {
             editor.refresh_path(window, cx);
             self.current = Some(editor);

@@ -51,10 +51,10 @@ impl Tones {
         px(self.sp.control_height_md + 2. * self.sp.inset_sm)
     }
 
-    /// Height of a one-line row or strip: the DS table row at this density.
+    /// Height of a table row or a strip holding controls: the DS `row-md` role.
     /// Borders are inside it, so the pitch is exactly this value.
     pub fn row(self) -> Pixels {
-        px(self.sp.table_row)
+        px(self.sp.row_md)
     }
 
     /// Width of a narrow column that holds one small control.

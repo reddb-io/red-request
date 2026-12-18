@@ -22,6 +22,7 @@ use red_request_native::{
     model::{self, LocalWorkspace, Request, Store},
     secrets, sync,
 };
+use reddb_design_system_gpui::base::{Select, SelectOption};
 use reddb_design_system_gpui::gpui::component::input::InputState;
 use reddb_design_system_gpui::gpui::*;
 use reddb_design_system_gpui::{Appearance, Assets, Density, MotionLevel, Scheme};
@@ -90,6 +91,11 @@ struct Desktop {
     workspace_generation: u64,
     workspace: LocalWorkspace,
     current: Option<RequestEditor>,
+    /// The DS method picker in the address bar. Its value follows the open editor.
+    method_select: Select,
+    /// The request and method the picker last showed, so a frame only syncs on change.
+    method_synced: Option<(Uuid, String)>,
+    _method_changes: Subscription,
     collection_name: Entity<InputState>,
     variable_name: Entity<InputState>,
     variable_value: Entity<InputState>,
@@ -158,6 +164,29 @@ impl Desktop {
             cx.new(|cx| InputState::new(window, cx).placeholder("Variable name"));
         let response_field_observers = [&response_search, &response_path, &response_var_name]
             .map(|field| cx.observe(field, |_, _, cx| cx.notify()));
+        let method_select = Select::new(&skin, method_options(None), window, cx);
+        let method_changes =
+            method_select
+                .selection()
+                .on_change(window, cx, |app: &mut Self, value, _, cx| {
+                    let Some(method) = value.map(ToString::to_string) else {
+                        return;
+                    };
+                    if app.workspace_is_syncing() {
+                        return;
+                    }
+                    let Some(editor) = app
+                        .current
+                        .as_mut()
+                        .filter(|editor| editor.method != method)
+                    else {
+                        return;
+                    };
+                    editor.method = method;
+                    app.method_synced = Some((editor.id, editor.method.clone()));
+                    app.schedule_save(cx);
+                    cx.notify();
+                });
         let save_on_quit = cx.on_app_quit(|app, cx| {
             app.flush_before_close(cx);
             std::future::ready(())
@@ -171,6 +200,9 @@ impl Desktop {
             workspace_generation: 0,
             workspace,
             current,
+            method_select,
+            method_synced: None,
+            _method_changes: method_changes,
             collection_name: cx
                 .new(|cx| InputState::new(window, cx).placeholder("Collection name")),
             variable_name: cx.new(|cx| InputState::new(window, cx).placeholder("Name")),
@@ -296,6 +328,26 @@ impl Desktop {
             self.report(result, cx);
         }
         saved
+    }
+
+    /// Shows the open request's method in the DS picker when the request or its
+    /// method changed since the last frame. A method outside the standard list is
+    /// added as an option, so it can be shown and kept.
+    fn sync_method_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self
+            .current
+            .as_ref()
+            .map(|editor| (editor.id, editor.method.clone()))
+        else {
+            return;
+        };
+        if self.method_synced.as_ref() == Some(&key) {
+            return;
+        }
+        let selection = self.method_select.selection();
+        selection.set_options(method_options(Some(&key.1)), window, cx);
+        selection.set_value(Some(&key.1), window, cx);
+        self.method_synced = Some(key);
     }
 
     fn select(&mut self, request: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
@@ -902,4 +954,16 @@ fn main() -> Result<()> {
         cx.activate(true);
     });
     Ok(())
+}
+
+/// The address bar's method choices: the standard methods, plus `custom` when the
+/// open request uses another one.
+fn method_options(custom: Option<&str>) -> Vec<SelectOption> {
+    let custom = custom.filter(|method| !view::HTTP_METHODS.contains(method));
+    view::HTTP_METHODS
+        .iter()
+        .copied()
+        .chain(custom)
+        .map(|method| SelectOption::new(method.to_owned(), method.to_owned()))
+        .collect()
 }

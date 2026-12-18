@@ -70,7 +70,7 @@ pub use expandable_toolbar::{ExpandableToolbar, ToolbarAction, ToolbarDirection,
 pub use divider::{Divider, DividerOrientation};
 pub use empty_state::{EmptyState, EmptyStateSize};
 pub use editorial::{Blockquote, Callout, Highlight, HighlightVariant};
-pub use feedback::{Alert, Badge, BadgeSize, BadgeVariant};
+pub use feedback::{Alert, AlertSize, Badge, BadgeSize, BadgeVariant};
 pub use field::{Field, FieldLayout};
 pub use fieldset::{Fieldset, FieldsetContext};
 pub use gpui_kit::base::{Align, Placement};
@@ -96,6 +96,9 @@ pub use toggle::{ToggleButton, ToggleGroup, ToggleOption};
 
 mod control_group;
 pub use control_group::ControlGroup;
+
+mod input_group;
+pub use input_group::{InputGroup, InputGroupSize};
 
 pub(crate) mod menu;
 pub use menu::{DropdownMenu, DropdownMenuSize, MenuAction};

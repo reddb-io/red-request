@@ -99,6 +99,11 @@ impl TreeView {
         self.selected
     }
 
+    /// The ids of the nodes held open.
+    pub fn expanded(&self) -> &HashSet<usize> {
+        &self.expanded
+    }
+
     /// Changes the search terms, keeping paths to matching nodes visible.
     pub fn set_filter(&mut self, text: &str, cx: &mut Context<Self>) {
         let text = text.trim().to_lowercase();

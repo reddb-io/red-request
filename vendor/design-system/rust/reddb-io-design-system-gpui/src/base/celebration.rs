@@ -1,5 +1,5 @@
 use super::{Tone, feedback};
-use crate::{Appearance, MotionLevel};
+use crate::{Appearance, MotionLevel, specs::celebration as spec};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, IntoElement, ParentElement, RenderOnce,
     Styled as _, Window, div, px, relative,
@@ -127,7 +127,9 @@ impl RenderOnce for Celebration {
         let a = &self.appearance.for_app(cx);
         let p = a.palette();
         let ring_color = feedback::colors(a, self.tone).border;
-        let mut root = div().relative().flex().items_center().justify_center().children(self.children);
+        // The Spec owns the centred wrapper and the overlay that may paint past it, as on the web.
+        let slots = spec::resolve(spec::Props {});
+        let mut root = slots.root.apply(div(), a).relative().children(self.children);
 
         if self.active && a.motion() != MotionLevel::Calm {
             let sparks = compute_sparks(self.intensity, a.motion(), self.seed);
@@ -152,7 +154,7 @@ impl RenderOnce for Celebration {
                     Animation::new(Duration::from_millis(520)),
                     |el, progress| el.opacity((1.0 - progress).max(0.0)),
                 );
-            let mut overlay = div().absolute().inset_0().child(ring);
+            let mut overlay = slots.overlay.apply(div(), a).absolute().inset_0().child(ring);
             for (index, sp) in sparks.into_iter().enumerate() {
                 let color = palette[sp.color_index % palette.len()];
                 let spark = div()
