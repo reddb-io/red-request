@@ -133,11 +133,11 @@ async fn sync(
         .as_ref()
         .map(|snapshot| {
             let plaintext =
-                secrets::decrypt(&key, &snapshot.sealed, associated_data(revision).as_bytes())?;
-            Ok::<_, anyhow::Error>(serde_json::from_slice(&plaintext)?)
+                secrets::decrypt(&key, &snapshot.sealed, associated_data(revision).as_bytes())
+                    .context("Could not unlock the snapshot. Check your sync passphrase.")?;
+            serde_json::from_slice(&plaintext).context("Invalid or unsupported workspace in Cloud")
         })
-        .transpose()
-        .context("Could not read the snapshot. Check your sync passphrase.")?;
+        .transpose()?;
 
     let current = portable(&local.data)?;
     let baseline = local
@@ -280,6 +280,25 @@ mod tests {
     use super::*;
     use reddb_client::Reddb;
 
+    struct LosePublishReply<'a>(&'a mut Reddb);
+
+    impl SyncDatabase for LosePublishReply<'_> {
+        async fn statement(
+            &mut self,
+            sql: &str,
+            params: &[Value],
+        ) -> reddb_client::error::Result<QueryResult> {
+            let response = self.0.query_with(sql, params).await?;
+            if sql.starts_with("INSERT") {
+                return Err(reddb_client::error::ClientError::new(
+                    reddb_client::error::ErrorCode::IoError,
+                    "Simulated failure after durable publish",
+                ));
+            }
+            Ok(response)
+        }
+    }
+
     impl SyncDatabase for Reddb {
         async fn statement(
             &mut self,
@@ -332,6 +351,37 @@ mod tests {
             .await?
             .rows;
         assert!(!format!("{rows:?}").contains("New request"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retry_after_unacknowledged_remote_commit_keeps_both_devices_edits() -> Result<()> {
+        let mut database = Reddb::connect("memory://").await?;
+        let mut local = LocalWorkspace::default();
+        let id = Uuid::new_v4();
+        local.data.requests.insert(id, Request::default());
+        let first = sync(&mut database, "fixture", "good passphrase", local).await?;
+        let mut remote = first.clone();
+        remote.data.variables.insert("remote".into(), "kept".into());
+        sync(&mut database, "fixture", "good passphrase", remote).await?;
+
+        let mut pending = first;
+        pending.data.requests.get_mut(&id).unwrap().name = "Local edit".into();
+        assert!(
+            sync(
+                &mut LosePublishReply(&mut database),
+                "fixture",
+                "good passphrase",
+                pending.clone(),
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(pending.data.requests[&id].name, "Local edit");
+        let recovered = sync(&mut database, "fixture", "good passphrase", pending).await?;
+        assert_eq!(recovered.data.requests[&id].name, "Local edit");
+        assert_eq!(recovered.data.variables["remote"], "kept");
+        assert_eq!(recovered.sync_bases["fixture"], recovered.data);
         Ok(())
     }
 

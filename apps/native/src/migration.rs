@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::model::{LocalWorkspace, Request};
+use crate::model::{BodyKind, HttpField, LocalWorkspace, Request, RequestAuth};
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -28,6 +28,8 @@ struct Auth {
     #[serde(rename = "type")]
     kind: String,
     token: String,
+    username: String,
+    password: String,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +39,16 @@ struct Entry {
     value: String,
     #[serde(default = "enabled")]
     enabled: bool,
+}
+
+impl From<&Entry> for HttpField {
+    fn from(entry: &Entry) -> Self {
+        Self {
+            name: entry.name.clone(),
+            value: entry.value.clone(),
+            enabled: entry.enabled,
+        }
+    }
 }
 
 fn enabled() -> bool {
@@ -202,11 +214,6 @@ fn convert(legacy: LegacyRequest, id: Uuid, collection: &Collection) -> Result<R
         legacy.proxy.is_empty() && !legacy.insecure && legacy.retry.max_attempts == 0,
         "network configuration requires the legacy client"
     );
-    ensure!(
-        !legacy.path_params.iter().any(|entry| entry.enabled),
-        "path parameter configuration requires the legacy client"
-    );
-
     let header_overridden = |name: &str| {
         legacy
             .headers
@@ -222,35 +229,39 @@ fn convert(legacy: LegacyRequest, id: Uuid, collection: &Collection) -> Result<R
         .iter()
         .filter(|entry| !header_overridden(&entry.name))
         .chain(&legacy.headers)
-        .filter(|entry| entry.enabled && !entry.name.trim().is_empty())
-        .map(|entry| format!("{}: {}", entry.name, entry.value))
+        .filter(|entry| !entry.name.trim().is_empty())
+        .map(HttpField::from)
         .collect();
     let auth = if matches!(legacy.auth.kind.as_str(), "" | "inherit") {
         &collection.auth
     } else {
         &legacy.auth
     };
-    match auth.kind.as_str() {
-        "" | "none" | "inherit" => {}
-        "bearer" if !header_overridden("authorization") => {
-            headers.push(format!("Authorization: Bearer {}", auth.token))
-        }
+    let auth = match auth.kind.as_str() {
+        "" | "none" | "inherit" => RequestAuth::None,
+        "bearer" => RequestAuth::Bearer {
+            token: auth.token.clone(),
+        },
+        "basic" => RequestAuth::Basic {
+            username: auth.username.clone(),
+            password: auth.password.clone(),
+        },
         _ => bail!("authentication configuration requires the legacy client"),
-    }
+    };
 
-    let (body, content_type) = match legacy.body.kind.as_str() {
-        "" | "none" => (String::new(), None),
-        "raw" | "text" => (legacy.body.content, Some("text/plain")),
-        "json" => (legacy.body.content, Some("application/json")),
-        "xml" => (legacy.body.content, Some("application/xml")),
+    let body_kind = match legacy.body.kind.as_str() {
+        "" | "none" => BodyKind::None,
+        "raw" | "text" => BodyKind::Raw,
+        "json" => BodyKind::Json,
+        "xml" => BodyKind::Xml,
         _ => bail!("body type requires the legacy client"),
     };
-    if let Some(content_type) = content_type
+    if body_kind == BodyKind::Raw
         && !headers
             .iter()
-            .any(|header| header.to_ascii_lowercase().starts_with("content-type:"))
+            .any(|header| header.enabled && header.name.eq_ignore_ascii_case("content-type"))
     {
-        headers.push(format!("Content-Type: {content_type}"));
+        headers.push(HttpField::new("Content-Type", "text/plain"));
     }
 
     let mut variables = collection.vars.clone();
@@ -273,14 +284,17 @@ fn convert(legacy: LegacyRequest, id: Uuid, collection: &Collection) -> Result<R
             legacy.method
         },
         url,
-        headers: headers.join("\n"),
-        body,
-        query: legacy
-            .query
+        headers,
+        body: legacy.body.content,
+        body_kind: Some(body_kind),
+        query: legacy.query.iter().map(HttpField::from).collect(),
+        path: legacy
+            .path_params
             .into_iter()
             .filter(|entry| entry.enabled)
             .map(|entry| (entry.name, entry.value))
             .collect(),
+        auth,
         variables,
         timeout_ms: legacy.timeout.unwrap_or(30_000),
         redirects: if legacy.follow_redirects.unwrap_or(true) {
@@ -323,10 +337,39 @@ mod tests {
             .next()
             .unwrap();
         assert_eq!(request.url, "http://127.0.0.1/v1");
-        assert_eq!(request.headers, "Content-Type: application/json");
+        assert_eq!(request.body_kind, Some(BodyKind::Json));
         request.name = "Edited".into();
         let retry = import(folder.path(), &imported.workspace)?;
         assert!(retry.workspace == imported.workspace);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_file_late_in_an_import_does_not_change_the_saved_workspace() -> Result<()> {
+        use crate::model::{Store, storage_path};
+
+        let project = tempfile::tempdir()?;
+        let path = storage_path(Some(project.path()))?;
+        let (mut store, mut existing) = Store::open(&path).await?;
+        existing
+            .data
+            .requests
+            .insert(Uuid::new_v4(), Request::default());
+        store.save(&existing).await?;
+
+        let export = tempfile::tempdir()?;
+        let collection = export.path().join("api");
+        fs::create_dir_all(collection.join("requests"))?;
+        fs::write(collection.join("collection.yaml"), "name: API\n")?;
+        fs::write(
+            collection.join("requests/a.yaml"),
+            "id: a\nname: First\nurl: https://example.test\n",
+        )?;
+        fs::write(collection.join("requests/b.yaml"), "id: [invalid\n")?;
+        assert!(import(export.path(), &existing).is_err());
+        drop(store);
+        let (_, reopened) = Store::open(&path).await?;
+        assert!(reopened == existing);
         Ok(())
     }
 }

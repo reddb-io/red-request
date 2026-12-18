@@ -1,3 +1,5 @@
+use std::{fs, path::Path};
+
 use aes_gcm::{
     Aes256Gcm, Key, Nonce,
     aead::{Aead, KeyInit, Payload},
@@ -21,6 +23,35 @@ pub fn random<const N: usize>() -> Result<[u8; N]> {
 
 pub fn local_key(create: bool) -> Result<Zeroizing<[u8; 32]>> {
     let entry = keyring::Entry::new("io.reddb.request", "native-master-key")?;
+    if !create {
+        return read_local_key(&entry, false);
+    }
+    let directories = directories::BaseDirs::new().context("Locate the user data directory")?;
+    let path = directories
+        .home_dir()
+        .join(".red")
+        .join("request")
+        .join("native-keyring.lock");
+    with_keyring_lock(&path, || read_local_key(&entry, true))
+}
+
+fn with_keyring_lock<T>(path: &Path, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+    fs::create_dir_all(
+        path.parent()
+            .context("Keychain lock directory is missing")?,
+    )?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .context("Open Red Request keychain lock")?;
+    lock.lock().context("Acquire Red Request keychain lock")?;
+    operation()
+}
+
+fn read_local_key(entry: &keyring::Entry, create: bool) -> Result<Zeroizing<[u8; 32]>> {
     match entry.get_password() {
         Ok(encoded) => {
             let encoded = Zeroizing::new(encoded);
@@ -96,6 +127,41 @@ mod tests {
         assert_eq!(&*decrypt(&key, &sealed, b"token")?, b"test secret");
         assert!(decrypt(&key, &sealed, b"other").is_err());
         assert!(decrypt(&[3; 32], &sealed, b"token").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_first_use_only_initializes_a_single_key() -> Result<()> {
+        use std::sync::{
+            Barrier, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let directory = tempfile::tempdir()?;
+        let lock = directory.path().join("native-keyring.lock");
+        let start = Barrier::new(2);
+        let mock_keychain = Mutex::new(None);
+        let created = AtomicUsize::new(0);
+        let results = std::thread::scope(|scope| {
+            let writer = || -> Result<[u8; 32]> {
+                start.wait();
+                with_keyring_lock(&lock, || {
+                    if let Some(key) = *mock_keychain.lock().unwrap() {
+                        return Ok(key);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    let key = random()?;
+                    *mock_keychain.lock().unwrap() = Some(key);
+                    created.fetch_add(1, Ordering::Relaxed);
+                    Ok(key)
+                })
+            };
+            let first = scope.spawn(writer);
+            let second = scope.spawn(writer);
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert_eq!(results.0?, results.1?);
+        assert_eq!(created.load(Ordering::Relaxed), 1);
         Ok(())
     }
 }

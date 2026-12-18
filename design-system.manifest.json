@@ -1,6 +1,6 @@
 {
   "consumer": "red-request",
-  "version": "v2026.11.41",
+  "version": "v2026.12.22",
   "source": "reddb-io/design-system",
   "dest": "vendor/design-system",
   "kits": ["data"],

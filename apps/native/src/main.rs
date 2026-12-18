@@ -1,10 +1,19 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod developer_console;
+mod editor;
 mod view;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context as _, Result, ensure};
+use developer_console::{DeveloperConsole, Event as DeveloperEvent, Source as DeveloperSource};
+use editor::{RequestEditor, RequestTab};
 use red_request_native::{
     cloud::{self, Database, Environment, Session},
     http::{self, Response},
@@ -12,7 +21,7 @@ use red_request_native::{
     model::{self, LocalWorkspace, Request, Store},
     secrets, sync,
 };
-use reddb_design_system_gpui::gpui::component::input::{EditorState, InputState};
+use reddb_design_system_gpui::gpui::component::{TitleBar, input::InputState};
 use reddb_design_system_gpui::gpui::*;
 use reddb_design_system_gpui::{Appearance, Density, Scheme};
 use tokio::runtime::Runtime;
@@ -21,57 +30,36 @@ use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Home,
     Requests,
     Variables,
     Cloud,
 }
 
-struct RequestEditor {
-    id: Uuid,
-    name: Entity<InputState>,
-    method: Entity<InputState>,
-    url: Entity<InputState>,
-    headers: Entity<EditorState>,
-    body: Entity<EditorState>,
-    original: Request,
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ResponseTab {
+    #[default]
+    Body,
+    Request,
+    Insights,
+    Timings,
+    Tls,
 }
 
-impl RequestEditor {
-    fn new(id: Uuid, request: &Request, window: &mut Window, cx: &mut Context<Desktop>) -> Self {
-        Self {
-            id,
-            name: cx.new(|cx| InputState::new(window, cx).default_value(request.name.as_str())),
-            method: cx.new(|cx| InputState::new(window, cx).default_value(request.method.as_str())),
-            url: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .default_value(request.url.as_str())
-                    .placeholder("https://")
-            }),
-            headers: cx.new(|cx| {
-                EditorState::new(window, cx)
-                    .folding(false)
-                    .default_value(request.headers.as_str())
-            }),
-            body: cx.new(|cx| {
-                EditorState::new(window, cx)
-                    .folding(false)
-                    .default_value(request.body.as_str())
-            }),
-            original: request.clone(),
-        }
-    }
-
-    fn request(&self, cx: &App) -> Request {
-        Request {
-            name: self.name.read(cx).value().to_string(),
-            method: self.method.read(cx).value().to_string(),
-            url: self.url.read(cx).value().to_string(),
-            headers: self.headers.read(cx).value().to_string(),
-            body: self.body.read(cx).value().to_string(),
-            ..self.original.clone()
-        }
-    }
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ResponseMode {
+    #[default]
+    Raw,
+    Tree,
+    Hex,
 }
+
+struct RequestResult {
+    request: Request,
+    result: Result<Response>,
+}
+
+actions!(red_request, [SendRequest, SaveRequest]);
 
 struct CloudConnection {
     session: Session,
@@ -82,8 +70,11 @@ struct CloudConnection {
 
 struct Desktop {
     skin: Appearance,
+    developer: DeveloperConsole,
     runtime: Arc<Runtime>,
     store: Option<Store>,
+    project: Option<PathBuf>,
+    workspace_generation: u64,
     workspace: LocalWorkspace,
     current: Option<RequestEditor>,
     collection_name: Entity<InputState>,
@@ -91,15 +82,29 @@ struct Desktop {
     variable_value: Entity<InputState>,
     secret_value: Entity<InputState>,
     passphrase: Entity<InputState>,
+    response_search: Entity<InputState>,
+    _response_field_observers: [Subscription; 3],
+    response_path: Entity<InputState>,
+    response_var_name: Entity<InputState>,
     page: Page,
+    collapsed: std::collections::BTreeSet<Uuid>,
+    sidebar_width: Pixels,
+    request_fraction: f32,
+    sidebar_divider: FocusHandle,
+    request_divider: FocusHandle,
     status: String,
     cloud_status: String,
     cloud_connection: Option<CloudConnection>,
     cloud_task: Option<Task<()>>,
     sending: Option<Uuid>,
-    response: Option<Result<Response>>,
-    response_headers: bool,
-    request_body: bool,
+    responses: BTreeMap<Uuid, RequestResult>,
+    response_tab: ResponseTab,
+    response_mode: ResponseMode,
+    tree_toggles: BTreeSet<String>,
+    response_headers_open: bool,
+    request_tab: RequestTab,
+    save_task: Option<Task<()>>,
+    _save_on_quit: Subscription,
 }
 
 impl Desktop {
@@ -107,9 +112,19 @@ impl Desktop {
         skin: Appearance,
         runtime: Arc<Runtime>,
         opened: Result<(Store, LocalWorkspace)>,
+        open_elapsed: Duration,
+        project: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut developer = DeveloperConsole::default();
+        developer.push(DeveloperEvent::operation(
+            DeveloperSource::Reddb,
+            "Open workspace",
+            "Embedded RedDB · open workspace and read rr_native_workspace",
+            open_elapsed,
+            opened.is_ok(),
+        ));
         let (store, workspace, status) = match opened {
             Ok((store, workspace)) => (Some(store), workspace, "Saved locally".into()),
             Err(error) => (
@@ -123,10 +138,24 @@ impl Desktop {
             .requests
             .first_key_value()
             .map(|(&id, request)| RequestEditor::new(id, request, window, cx));
+        let response_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search in body…"));
+        let response_path = cx.new(|cx| InputState::new(window, cx).placeholder("/data/0/id"));
+        let response_var_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Variable name"));
+        let response_field_observers = [&response_search, &response_path, &response_var_name]
+            .map(|field| cx.observe(field, |_, _, cx| cx.notify()));
+        let save_on_quit = cx.on_app_quit(|app, cx| {
+            app.flush_before_close(cx);
+            std::future::ready(())
+        });
         Self {
             skin,
+            developer,
             runtime,
             store,
+            project,
+            workspace_generation: 0,
             workspace,
             current,
             collection_name: cx
@@ -143,27 +172,55 @@ impl Desktop {
                     .masked(true)
                     .placeholder("Sync passphrase")
             }),
+            response_search,
+            _response_field_observers: response_field_observers,
+            response_path,
+            response_var_name,
             page: Page::Requests,
+            collapsed: Default::default(),
+            sidebar_width: px(256.),
+            request_fraction: 0.5,
+            sidebar_divider: cx.focus_handle(),
+            request_divider: cx.focus_handle(),
             status,
             cloud_status: String::new(),
             cloud_connection: None,
             cloud_task: None,
             sending: None,
-            response: None,
-            response_headers: false,
-            request_body: false,
+            responses: BTreeMap::new(),
+            response_tab: ResponseTab::Body,
+            response_mode: ResponseMode::Raw,
+            tree_toggles: BTreeSet::new(),
+            response_headers_open: true,
+            request_tab: RequestTab::Params,
+            save_task: None,
+            _save_on_quit: save_on_quit,
         }
     }
 
     fn persist(&mut self, next: LocalWorkspace) -> Result<()> {
         if self.workspace != next {
+            ensure!(
+                !self.workspace_is_syncing(),
+                "Wait for Cloud sync to finish before changing the workspace"
+            );
             let store = self
                 .store
-                .as_ref()
+                .as_mut()
                 .context("Local database is unavailable")?;
-            self.runtime
+            let start = Instant::now();
+            let saved = self
+                .runtime
                 .block_on(store.save(&next))
-                .context("Save workspace locally")?;
+                .context("Save workspace locally");
+            self.developer.push(DeveloperEvent::operation(
+                DeveloperSource::Reddb,
+                "Save workspace",
+                "Embedded RedDB · update rr_native_workspace",
+                start.elapsed(),
+                saved.is_ok(),
+            ));
+            saved?;
             self.workspace = next;
         }
         Ok(())
@@ -181,12 +238,47 @@ impl Desktop {
         Ok(())
     }
 
+    fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.workspace_is_syncing() {
+            return;
+        }
+        let generation = self.workspace_generation;
+        self.save_task = Some(cx.spawn(async move |owner, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
+            let _ = owner.update(cx, |app, cx| {
+                if app.workspace_generation == generation {
+                    if let Err(error) = app.save_editor(cx) {
+                        app.report(Err(error), cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+    }
+
     fn report(&mut self, result: Result<()>, cx: &mut Context<Self>) {
         self.status = match result {
             Ok(()) => "Saved locally".into(),
             Err(error) => format!("{error:#}"),
         };
         cx.notify();
+    }
+
+    fn workspace_is_syncing(&self) -> bool {
+        self.cloud_task.is_some() && self.cloud_connection.is_some()
+    }
+
+    fn flush_before_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let result = self.save_editor(cx);
+        let saved = result.is_ok();
+        if !saved {
+            self.report(result, cx);
+        }
+        saved
     }
 
     fn select(&mut self, request: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
@@ -205,7 +297,91 @@ impl Desktop {
                 .get(&id)
                 .map(|value| RequestEditor::new(id, value, window, cx))
         });
-        self.response = None;
+        self.response_search
+            .update(cx, |field, cx| field.set_value("", window, cx));
+        self.response_path
+            .update(cx, |field, cx| field.set_value("", window, cx));
+        self.tree_toggles.clear();
+    }
+
+    fn choose_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cloud_task.is_some() {
+            return;
+        }
+        let chooser = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open Red Request project".into()),
+        });
+        let generation = self.workspace_generation;
+        cx.spawn_in(window, async move |owner, cx| {
+            let result = chooser
+                .await
+                .context("Project selection was interrupted")
+                .and_then(|result| result);
+            let _ = owner.update_in(cx, |app, window, cx| {
+                if app.workspace_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(Some(paths)) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            let opened = app.switch_project(Some(path), window, cx);
+                            app.report(opened, cx);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => app.report(Err(error), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn switch_project(
+        &mut self,
+        project: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        ensure!(
+            self.cloud_task.is_none(),
+            "Wait for the Cloud operation to finish"
+        );
+        if self.store.is_some() && self.project == project {
+            return Ok(());
+        }
+        self.save_editor(cx)?;
+        let start = Instant::now();
+        let opened = self.runtime.block_on(open_workspace(project.as_deref()));
+        self.developer.push(DeveloperEvent::operation(
+            DeveloperSource::Reddb,
+            "Open workspace",
+            "Embedded RedDB · open workspace and read rr_native_workspace",
+            start.elapsed(),
+            opened.is_ok(),
+        ));
+        let (store, workspace) = opened?;
+        self.save_task = None;
+        self.store = Some(store);
+        self.workspace = workspace;
+        self.project = project;
+        self.workspace_generation += 1;
+        self.cloud_connection = None;
+        self.cloud_status.clear();
+        self.responses.clear();
+        self.collapsed.clear();
+        self.sending = None;
+        self.passphrase
+            .update(cx, |field, cx| field.set_value("", window, cx));
+        self.load_editor(
+            self.workspace.data.requests.keys().next().copied(),
+            window,
+            cx,
+        );
+        self.page = Page::Requests;
+        Ok(())
     }
 
     fn add_request(
@@ -232,6 +408,32 @@ impl Desktop {
         self.report(result, cx);
     }
 
+    fn confirm_remove_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.current else { return };
+        let id = editor.id;
+        let generation = self.workspace_generation;
+        let name = editor.name.read(cx).value();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Delete request?",
+            Some(&name),
+            &["Delete", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |owner, cx| {
+            if answer.await == Ok(0) {
+                let _ = owner.update_in(cx, |app, window, cx| {
+                    if app.workspace_generation == generation
+                        && app.current.as_ref().is_some_and(|editor| editor.id == id)
+                    {
+                        app.remove_request(window, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     fn remove_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.current.as_ref().map(|editor| editor.id) else {
             return;
@@ -240,6 +442,7 @@ impl Desktop {
         next.data.requests.remove(&id);
         let result = self.persist(next);
         if result.is_ok() {
+            self.responses.remove(&id);
             self.load_editor(
                 self.workspace.data.requests.keys().next().copied(),
                 window,
@@ -265,6 +468,7 @@ impl Desktop {
     }
 
     fn import_yaml(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let generation = self.workspace_generation;
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -277,7 +481,7 @@ impl Desktop {
                 .context("Import selection was interrupted")
                 .and_then(|result| result);
             let _ = owner.update_in(cx, |app, window, cx| {
-                if app.cloud_task.is_some() {
+                if app.cloud_task.is_some() || app.workspace_generation != generation {
                     return;
                 }
                 let result = (|| {
@@ -366,9 +570,13 @@ impl Desktop {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending.is_some() || self.current.is_none() {
+        if self.sending.is_some()
+            || self.current.is_none()
+            || (self.cloud_task.is_some() && self.cloud_connection.is_some())
+        {
             return;
         }
+        let start = Instant::now();
         let result = self.save_editor(cx);
         if result.is_err() {
             self.report(result, cx);
@@ -376,7 +584,9 @@ impl Desktop {
         }
         let editor = self.current.as_ref().expect("active request");
         let request = editor.request(cx);
+        let sent = request.clone();
         let id = editor.id;
+        let generation = self.workspace_generation;
         let mut variables = self.workspace.data.variables.clone();
         let sealed = self.workspace.data.secrets.clone();
         let task = self.runtime.spawn(async move {
@@ -390,16 +600,30 @@ impl Desktop {
             http::send(request, variables).await
         });
         self.sending = Some(id);
-        self.response = None;
+        self.responses.remove(&id);
+        self.response_path
+            .update(cx, |field, cx| field.set_value("", window, cx));
+        self.tree_toggles.clear();
         cx.spawn_in(window, async move |owner, cx| {
             let result = task
                 .await
                 .context("Request task stopped")
                 .and_then(|result| result);
             let _ = owner.update_in(cx, |app, _, cx| {
+                if app.workspace_generation != generation {
+                    return;
+                }
                 app.sending = None;
-                if app.current.as_ref().is_some_and(|editor| editor.id == id) {
-                    app.response = Some(result);
+                app.developer
+                    .push(DeveloperEvent::http(&sent.method, &result, start.elapsed()));
+                if app.workspace.data.requests.contains_key(&id) {
+                    app.responses.insert(
+                        id,
+                        RequestResult {
+                            request: sent,
+                            result,
+                        },
+                    );
                 }
                 cx.notify();
             });
@@ -414,6 +638,7 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let start = Instant::now();
         let (browser, browser_url) = tokio::sync::oneshot::channel();
         let task = self.runtime.spawn(async move {
             let session = cloud::sign_in(environment, |url| {
@@ -437,6 +662,13 @@ impl Desktop {
                 .and_then(|result| result);
             let _ = owner.update_in(cx, |app, _, cx| {
                 app.cloud_task = None;
+                app.developer.push(DeveloperEvent::operation(
+                    DeveloperSource::Reddb,
+                    "Cloud sign-in",
+                    "RedDB Cloud · authorize and list available databases",
+                    start.elapsed(),
+                    result.is_ok(),
+                ));
                 match result {
                     Ok((session, databases)) => {
                         app.cloud_status = if databases.is_empty() {
@@ -486,6 +718,7 @@ impl Desktop {
             return;
         }
         let snapshot = self.workspace.clone();
+        let start = Instant::now();
         let session = connection.session.clone();
         let sync_key = passphrase.clone();
         let task = self.runtime.spawn(async move {
@@ -519,6 +752,13 @@ impl Desktop {
                     }
                     Ok(())
                 });
+                app.developer.push(DeveloperEvent::operation(
+                    DeveloperSource::Reddb,
+                    "Cloud sync",
+                    "RedDB Cloud · synchronize encrypted workspace",
+                    start.elapsed(),
+                    result.is_ok(),
+                ));
                 match result {
                     Ok(()) => {
                         app.cloud_status = "Workspace synced".into();
@@ -548,6 +788,13 @@ impl Drop for AbortOnDrop {
     }
 }
 
+async fn open_workspace(project: Option<&std::path::Path>) -> Result<(Store, LocalWorkspace)> {
+    let path = model::storage_path(project)?;
+    Store::open(&path)
+        .await
+        .with_context(|| format!("Open {}", path.display()))
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     ensure!(args.len() <= 1, "Usage: red-request [project-directory]");
@@ -557,14 +804,17 @@ fn main() -> Result<()> {
             .enable_all()
             .build()?,
     );
-    let opened = runtime.block_on(async {
-        let path = model::storage_path(project.as_deref())?;
-        let store = Store::open(&path).await?;
-        let workspace = store.load().await?;
-        Ok((store, workspace))
-    });
+    let start = Instant::now();
+    let opened = runtime.block_on(open_workspace(project.as_deref()));
+    let open_elapsed = start.elapsed();
     reddb_design_system_gpui::run(Scheme::Dark, move |cx, skin| {
         let skin = skin.region(Some(Density::Tiny));
+        cx.bind_keys([
+            KeyBinding::new("ctrl-enter", SendRequest, None),
+            KeyBinding::new("cmd-enter", SendRequest, None),
+            KeyBinding::new("ctrl-s", SaveRequest, None),
+            KeyBinding::new("cmd-s", SaveRequest, None),
+        ]);
         let bounds = Bounds::centered(None, size(px(1170.), px(820.)), cx);
         if let Err(error) = reddb_design_system_gpui::gpui::open_window(
             WindowOptions {
@@ -572,24 +822,19 @@ fn main() -> Result<()> {
                 window_min_size: Some(size(px(760.), px(620.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Red Request".into()),
-                    ..Default::default()
+                    ..TitleBar::title_bar_options()
                 }),
-                ..Default::default()
+                ..TitleBar::window_options()
             },
             cx,
             |window, cx| {
-                let desktop = cx.new(|cx| Desktop::new(skin, runtime, opened, window, cx));
+                let desktop = cx.new(|cx| {
+                    Desktop::new(skin, runtime, opened, open_elapsed, project, window, cx)
+                });
                 let owner = desktop.downgrade();
                 window.on_window_should_close(cx, move |_, cx| {
                     owner
-                        .update(cx, |app, cx| {
-                            let result = app.save_editor(cx);
-                            let saved = result.is_ok();
-                            if !saved {
-                                app.report(result, cx);
-                            }
-                            saved
-                        })
+                        .update(cx, |app, cx| app.flush_before_close(cx))
                         .unwrap_or(true)
                 });
                 desktop
