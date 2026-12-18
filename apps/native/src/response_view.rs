@@ -11,8 +11,8 @@ use reddb_design_system_gpui::{
         EmptyStateSize, StatusIndicator, TabItem, Tabs, TabsVariant, ToggleGroup,
         ToggleGroupVariant, ToggleOption, Tone,
     },
-    data::JsonTree,
-    gpui::{component::tooltip::Tooltip, prelude::FluentBuilder as _, *},
+    data::{JsonTree, KeyValueRow, KeyValueTable},
+    gpui::{prelude::FluentBuilder as _, *},
 };
 
 const DISPLAY_LIMIT: usize = 1_000;
@@ -213,38 +213,24 @@ impl Desktop {
         let t = self.tones();
         let mut entries: Vec<_> = response.headers.iter().collect();
         entries.sort_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
-        let count = entries.len();
-        // One-line rows of exactly `table_row`, like the DS table; a long value is
-        // truncated and shown whole in a tooltip, so the list never cuts a row.
-        let rows = entries
-            .into_iter()
-            .enumerate()
-            .map(|(index, (name, value))| {
-                let value: SharedString = String::from_utf8_lossy(value.as_bytes())
-                    .into_owned()
-                    .into();
-                let tip = value.clone();
-                div()
-                    .id(("response-header", index))
-                    .h(px(t.sp.row_xs))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(t.sp.gap_lg))
-                    .px(px(t.sp.inset_sm))
-                    .when(index + 1 < count, |row| {
-                        row.border_b_1().border_color(t.border)
-                    })
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .child(
-                        self.code_text(name.as_str().to_owned())
-                            .w(relative(0.36))
-                            .flex_none()
-                            .truncate()
-                            .text_color(t.muted),
-                    )
-                    .child(self.code_text(value).flex_1().min_w_0().truncate())
-            });
+        // The DS read-only inspector: row-xs rows in the Code role, a long value
+        // truncated with its full text in a tooltip.
+        let table = KeyValueTable::new(&self.skin, "response-headers-rows", "Response headers")
+            .header_hidden(true)
+            .mono(true)
+            .mono_keys(true)
+            .rows(
+                entries
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (name, value))| {
+                        KeyValueRow::new(
+                            index.to_string(),
+                            name.as_str().to_owned(),
+                            String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                        )
+                    }),
+            );
         Disclosure::new(
             &self.skin,
             "response-headers",
@@ -261,7 +247,7 @@ impl Desktop {
                 .id("response-headers-table")
                 .max_h(px(t.sp.row_xs) * 8.)
                 .overflow_y_scroll()
-                .children(rows),
+                .child(table),
         )
     }
 
