@@ -8,8 +8,9 @@ use reddb_design_system_gpui::{
     Appearance, ButtonStyle, ControlSize, TextRole,
     app::{ListRow, SidebarPanel, SidebarRailItem, SplitView},
     base::{
-        Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow, IconButton, Navbar,
-        TabItem, Tabs, Text, WindowControlAction, WindowControls, perform_window_action,
+        Badge, BadgeSize, Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow,
+        IconButton, Navbar, TabItem, Tabs, Text, WindowControlAction, WindowControls,
+        perform_window_action,
     },
     gpui::{
         component::{
@@ -35,7 +36,7 @@ use super::{
     Desktop, Environment, Page, Request, SaveRequest, SendRequest,
     editor::{AuthMode, FieldList, RequestEditor, RequestTab},
 };
-use crate::tones::Tones;
+use crate::tones::{Tones, method_series};
 
 const HTTP_METHODS: &[(&str, &str)] = &[
     ("GET", "GET"),
@@ -192,6 +193,13 @@ impl Desktop {
             },
             cx,
         )
+    }
+
+    /// An HTTP method tag: the DS xs Badge in the method's series colour.
+    fn method_badge(&self, id: impl Into<ElementId>, method: &str) -> Badge {
+        Badge::new(&self.skin, id, method.to_owned())
+            .size(BadgeSize::Xs)
+            .when_some(method_series(method), |badge, series| badge.series(series))
     }
 
     fn project_name(&self) -> String {
@@ -393,10 +401,10 @@ impl Desktop {
         )
         .selected(selected)
         .leading(
-            self.code_text(method.to_owned())
+            div()
                 .w(px(t.sp.section_gap + t.sp.gap_lg))
-                .whitespace_nowrap()
-                .text_color(t.method(method)),
+                .flex()
+                .child(self.method_badge(SharedString::from(format!("method-{id}")), method)),
         )
         .when(!busy, |row| {
             row.on_click(cx.listener(move |app, _, window, cx| app.select(Some(id), window, cx)))
@@ -1001,13 +1009,7 @@ impl Desktop {
                     .items_center()
                     .gap(px(t.sp.gap_lg))
                     .flex_wrap()
-                    .child(
-                        div()
-                            .text_size(t.caption)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.method(&request.method))
-                            .child(request.method.clone()),
-                    )
+                    .child(self.method_badge("summary-method", &request.method))
                     .child(self.quiet("Configured request")),
             )
             .child(self.quiet(request.name.clone()))

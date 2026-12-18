@@ -1,5 +1,5 @@
 use super::Tone;
-use crate::{Appearance, TextRole, tokens::FeedbackColors, TypeRole as _};
+use crate::{Appearance, SeriesRole, TextRole, specs::badge as badge_spec, tokens::FeedbackColors, TypeRole as _};
 use gpui::{
     App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -139,6 +139,11 @@ pub enum BadgeVariant {
     Outline,
 }
 
+/// A Badge's size, relative to Density: `Sm` is the everyday chip, `Xs` a
+/// dense inline tag (an HTTP method in a request list), `Md` and `Lg` sit
+/// beside controls of the same size. The shared Spec owns their geometry.
+pub type BadgeSize = badge_spec::Size;
+
 /// A compact, non-interactive text chip with RedDB feedback roles.
 #[derive(IntoElement)]
 pub struct Badge {
@@ -147,6 +152,8 @@ pub struct Badge {
     label: SharedString,
     tone: Tone,
     variant: BadgeVariant,
+    size: BadgeSize,
+    series: Option<SeriesRole>,
 }
 
 impl Badge {
@@ -162,7 +169,22 @@ impl Badge {
             label: label.into(),
             tone: Tone::Neutral,
             variant: BadgeVariant::Tinted,
+            size: BadgeSize::Sm,
+            series: None,
         }
+    }
+
+    /// Sets the size: `Xs`, `Sm` (default), `Md` or `Lg`.
+    pub fn size(mut self, size: BadgeSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Draws the badge in a categorical series colour instead of its tone's,
+    /// for a badge that names a kind (an HTTP method) rather than a status.
+    pub fn series(mut self, series: SeriesRole) -> Self {
+        self.series = Some(series);
+        self
     }
 
     /// Sets what the message means.
@@ -185,9 +207,21 @@ impl RenderOnce for Badge {
         let colors = colors(appearance, self.tone);
         let foreground = colors.foreground.gpui();
         let transparent = transparent_black();
-        let (surface, ink, border) = match self.variant {
-            BadgeVariant::Tinted => (colors.surface.gpui(), foreground, transparent),
-            BadgeVariant::Filled => {
+        let (surface, ink, border) = match (self.series, self.variant) {
+            (Some(series), variant) => {
+                let hue = appearance.series_color(series).gpui();
+                match variant {
+                    BadgeVariant::Tinted => {
+                        let mut tint = hue;
+                        tint.a *= 0.15;
+                        (tint, hue, transparent)
+                    }
+                    BadgeVariant::Filled => (hue, palette.canvas.gpui(), transparent),
+                    BadgeVariant::Outline => (transparent, hue, hue),
+                }
+            }
+            (None, BadgeVariant::Tinted) => (colors.surface.gpui(), foreground, transparent),
+            (None, BadgeVariant::Filled) => {
                 let on_fill = if matches!(self.tone, Tone::Neutral) {
                     palette.canvas
                 } else {
@@ -198,25 +232,28 @@ impl RenderOnce for Badge {
                 };
                 (foreground, on_fill.gpui(), transparent)
             }
-            BadgeVariant::Outline => (transparent, foreground, colors.border.gpui()),
+            (None, BadgeVariant::Outline) => (transparent, foreground, colors.border.gpui()),
         };
-        div()
+        // The Spec owns the row, the edge, the radius, the type role and every
+        // size's height and inline padding, the same as the web recipe.
+        let slots = badge_spec::resolve(badge_spec::Props { size: self.size });
+        let role = match self.size {
+            BadgeSize::Md | BadgeSize::Lg => appearance.label_role(),
+            BadgeSize::Sm | BadgeSize::Xs => TextRole::Caption,
+        };
+        slots
+            .root
+            .apply(div(), appearance)
             .id(self.id)
             .test_support()
             .role(Role::Label)
             .aria_label(self.label.clone())
             .flex_none()
-            .flex()
-            .items_center()
-            .rounded(appearance.radius())
-            .border_1()
             .border_color(border)
             .bg(surface)
             .text_color(ink)
-            .px(appearance.spatial().gap_md())
-            .py(px(2.))
             .font_family(appearance.sans_family())
-            .type_role_tight(appearance, TextRole::Caption)
+            .type_role_tight(appearance, role)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
             .child(self.label)

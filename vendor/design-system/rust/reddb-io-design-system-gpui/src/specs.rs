@@ -13,8 +13,8 @@ use gpui_kit::{AnyElement, Div, ElementId, FontWeight, IntoElement as _, Pixels,
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecAlign { Stretch, Start, Center, End, Baseline }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecJustify { Start, Center, End, Between }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecGap { None, GlyphCaption, GlyphLabel, Sm, Md, Lg, LayoutSm, LayoutMd, LayoutLg, Section }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecPadding { None, Sm, Md, Lg, Section }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecMinHeight { ControlSm, ControlMd, ControlLg, TargetMin }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecPadding { None, GapSm, GapMd, Sm, Md, Lg, Section }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecMinHeight { ControlXs, ControlSm, ControlMd, ControlLg, TargetMin }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecMinWidth { Zero, TargetMin }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecRadius { None, Sm, Md, Lg, Full }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecSurface { Transparent, Base, Raised, Sunken, Overlay, Primary, Muted }
@@ -69,6 +69,8 @@ impl SpecSlot {
         let s = a.spatial();
         match p {
             SpecPadding::None => px(0.),
+            SpecPadding::GapSm => s.gap_sm(),
+            SpecPadding::GapMd => s.gap_md(),
             SpecPadding::Sm => s.inset_sm(),
             SpecPadding::Md => s.inset_md(),
             SpecPadding::Lg => s.inset_lg(),
@@ -110,6 +112,7 @@ impl SpecSlot {
         if let Some(pad) = self.padding_y { el = el.py(Self::resolve_padding(pad, a)); }
         if let Some(mh) = self.min_height {
             let h = match mh {
+                SpecMinHeight::ControlXs => s.control_height_xs(),
                 SpecMinHeight::ControlSm => s.control_height_sm(),
                 SpecMinHeight::ControlMd => s.control_height_md(),
                 SpecMinHeight::ControlLg => s.control_height_lg(),
@@ -574,16 +577,17 @@ pub mod badge {
     }
 
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-    pub enum Variant {
-        Filled,
-        Outline,
+    pub enum Size {
+        Lg,
+        Md,
         #[default]
-        Tinted,
+        Sm,
+        Xs,
     }
 
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     pub struct Props {
-        pub variant: Variant,
+        pub size: Size,
     }
 
     pub fn resolve(props: Props) -> Slots {
@@ -591,26 +595,32 @@ pub mod badge {
         slots.root.direction = Some(SpecDirection::Row);
         slots.root.align = Some(SpecAlign::Center);
         slots.root.justify = Some(SpecJustify::Center);
-        slots.root.gap = Some(SpecGap::Sm);
-        slots.root.padding_x = Some(SpecPadding::Sm);
-        slots.root.radius = Some(SpecRadius::Full);
+        slots.root.gap = Some(SpecGap::GlyphCaption);
+        slots.root.radius = Some(SpecRadius::Md);
+        slots.root.border = Some(SpecBorder::Transparent);
         slots.root.type_role = Some(SpecTypeRole::Caption);
         slots.root.weight = Some(SpecWeight::Medium);
-        match props.variant {
-            Variant::Filled => {
-                slots.root.surface = Some(SpecSurface::Primary);
-                slots.root.border = Some(SpecBorder::Transparent);
-                slots.root.text = Some(SpecText::OnPrimary);
+        match props.size {
+            Size::Lg => {
+                slots.root.gap = Some(SpecGap::GlyphLabel);
+                slots.root.padding_x = Some(SpecPadding::Md);
+                slots.root.min_height = Some(SpecMinHeight::ControlMd);
+                slots.root.type_role = Some(SpecTypeRole::Label);
             }
-            Variant::Outline => {
-                slots.root.surface = Some(SpecSurface::Transparent);
-                slots.root.border = Some(SpecBorder::ControlEdge);
-                slots.root.text = Some(SpecText::Foreground);
+            Size::Md => {
+                slots.root.gap = Some(SpecGap::GlyphLabel);
+                slots.root.padding_x = Some(SpecPadding::Sm);
+                slots.root.min_height = Some(SpecMinHeight::ControlSm);
+                slots.root.type_role = Some(SpecTypeRole::Label);
             }
-            Variant::Tinted => {
-                slots.root.surface = Some(SpecSurface::Muted);
-                slots.root.border = Some(SpecBorder::Transparent);
-                slots.root.text = Some(SpecText::Foreground);
+            Size::Sm => {
+                slots.root.padding_x = Some(SpecPadding::GapMd);
+                slots.root.min_height = Some(SpecMinHeight::ControlXs);
+            }
+            Size::Xs => {
+                slots.root.padding_x = Some(SpecPadding::GapSm);
+                slots.root.min_height = Some(SpecMinHeight::ControlXs);
+                slots.root.radius = Some(SpecRadius::Sm);
             }
         }
         slots

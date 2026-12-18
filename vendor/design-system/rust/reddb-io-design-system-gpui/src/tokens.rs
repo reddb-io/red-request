@@ -215,6 +215,10 @@ pub(crate) struct ChoiceSpacing {
 /// resolved 1:1 with Web CSS (`tokens-ir.json`) in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 pub struct SpatialRoles {
+    /// The xs size step: a painted height for tags and dense inline parts, not a pointer target.
+    /// A delivery older than the role reads 0 and takes its introduced size.
+    #[serde(default)]
+    pub control_height_xs: f32,
     pub control_height_sm: f32,
     pub control_height_md: f32,
     pub control_height_lg: f32,
@@ -244,6 +248,7 @@ pub struct SpatialRoles {
 }
 
 impl SpatialRoles {
+    #[inline] pub fn control_height_xs(self) -> Pixels { px(self.control_height_xs) }
     #[inline] pub fn control_height_sm(self) -> Pixels { px(self.control_height_sm) }
     #[inline] pub fn control_height_md(self) -> Pixels { px(self.control_height_md) }
     #[inline] pub fn control_height_lg(self) -> Pixels { px(self.control_height_lg) }
@@ -678,7 +683,11 @@ impl Tokens {
     /// All 20 canonical Density spatial roles, 1:1 with Web CSS.
     pub fn spatial_roles(&self, density: Density) -> SpatialRoles {
         if let Some(roles) = &self.spatial_roles {
-            return roles.get(density);
+            let mut roles = roles.get(density);
+            if roles.control_height_xs == 0. {
+                roles.control_height_xs = introduced_control_height_xs(density);
+            }
+            return roles;
         }
         let s = self.spacing(density);
         let choice = self.choice_spacing(density);
@@ -692,6 +701,7 @@ impl Tokens {
             Density::Spacious => (28., 12., 48.),
         };
         SpatialRoles {
+            control_height_xs: introduced_control_height_xs(density),
             control_height_sm: small.as_f32(),
             control_height_md: s.row,
             control_height_lg: large.as_f32(),
@@ -790,5 +800,15 @@ mod tests {
             Density::ALL.map(|density| tokens.spatial_roles(density).section_gap),
             [40., 48., 64., 96.]
         );
+    }
+}
+
+/// The xs control height each stop shipped with, for a delivery older than the role.
+fn introduced_control_height_xs(density: Density) -> f32 {
+    match density {
+        Density::Tiny => 16.,
+        Density::Compact => 18.,
+        Density::Comfortable => 20.,
+        Density::Spacious => 24.,
     }
 }

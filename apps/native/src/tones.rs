@@ -15,10 +15,6 @@ pub struct Tones {
     pub ink: Hsla,
     pub muted: Hsla,
     pub faint: Hsla,
-    pub positive: Hsla,
-    pub caution: Hsla,
-    pub info: Hsla,
-    pub danger: Hsla,
     /// Spacing, insets, control heights and icon sizes of the current density.
     pub sp: SpatialRoles,
     pub caption: Pixels,
@@ -36,23 +32,8 @@ impl Tones {
             ink: palette.ink.gpui(),
             muted,
             faint: muted.opacity(0.72),
-            positive: palette.success.gpui(),
-            caution: appearance.series_color(SeriesRole::Two).gpui(),
-            info: appearance.series_color(SeriesRole::One).gpui(),
-            danger: palette.danger.gpui(),
             sp: appearance.spatial(),
             caption: appearance.text_size(TextRole::Caption),
-        }
-    }
-
-    /// Colour for an HTTP method badge.
-    pub fn method(self, method: &str) -> Hsla {
-        match method {
-            "GET" => self.positive,
-            "POST" => self.caution,
-            "PUT" | "PATCH" => self.info,
-            "DELETE" => self.danger,
-            _ => self.muted,
         }
     }
 
@@ -64,5 +45,41 @@ impl Tones {
     /// Width of a narrow column that holds one small control.
     pub fn slot(self) -> Pixels {
         px(self.sp.target_min)
+    }
+}
+
+/// The DS series colour for an HTTP method tag; `None` keeps the neutral badge.
+pub fn method_series(method: &str) -> Option<SeriesRole> {
+    Some(match method {
+        "GET" => SeriesRole::Three,
+        "POST" => SeriesRole::Two,
+        "PUT" => SeriesRole::One,
+        "PATCH" => SeriesRole::Four,
+        "DELETE" => SeriesRole::Highlight,
+        "HEAD" => SeriesRole::Five,
+        "OPTIONS" => SeriesRole::Six,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::method_series;
+
+    #[test]
+    fn standard_methods_get_distinct_series_and_others_stay_neutral() {
+        let methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+        let series: Vec<_> = methods
+            .iter()
+            .map(|method| method_series(method).expect("standard method"))
+            .collect();
+        for (index, role) in series.iter().enumerate() {
+            assert!(
+                !series[..index].contains(role),
+                "{} reuses a colour",
+                methods[index]
+            );
+        }
+        assert!(method_series("PROPFIND").is_none());
     }
 }
