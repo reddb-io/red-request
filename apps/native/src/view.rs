@@ -215,12 +215,12 @@ impl Desktop {
         let a = &self.skin;
         let locked = busy || self.store.is_none();
         let header = div()
+            .h(t.pane_header())
             .flex()
             .flex_none()
             .items_center()
             .gap(px(t.sp.gap_lg))
             .px(px(t.sp.inset_md))
-            .py(px(t.sp.inset_sm))
             .child(
                 div().min_w_0().flex_1().child(
                     Text::new(a, self.project_name())
@@ -548,55 +548,38 @@ impl Desktop {
             .iter()
             .map(|(method, label)| (method.to_string(), *label))
             .collect::<Vec<_>>();
+        // Three standard controls side by side, so the row is exactly one control
+        // high and lines up with the send button; no wrapper border adds pixels.
         let address = div()
+            .h(t.control_height())
             .flex()
+            .flex_none()
             .items_center()
-            .gap(px(t.sp.gap_lg))
+            .gap(px(t.sp.gap_md))
             .px(px(t.sp.inset_md))
-            .pb(px(t.sp.inset_sm))
+            .mb(px(t.sp.inset_sm))
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.control)
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(px(t.sp.inset_sm))
-                            .text_size(t.caption)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.muted)
-                            .child("HTTP"),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .border_l_1()
-                            .border_r_1()
-                            .border_color(t.border)
-                            .child(self.choice(
-                                "http-method",
-                                "HTTP method",
-                                editor.method.clone(),
-                                &methods,
-                                busy,
-                                cx,
-                                |editor, method| editor.method = method,
-                            )),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            self.product_field("request-url", &editor.url, "Request URL")
-                                .disabled(busy)
-                                .border_0()
-                                .bg(t.control),
-                        ),
-                    ),
+                self.skin
+                    .text(TextRole::Caption)
+                    .flex_none()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.muted)
+                    .child("HTTP"),
+            )
+            .child(self.choice(
+                "http-method",
+                "HTTP method",
+                editor.method.clone(),
+                &methods,
+                busy,
+                cx,
+                |editor, method| editor.method = method,
+            ))
+            .child(
+                div().flex_1().min_w_0().child(
+                    self.product_field("request-url", &editor.url, "Request URL")
+                        .disabled(busy),
+                ),
             )
             .child(
                 IconButton::new(
@@ -697,12 +680,12 @@ impl Desktop {
         panel
             .child(
                 div()
+                    .h(t.pane_header())
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(px(t.sp.gap_lg))
                     .px(px(t.sp.inset_md))
-                    .py(px(t.sp.inset_sm))
                     .child(
                         div().flex_1().min_w_0().child(
                             self.product_field("request-name", &editor.name, "Request name")
@@ -760,34 +743,51 @@ impl Desktop {
             FieldList::Query => ("QUERY PARAMETERS", "add-query-param", "+ Add parameter"),
             FieldList::Headers => ("REQUEST HEADERS", "add-header", "+ Add header"),
         };
+        // Same geometry as the DS table: a sunken Caption-medium heading and
+        // one-line rows of exactly `table_row`, borders included. Heading text is
+        // inset like the field text so both columns line up to the pixel.
+        let heading = |label: &'static str| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .pl(self.skin.control_inset())
+                .truncate()
+                .child(label)
+        };
         let mut table = div()
             .flex()
             .flex_col()
-            .rounded_md()
+            .overflow_hidden()
+            .rounded(self.skin.radius())
             .border_1()
             .border_color(t.border)
             .child(
                 div()
+                    .h(t.row())
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(t.sp.gap_md))
-                    .h(t.control_height())
                     .px(px(t.sp.gap_md))
-                    .bg(t.control)
+                    .bg(t.sunken)
+                    .text_size(t.caption)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.ink)
                     .child(div().w(t.slot()).flex_none())
-                    .child(section_label(&self.skin, "NAME").flex_1())
-                    .child(section_label(&self.skin, "VALUE").flex_1())
+                    .child(heading("Name"))
+                    .child(heading("Value"))
                     .child(div().w(t.slot()).flex_none()),
             );
         for field in editor.fields(group) {
             let id = field.id;
             table = table.child(
                 div()
+                    .h(t.row())
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(t.sp.gap_md))
                     .px(px(t.sp.gap_md))
-                    .py(px(1.))
                     .border_t_1()
                     .border_color(t.border)
                     .child(
@@ -855,7 +855,13 @@ impl Desktop {
             .child(
                 table.child(
                     div()
+                        .h(t.row())
                         .flex()
+                        .flex_none()
+                        .items_center()
+                        .px(px(t.sp.gap_md))
+                        .border_t_1()
+                        .border_color(t.border)
                         .child(self.command(add_id, add_label).disabled(busy).on_click(
                             cx.listener(move |app, _, window, cx| {
                                 if let Some(editor) =
@@ -887,23 +893,15 @@ impl Desktop {
             .flex_col()
             .gap(px(t.sp.gap_lg))
             .child(section_label(&self.skin, "AUTHENTICATION"))
-            .child(
-                div()
-                    .self_start()
-                    .rounded_md()
-                    .bg(t.control)
-                    .border_1()
-                    .border_color(t.border)
-                    .child(self.choice(
-                        "auth-mode",
-                        "Authentication type",
-                        editor.auth_mode,
-                        AUTH_MODES,
-                        busy,
-                        cx,
-                        |editor, mode| editor.auth_mode = mode,
-                    )),
-            )
+            .child(div().self_start().child(self.choice(
+                "auth-mode",
+                "Authentication type",
+                editor.auth_mode,
+                AUTH_MODES,
+                busy,
+                cx,
+                |editor, mode| editor.auth_mode = mode,
+            )))
             .when(editor.auth_mode == AuthMode::Bearer, |panel| {
                 panel.child(
                     self.product_field("bearer-token", &editor.auth_token, "Bearer token")
@@ -944,22 +942,15 @@ impl Desktop {
                     .items_center()
                     .justify_between()
                     .gap(px(t.sp.gap_lg))
-                    .child(
-                        div()
-                            .rounded_md()
-                            .bg(t.control)
-                            .border_1()
-                            .border_color(t.border)
-                            .child(self.choice(
-                                "body-kind",
-                                "Body type",
-                                editor.body_kind,
-                                BODY_TYPES,
-                                busy,
-                                cx,
-                                |editor, mode| editor.body_kind = mode,
-                            )),
-                    )
+                    .child(div().child(self.choice(
+                        "body-kind",
+                        "Body type",
+                        editor.body_kind,
+                        BODY_TYPES,
+                        busy,
+                        cx,
+                        |editor, mode| editor.body_kind = mode,
+                    )))
                     .when(editor.body_kind == BodyKind::Json, |bar| {
                         bar.child(
                             self.command("format-json", "Format JSON")

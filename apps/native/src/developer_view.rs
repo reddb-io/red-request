@@ -16,7 +16,7 @@ impl Desktop {
             .filter(|entry| entry.event.level == Level::Error)
             .count();
         let mut bar = div()
-            .h(t.control_height())
+            .h(t.row())
             .flex()
             .flex_none()
             .items_center()
@@ -178,7 +178,7 @@ impl Desktop {
                         .items_center()
                         .gap(px(t.sp.gap_lg))
                         .px(px(t.sp.inset_sm))
-                        .h(t.control_height())
+                        .h(t.row())
                         .border_b_1()
                         .border_color(t.border)
                         .child(self.quiet(entry.event.source.label()).flex_none())

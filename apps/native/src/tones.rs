@@ -10,6 +10,8 @@ use reddb_design_system_gpui::{Appearance, SeriesRole, SpatialRoles, TextRole};
 pub struct Tones {
     pub canvas: Hsla,
     pub pane: Hsla,
+    /// Header band of a table, the DS `sunken` surface.
+    pub sunken: Hsla,
     pub control: Hsla,
     pub border: Hsla,
     pub ink: Hsla,
@@ -27,6 +29,7 @@ impl Tones {
         Self {
             canvas: palette.canvas.gpui(),
             pane: palette.raised.gpui(),
+            sunken: palette.sunken.gpui(),
             control: palette.selected.gpui(),
             border: palette.border.gpui(),
             ink: palette.ink.gpui(),
@@ -40,6 +43,18 @@ impl Tones {
     /// Height of a standard control at the current density.
     pub fn control_height(self) -> Pixels {
         px(self.sp.control_height_md)
+    }
+
+    /// Height of every pane header (sidebar, request, response): one standard
+    /// control plus the small inset above and below, so the three headers align.
+    pub fn pane_header(self) -> Pixels {
+        px(self.sp.control_height_md + 2. * self.sp.inset_sm)
+    }
+
+    /// Height of a one-line row or strip: the DS table row at this density.
+    /// Borders are inside it, so the pitch is exactly this value.
+    pub fn row(self) -> Pixels {
+        px(self.sp.table_row)
     }
 
     /// Width of a narrow column that holds one small control.

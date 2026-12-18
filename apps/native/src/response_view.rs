@@ -11,7 +11,7 @@ use reddb_design_system_gpui::{
         TabItem, Tabs, ToggleGroup, ToggleOption, Tone,
     },
     data::JsonTree,
-    gpui::{prelude::FluentBuilder as _, *},
+    gpui::{component::tooltip::Tooltip, prelude::FluentBuilder as _, *},
 };
 
 const DISPLAY_LIMIT: usize = 1_000;
@@ -28,15 +28,14 @@ impl Desktop {
             .bg(t.canvas);
         let selected = self.current.as_ref().map(|editor| editor.id);
         let result = selected.and_then(|id| self.responses.get(&id));
+        // Same height as the sidebar and request headers so the three align.
         let mut status = div()
-            .h(t.control_height())
+            .h(t.pane_header())
             .flex()
             .flex_none()
             .items_center()
             .gap(px(t.sp.gap_lg))
-            .px(px(t.sp.inset_md))
-            .border_b_1()
-            .border_color(t.border);
+            .px(px(t.sp.inset_md));
         let Some(result) = result else {
             let sending = self.sending.is_some() && self.sending == selected;
             return panel.child(status.child(self.quiet("Response"))).child(
@@ -92,8 +91,11 @@ impl Desktop {
                     ))
                 });
         } else {
-            status =
-                status.child(Badge::new(a, "response-status", "Request failed").tone(Tone::Danger));
+            status = status.child(
+                Badge::new(a, "response-status", "Request failed")
+                    .size(BadgeSize::Xs)
+                    .tone(Tone::Danger),
+            );
         }
         let sections = [
             (ResponseTab::Request, "request", "Request"),
@@ -201,28 +203,38 @@ impl Desktop {
         let t = self.tones();
         let mut entries: Vec<_> = response.headers.iter().collect();
         entries.sort_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
-        let rows = entries.into_iter().map(|(name, value)| {
-            div()
-                .min_h(px(t.sp.table_row - t.sp.gap_lg))
-                .flex()
-                .items_center()
-                .gap(px(t.sp.gap_lg))
-                .px(px(t.sp.inset_sm))
-                .border_b_1()
-                .border_color(t.border)
-                .child(
-                    self.code_text(name.as_str().to_owned())
-                        .w(relative(0.36))
-                        .flex_none()
-                        .truncate()
-                        .text_color(t.muted),
-                )
-                .child(
-                    self.code_text(String::from_utf8_lossy(value.as_bytes()).into_owned())
-                        .flex_1()
-                        .min_w_0(),
-                )
-        });
+        let count = entries.len();
+        // One-line rows of exactly `table_row`, like the DS table; a long value is
+        // truncated and shown whole in a tooltip, so the list never cuts a row.
+        let rows = entries
+            .into_iter()
+            .enumerate()
+            .map(|(index, (name, value))| {
+                let value: SharedString = String::from_utf8_lossy(value.as_bytes())
+                    .into_owned()
+                    .into();
+                let tip = value.clone();
+                div()
+                    .id(("response-header", index))
+                    .h(t.row())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(t.sp.gap_lg))
+                    .px(px(t.sp.inset_sm))
+                    .when(index + 1 < count, |row| {
+                        row.border_b_1().border_color(t.border)
+                    })
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(
+                        self.code_text(name.as_str().to_owned())
+                            .w(relative(0.36))
+                            .flex_none()
+                            .truncate()
+                            .text_color(t.muted),
+                    )
+                    .child(self.code_text(value).flex_1().min_w_0().truncate())
+            });
         Disclosure::new(
             &self.skin,
             "response-headers",
@@ -236,7 +248,7 @@ impl Desktop {
         .content(
             div()
                 .id("response-headers-table")
-                .max_h(px(t.sp.table_row * 7.))
+                .max_h(t.row() * 8.)
                 .overflow_y_scroll()
                 .children(rows),
         )
@@ -629,7 +641,8 @@ impl Desktop {
     fn detail_row(&self, label: &'static str, value: String) -> Div {
         let t = self.tones();
         div()
-            .min_h(px(t.sp.table_row - t.sp.gap_lg))
+            .min_h(t.row())
+            .py(px(t.sp.table_inset))
             .flex()
             .items_center()
             .gap(px(t.sp.gap_lg))
