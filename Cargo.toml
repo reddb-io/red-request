@@ -29,7 +29,7 @@ getrandom = "0.4"
 mimalloc = { version = "0.1", optional = true }
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent"] }
 openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
-reddb-io-client = { version = "=1.52.0", features = ["redwire-tls"] }
+reddb-io-client = { version = "=1.61.11", features = ["redwire-tls"] }
 reddb-io-design-system-gpui = { path = "vendor/design-system/rust/reddb-io-design-system-gpui", features = ["gpui-fast"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { version = "1", features = ["derive"] }

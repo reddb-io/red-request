@@ -2011,7 +2011,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -4407,15 +4407,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "itertools"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
-dependencies = [
- "either",
-]
-
-[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5275,7 +5266,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -6495,8 +6486,8 @@ version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6e4d69d0fa3e7f6f9cf6b53a0e83e4fc99ba3586f65ce166cff30bd13bb4ad2"
 dependencies = [
- "heck 0.5.0",
- "itertools 0.15.0",
+ "heck 0.4.1",
+ "itertools 0.11.0",
  "log",
  "multimap",
  "petgraph",
@@ -6517,7 +6508,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.15.0",
+ "itertools 0.11.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -6635,7 +6626,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -6912,16 +6903,16 @@ dependencies = [
 
 [[package]]
 name = "reddb-io-client"
-version = "1.52.0"
+version = "1.61.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e05551be8bdc80129385a5e3c584dda53cd60364c5cd12f995bd6a014582959"
+checksum = "e3d997a9cd8ad5417b8b67f05034350f899d63811d7118d5ad71f63b76bd9a75"
 dependencies = [
  "async-trait",
+ "blake3",
  "futures-util",
  "getrandom 0.4.4",
  "reddb-io-grpc-proto",
  "reddb-io-server",
- "reddb-io-tonic",
  "reddb-io-types",
  "reddb-io-wire",
  "rustls",
@@ -6929,15 +6920,16 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-rustls",
+ "tonic",
  "ureq",
  "webpki-roots",
 ]
 
 [[package]]
 name = "reddb-io-crypto"
-version = "1.52.0"
+version = "1.61.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "55c6513e89151f5d8dace3bcdbda4827059998f6a8186ce0cb9dc8136c725666"
+checksum = "9b5cee8acc4e97e80f33179f57546b7a700f69027ad7710c57a51d22e8e89ea9"
 dependencies = [
  "aes-gcm",
  "argon2 0.6.0",
@@ -6960,13 +6952,13 @@ dependencies = [
 
 [[package]]
 name = "reddb-io-engine"
-version = "1.52.0"
+version = "1.61.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f58b11b1524227d72c690c714ed4f65f4fc9aaa45167808c72221156254c103"
+checksum = "34f076f10b308a000410f596de4445c98cd5440682fd4faede31978fbd37d6c2"
 dependencies = [
  "crc32fast",
- "hex",
  "parking_lot",
+ "portable-atomic",
  "rayon",
  "reddb-io-crypto",
  "reddb-io-file",
@@ -6979,17 +6971,17 @@ dependencies = [
 
 [[package]]
 name = "reddb-io-file"
-version = "1.52.0"
+version = "1.61.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04cea9fcf119195af12c344266812b9e2873237ae2d2982c006b9ff0308d84a1"
+checksum = "da828ca035ea56a623de203f9b188443fd8db60f5d7c4c67efde6348aa95f195"
 dependencies = [
  "blake3",
  "crc32fast",
  "fs2",
  "getrandom 0.4.4",
- "hex",
  "libc",
  "lz4_flex",
+ "portable-atomic",
  "reddb-io-types",
  "serde",
  "serde_json",
@@ -7000,38 +6992,37 @@ dependencies = [
 
 [[package]]
 name = "reddb-io-grpc-proto"
-version = "1.52.0"
+version = "1.61.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4bb16a8976c754c1cc328a1fd1f4ca6e66b4d111a0e1a3a666d920809e667d9"
+checksum = "5402550d2e6fa8aa740e79b62a7b754cc859eb4e10ddcd2cbed1dd9cb62ff94a"
 dependencies = [
  "bytes",
  "prost",
- "reddb-io-tonic",
- "reddb-io-tonic-prost",
  "reddb-io-wire",
+ "tonic",
  "tonic-build",
+ "tonic-prost",
  "tonic-prost-build",
 ]
 
 [[package]]
 name = "reddb-io-rql"
-version = "1.52.0"
+version = "1.61.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f78af78b9e60ac39f39b3548c19dde8d6a95dfcb5a414d90b16925d231ed3299"
+checksum = "d1d549c169a10cd8510bd15bedb8550cb76cf0a74265a4e9822b3b00525fac08"
 dependencies = [
  "reddb-io-types",
 ]
 
 [[package]]
 name = "reddb-io-server"
-version = "1.52.0"
+version = "1.61.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78b8fe74befcfa18e830ab8dad6833ac6adff51028148a41ad831a55a13b5550"
+checksum = "94385578c70cec60ec220593764d93e4dbd790ace9f3d174b7d8ef99236c410b"
 dependencies = [
  "aes-gcm",
  "argon2 0.6.0",
  "axum",
- "base64 0.22.1",
  "blake3",
  "bytes",
  "crc32fast",
@@ -7041,12 +7032,11 @@ dependencies = [
  "fs2",
  "geo",
  "h3o",
- "hex",
  "hmac 0.13.0",
  "http",
+ "http-body-util",
  "hyper-util",
  "indexmap 2.14.2",
- "itoa",
  "jiff 0.2.46",
  "jsonwebtoken",
  "libc",
@@ -7061,7 +7051,6 @@ dependencies = [
  "reddb-io-file",
  "reddb-io-grpc-proto",
  "reddb-io-rql",
- "reddb-io-tonic",
  "reddb-io-types",
  "reddb-io-wire",
  "regex",
@@ -7072,12 +7061,13 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "snap",
- "strsim",
  "tar",
  "tempfile",
  "tokio",
  "tokio-rustls",
  "tokio-stream",
+ "tonic",
+ "tower",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -7090,54 +7080,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "reddb-io-tonic"
-version = "1.52.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9307751394e66512d4d546b747a31eba6a11a4714ce4f852de6a0cf2b4f2fd22"
-dependencies = [
- "async-trait",
- "axum",
- "base64 0.22.1",
- "bytes",
- "flate2",
- "h2",
- "http",
- "http-body",
- "http-body-util",
- "hyper",
- "hyper-timeout",
- "hyper-util",
- "percent-encoding",
- "pin-project",
- "socket2",
- "sync_wrapper",
- "tokio",
- "tokio-rustls",
- "tokio-stream",
- "tower",
- "tower-layer",
- "tower-service",
- "tracing",
- "webpki-roots",
- "zstd",
-]
-
-[[package]]
-name = "reddb-io-tonic-prost"
-version = "1.52.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ae320ada4876d9d54094e1cbbabd05845af6ccc3b645b29b0a039d27cbbd4f1"
-dependencies = [
- "bytes",
- "prost",
- "reddb-io-tonic",
-]
-
-[[package]]
 name = "reddb-io-types"
-version = "1.52.0"
+version = "1.61.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8347a6fccbd4bc797d4a2f3939ea026ccb41674e6406b617aa81229663d3a30b"
+checksum = "f5d08c2d15be4b71c6eb9a9382152494f9ad886b09033ab56da480e52d527866"
 dependencies = [
  "jiff 0.2.46",
  "zstd",
@@ -7145,9 +7091,9 @@ dependencies = [
 
 [[package]]
 name = "reddb-io-wire"
-version = "1.52.0"
+version = "1.61.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "658270e1a43656c00e6400e14c01995fc0d9f27336d1b68f97ee6ca7542698e7"
+checksum = "1309edfdbcdeb74e6c936c297277a6de4ccbdfd54c01b92e98fc6d5cdcf460d0"
 dependencies = [
  "hmac 0.13.0",
  "reddb-io-types",
@@ -7550,7 +7496,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -8234,7 +8180,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -8582,7 +8528,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -8930,6 +8876,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
+name = "tonic"
+version = "0.14.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1dfb7aff91a5e87d127cd57d64b28c318ecce73f8c494cdfa3dede165eaa5064"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "flate2",
+ "h2",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-timeout",
+ "hyper-util",
+ "percent-encoding",
+ "pin-project",
+ "socket2",
+ "sync_wrapper",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "tokio-util",
+ "tower",
+ "tower-layer",
+ "tower-service",
+ "tracing",
+ "webpki-roots",
+ "zstd",
+]
+
+[[package]]
 name = "tonic-build"
 version = "0.14.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8939,6 +8919,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "tonic-prost"
+version = "0.14.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b9b1c05c69c6c411668895468406dc13fe15785ca349e50d3817ccc24b21dbc"
+dependencies = [
+ "bytes",
+ "prost",
+ "tonic",
 ]
 
 [[package]]
@@ -9137,7 +9128,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -9889,7 +9880,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -10529,7 +10520,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]

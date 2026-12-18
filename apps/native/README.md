@@ -1,6 +1,6 @@
 # Native Red Request preview
 
-The native desktop app uses Rust, GPUI Kit, the RedDB design system at Tiny density, and embedded RedDB 1.52.0. It runs without a sidecar, webview, or Cloud account. It opens and edits a local workspace, sends HTTP and HTTPS requests, shows response headers and body, and stores named secrets encrypted with a key from the operating system's keychain.
+The native desktop app uses Rust, GPUI Kit, the RedDB design system at Tiny density, and embedded RedDB 1.61.11. It runs without a sidecar, webview, or Cloud account. It opens and edits a local workspace, sends HTTP and HTTPS requests, shows response headers and body, and stores named secrets encrypted with a key from the operating system's keychain.
 
 ## Run on Windows
 
