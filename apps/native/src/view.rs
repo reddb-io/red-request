@@ -776,6 +776,8 @@ impl Desktop {
         .editable(true)
         .disabled(busy)
         .toggleable(true)
+        // As Tauri: no Name/Value heading row; empty inputs carry the placeholders.
+        .header_hidden(true)
         .mono(true)
         .mono_keys(true)
         .add_label(add_label)
