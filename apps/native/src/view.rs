@@ -126,12 +126,13 @@ impl Desktop {
             .child(text.into())
     }
 
-    /// An explanatory hint under a section label: the caption in the faint ink.
+    /// An explanatory hint under a section label: the caption in ink-subtle, the
+    /// DS's faintest text ink (ink-faint is for non-text and fails AA at 11 px).
     fn hint(&self, text: impl Into<SharedString>) -> Div {
         let t = self.tones();
         self.skin
             .text(TextRole::Caption)
-            .text_color(t.faint)
+            .text_color(t.subtle)
             .child(text.into())
     }
 
@@ -587,8 +588,9 @@ impl Desktop {
             )
             .child(
                 div().flex_1().min_w_0().child(
+                    // Lg: 28 at Tiny, Tauri's address bar; the group sizes its Send too.
                     InputGroup::new(&self.skin, "request-address", "Request")
-                        .size(InputGroupSize::Md)
+                        .size(InputGroupSize::Lg)
                         .mono(true)
                         .addon(
                             self.method_select
