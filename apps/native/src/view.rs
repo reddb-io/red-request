@@ -546,7 +546,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(t.pane);
+            .bg(t.canvas);
         let Some(editor) = &self.current else {
             return panel
                 .items_center()

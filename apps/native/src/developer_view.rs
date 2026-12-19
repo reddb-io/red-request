@@ -237,7 +237,7 @@ impl Desktop {
             .min_w_0()
             .border_t_1()
             .border_color(t.border)
-            .bg(t.pane)
+            .bg(t.canvas)
             .child(
                 div()
                     .w(relative(0.43))

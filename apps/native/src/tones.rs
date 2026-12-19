@@ -8,8 +8,10 @@ use reddb_design_system_gpui::{Appearance, SeriesRole, SpatialRoles, TextRole};
 /// value into render closures.
 #[derive(Clone, Copy)]
 pub struct Tones {
+    /// The working panes: sidebar, request editor and console body.
     pub canvas: Hsla,
-    pub pane: Hsla,
+    /// The darker well for output, such as the response pane.
+    pub well: Hsla,
     pub control: Hsla,
     pub border: Hsla,
     pub ink: Hsla,
@@ -26,7 +28,7 @@ impl Tones {
         let muted = palette.muted.gpui();
         Self {
             canvas: palette.canvas.gpui(),
-            pane: palette.raised.gpui(),
+            well: palette.sunken.gpui(),
             control: palette.selected.gpui(),
             border: palette.border.gpui(),
             ink: palette.ink.gpui(),

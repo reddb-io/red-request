@@ -26,7 +26,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(t.canvas);
+            .bg(t.well);
         let selected = self.current.as_ref().map(|editor| editor.id);
         let result = selected.and_then(|id| self.responses.get(&id));
         // Same height as the sidebar and request headers so the three align.
