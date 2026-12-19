@@ -70,6 +70,7 @@ pub struct Input {
     group: Option<(SpecSlot, Join)>,
     variant: Option<InputVariant>,
     mono: Option<bool>,
+    cell: Option<(SpecSlot, bool)>,
 }
 
 impl Input {
@@ -93,6 +94,7 @@ impl Input {
             group: None,
             variant: None,
             mono: None,
+            cell: None,
         }
     }
 
@@ -156,6 +158,14 @@ impl Input {
         self
     }
 
+    /// Draws the Input as a table cell's field: the cell slot's resting fill and edge
+    /// over the variant's, and the subtle control edge while `hovered`. The kit's
+    /// Input has no hover style, so the table tracks the pointer and says so here.
+    pub(crate) fn cell(mut self, slot: SpecSlot, hovered: bool) -> Self {
+        self.cell = Some((slot, hovered));
+        self
+    }
+
     /// Draws the Input as an InputGroup's field: the group's slot, joined to its neighbours.
     pub(crate) fn group_part(mut self, slot: SpecSlot, join: Join) -> Self {
         self.group = Some((slot, join));
@@ -203,6 +213,10 @@ impl RenderOnce for Input {
                 a.palette().canvas.gpui()
             })
             .border_color(if self.quiet && !self.invalid { transparent_black() } else { border.gpui() })
+            .when_some(self.cell.filter(|_| !self.invalid), |input, (slot, hovered)| {
+                slot.apply_styled(input, a)
+                    .when(hovered, |input| input.border_color(a.workspace_colors().edge_subtle().gpui()))
+            })
             .when(self.disabled, |input| input.opacity(0.5))
             .when_some(self.leading, |input, icon| {
                 input.prefix(

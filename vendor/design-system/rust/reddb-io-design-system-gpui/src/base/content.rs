@@ -571,6 +571,47 @@ pub struct CodeBlock {
     id: ElementId,
     code: SharedString,
     language: Option<SharedString>,
+    virtualized: bool,
+}
+
+/// A virtualized CodeBlock's line index, kept per block and rebuilt only when
+/// the body changes, so a block rebuilt every frame does not rescan it.
+#[derive(Default)]
+struct CodeLines {
+    source: SharedString,
+    ranges: std::rc::Rc<[std::ops::Range<usize>]>,
+    longest: usize,
+}
+
+impl CodeLines {
+    fn holds(&self, code: &SharedString) -> bool {
+        self.source.as_ptr() == code.as_ptr() && self.source.len() == code.len()
+    }
+
+    fn index(code: SharedString) -> Self {
+        let mut ranges = Vec::new();
+        let mut start = 0;
+        for (at, byte) in code.bytes().enumerate() {
+            if byte == b'\n' {
+                ranges.push(start..at);
+                start = at + 1;
+            }
+        }
+        if start < code.len() || ranges.is_empty() {
+            ranges.push(start..code.len());
+        }
+        for range in &mut ranges {
+            if range.end > range.start && code.as_bytes()[range.end - 1] == b'\r' {
+                range.end -= 1;
+            }
+        }
+        let longest = ranges
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, range)| code[(*range).clone()].chars().count())
+            .map_or(0, |(index, _)| index);
+        Self { source: code, ranges: ranges.into(), longest }
+    }
 }
 
 impl CodeBlock {
@@ -584,6 +625,7 @@ impl CodeBlock {
             id: id.into(),
             code: code.into(),
             language: None,
+            virtualized: false,
         }
     }
 
@@ -591,15 +633,35 @@ impl CodeBlock {
         self.language = Some(language.into());
         self
     }
+
+    /// Draws only the lines in view, for a long body, as `HexViewer::virtualized`.
+    /// Each line is one `row_code` row that does not wrap, and the lines scroll
+    /// sideways when the longest is wider than the pane. The block then fills
+    /// its parent's height and scrolls, so give it a bounded parent such as a
+    /// `flex_1().min_h_0()` pane. The body is shared, not copied: pass the same
+    /// `SharedString` each frame and the line index is kept.
+    pub fn virtualized(mut self, virtualized: bool) -> Self {
+        self.virtualized = virtualized;
+        self
+    }
 }
 
 impl RenderOnce for CodeBlock {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let s = a.spatial();
         let p = a.palette();
+        let lines = self.virtualized.then(|| {
+            let state = window.use_keyed_state((self.id.clone(), "lines"), cx, |_, _| CodeLines::default());
+            if !state.read(cx).holds(&self.code) {
+                let index = CodeLines::index(self.code.clone());
+                state.update(cx, |lines, _| *lines = index);
+            }
+            let lines = state.read(cx);
+            (lines.ranges.clone(), lines.longest)
+        });
         let mut root = div()
-            .id(self.id)
+            .id(self.id.clone())
             .test_support()
             .role(Role::Region)
             .w_full()
@@ -621,11 +683,44 @@ impl RenderOnce for CodeBlock {
                     .child(Text::new(a, lang).role(TextRole::Caption).muted(true)),
             );
         }
-        root.child(
-            div()
-                .p(s.inset_md())
-                .child(a.text(TextRole::Code).text_color(p.ink.gpui()).child(self.code)),
-        )
+        let Some((ranges, longest)) = lines else {
+            return root
+                .child(
+                    div()
+                        .p(s.inset_md())
+                        .child(a.text(TextRole::Code).text_color(p.ink.gpui()).child(self.code)),
+                )
+                .into_any_element();
+        };
+        // Every line is exactly one `row_code` row, so the uniform list's pitch is the
+        // code line's; it measures the longest line and scrolls sideways past the pane.
+        let code = self.code;
+        let appearance = a.clone();
+        root.size_full()
+            .min_h_0()
+            .child(
+                div().flex_1().min_h_0().flex().flex_col().p(s.inset_md()).child(
+                    gpui_kit::uniform_list((self.id, "code-lines"), ranges.len(), move |visible, _, _| {
+                        let line = appearance.spatial().row_code();
+                        visible
+                            .map(|index| {
+                                appearance
+                                    .text(TextRole::Code)
+                                    .h(line)
+                                    .line_height(line)
+                                    .whitespace_nowrap()
+                                    .text_color(appearance.palette().ink.gpui())
+                                    .child(SharedString::from(code[ranges[index].clone()].to_owned()))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .with_width_from_item(Some(longest))
+                    .with_horizontal_sizing_behavior(gpui_kit::ListHorizontalSizingBehavior::Unconstrained)
+                    .flex_1()
+                    .min_h_0(),
+                ),
+            )
+            .into_any_element()
     }
 }
 

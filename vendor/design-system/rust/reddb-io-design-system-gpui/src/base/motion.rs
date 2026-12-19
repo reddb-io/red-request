@@ -426,6 +426,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn springs_settle_with_the_web_tokens() {
+        use crate::{SpringName, SpringSpec};
+        let names = [SpringName::Snappy, SpringName::Bouncy, SpringName::Gentle];
+        // `--reddb-spring-*-duration` in packages/tokens/dist/tokens.css.
+        assert_eq!(names.map(|n| SpringSpec::default_for(n).settle_ms), [320, 520, 570]);
+        let bouncy = SpringSpec::default_for(SpringName::Bouncy);
+        assert!((0..52).any(|ms| bouncy.position(ms as f32 / 100.) > 1.));
+        assert!((bouncy.position(0.52) - 1.).abs() <= 0.005);
+        let gentle = SpringSpec::default_for(SpringName::Gentle);
+        assert!((0..100).all(|ms| gentle.position(ms as f32 / 100.) <= 1.));
+    }
+
+    #[test]
     fn css_curve_is_solved_at_elapsed_time() {
         // At parameter 0.5 the control curve passes through (0.2, 0.5).
         assert!((eased(0.2, DEFAULT_CURVE) - 0.5).abs() < 0.001);

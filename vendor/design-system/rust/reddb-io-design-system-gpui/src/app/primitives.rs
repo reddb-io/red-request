@@ -5,7 +5,7 @@ use crate::{Appearance, ControlSize, IconName, TextRole, specs::list_row as list
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, accesskit::Toggled, div, prelude::FluentBuilder as _, px,
+    Pixels, Styled as _, TestSupportExt as _, Window, accesskit::Toggled, div, prelude::FluentBuilder as _, px,
 };
 use std::rc::Rc;
 
@@ -491,23 +491,32 @@ impl RenderOnce for StatusBar {
 pub type ListRowSize = list_row_spec::Size;
 
 /// A ListRow's chrome: `List` (default) draws a divider under each row; `Nav`, for a
-/// sidebar tree or navigation, has no divider and a rounded selected fill. The shared
-/// Spec owns both.
+/// sidebar tree or navigation, has no divider and a rounded selected fill; `Group` is a
+/// collection header with an eyebrow title, `Md` by default. The shared Spec owns all three.
 pub type ListRowVariant = list_row_spec::Variant;
 
 /// A row in a list: leading affordance, a title over an optional description, a trailing
 /// rail and an action rail. Pressing the action never activates the row.
+///
+/// With [`ListRow::expanded`] or [`ListRow::on_toggle`] the row is a disclosure: pressing
+/// it reports the next state, and a chevron at its end points down while expanded. A
+/// `Group` header folds the rows under it that way, as "ORDERS API · 3 · + · ⌄".
 #[derive(IntoElement)]
 pub struct ListRow {
     appearance: Appearance,
     id: ElementId,
     title: SharedString,
     description: Option<SharedString>,
-    size: ListRowSize,
+    size: Option<ListRowSize>,
     variant: ListRowVariant,
     selected: bool,
     disabled: bool,
+    inert: bool,
     depth: usize,
+    count: Option<usize>,
+    expanded: Option<bool>,
+    leading_width: Option<Pixels>,
+    on_toggle: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
     leading: Option<AnyElement>,
     trailing: Option<AnyElement>,
     action: Option<AnyElement>,
@@ -525,11 +534,16 @@ impl ListRow {
             id: id.into(),
             title: title.into(),
             description: None,
-            size: ListRowSize::Sm,
+            size: None,
             variant: ListRowVariant::List,
             selected: false,
             disabled: false,
+            inert: false,
             depth: 0,
+            count: None,
+            expanded: None,
+            leading_width: None,
+            on_toggle: None,
             leading: None,
             trailing: None,
             action: None,
@@ -548,14 +562,15 @@ impl ListRow {
         self.description(subtitle)
     }
 
-    /// Sets the size: `Xs`, `Sm` (default), `Md` (a table row) or `Lg`.
+    /// Sets the size: `Xs`, `Sm` (default), `Md` (a table row, the `Group` default) or `Lg`.
     pub fn size(mut self, size: ListRowSize) -> Self {
-        self.size = size;
+        self.size = Some(size);
         self
     }
 
-    /// Sets the chrome: `List` (default, a divider under each row) or `Nav` (no divider,
-    /// a rounded selected fill) for a sidebar tree or navigation.
+    /// Sets the chrome: `List` (default, a divider under each row), `Nav` (no divider,
+    /// a rounded selected fill) for a sidebar tree or navigation, or `Group`, a
+    /// collection header with an eyebrow title.
     pub fn variant(mut self, variant: ListRowVariant) -> Self {
         self.variant = variant;
         self
@@ -570,6 +585,40 @@ impl ListRow {
     /// The row cannot be activated: it keeps its place, half-strength.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// The row is briefly locked, such as while its item is busy: no hover, press or
+    /// selection, its action rail included, but drawn at full strength. Use `disabled`
+    /// for a row that is unavailable.
+    pub fn inert(mut self, inert: bool) -> Self {
+        self.inert = inert;
+        self
+    }
+
+    /// A muted count at the row's end, such as how many items a `Group` holds.
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = Some(count);
+        self
+    }
+
+    /// Whether the rows this one heads are shown. Makes the row a disclosure with a
+    /// chevron at its end; unset with an [`ListRow::on_toggle`], it reads as expanded.
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.expanded = Some(expanded);
+        self
+    }
+
+    /// Called with the next expanded state when the row, as a disclosure, is pressed.
+    pub fn on_toggle(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(handler));
+        self
+    }
+
+    /// A fixed width for the leading rail, so titles align across rows whose leading
+    /// tags differ (GET, PATCH, DELETE). A row without leading content keeps the rail.
+    pub fn leading_width(mut self, width: Pixels) -> Self {
+        self.leading_width = Some(width);
         self
     }
 
@@ -608,23 +657,26 @@ impl RenderOnce for ListRow {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let p = a.palette();
-        let slots = list_row_spec::resolve(list_row_spec::Props {
-            size: self.size,
-            variant: self.variant,
-        });
+        let group = self.variant == ListRowVariant::Group;
+        let size = self.size.unwrap_or(if group { ListRowSize::Md } else { ListRowSize::Sm });
+        let slots = list_row_spec::resolve(list_row_spec::Props { size, variant: self.variant });
+        let disclosure = self.expanded.is_some() || self.on_toggle.is_some();
+        let open = self.expanded.unwrap_or(true);
+        // The eyebrow's case, as the web's `uppercase`; its role and muted ink are the Spec's.
+        let label: SharedString = if group { self.title.to_uppercase().into() } else { self.title.clone() };
         let title = slots
             .title
             .apply(div(), a)
             .block()
             .truncate()
             .when(self.selected, |title| title.font_weight(FontWeight::MEDIUM))
-            .child(self.title.clone());
+            .child(label);
         let mut copy = slots.text.apply(div(), a).flex_1().gap(px(2.)).child(title);
         if let Some(description) = self.description {
             copy = copy.child(slots.description.apply(div(), a).block().truncate().child(description));
         }
 
-        let interactive = self.on_click.is_some() && !self.disabled;
+        let interactive = (self.on_click.is_some() || disclosure) && !self.disabled && !self.inert;
         let mut row = slots
             .root
             .apply(div(), a)
@@ -633,18 +685,21 @@ impl RenderOnce for ListRow {
             .role(Role::ListItem)
             .aria_label(self.title)
             .min_w_0()
+            .when(disclosure, |row| row.aria_expanded(open))
             .when(self.selected, |row| row.bg(p.selected.gpui()))
             .when(self.disabled, |row| row.opacity(0.5));
 
         if self.depth > 0 {
             row = row.child(div().flex_none().w(a.spatial().inset_md() * self.depth as f32));
         }
-        if let Some(leading) = self.leading {
-            row = row.child(slots.leading.apply(div(), a).flex_none().child(leading));
+        if self.leading.is_some() || self.leading_width.is_some() {
+            let rail = slots.leading.apply(div(), a).flex_none().when_some(self.leading_width, |rail, width| rail.w(width));
+            row = row.child(rail.children(self.leading));
         }
         row = row.child(copy);
-        if let Some(trailing) = self.trailing {
-            row = row.child(slots.trailing.apply(div(), a).flex_none().child(trailing));
+        if self.trailing.is_some() || self.count.is_some() {
+            let count = self.count.map(|count| slots.count.apply(div(), a).flex_none().child(count.to_string()));
+            row = row.child(slots.trailing.apply(div(), a).flex_none().children(count).children(self.trailing));
         }
         if let Some(action) = self.action {
             // The row arms its click on mouse down while bubbling; stopping it here keeps a
@@ -658,12 +713,29 @@ impl RenderOnce for ListRow {
                     .child(action),
             );
         }
-        if let (true, Some(cb)) = (interactive, self.on_click) {
-            let selected = self.selected;
+        if disclosure {
+            // Down while expanded, toward the inline end when not, as the web's rotated chevron.
+            let icon = if open { IconName::ChevronDown } else { IconName::ChevronRight };
+            row = row.child(slots.indicator.apply(div(), a).flex_none().child(icon.render(a.spatial().icon_size_sm())));
+        }
+        if interactive {
+            let (selected, on_click, on_toggle) = (self.selected, self.on_click, self.on_toggle.filter(|_| disclosure));
             row = row
                 .cursor_pointer()
                 .when(!selected, |row| row.hover(|st| st.bg(p.hover.gpui())))
-                .on_click(move |ev, win, cx| cb(ev, win, cx));
+                .on_click(move |ev, win, cx| {
+                    if let Some(toggle) = &on_toggle {
+                        toggle(&!open, win, cx);
+                    }
+                    if let Some(cb) = &on_click {
+                        cb(ev, win, cx);
+                    }
+                });
+        }
+        if self.inert {
+            // A busy lock: a layer over the row takes the pointer, so neither the row nor its
+            // action rail hovers or presses, and nothing fades.
+            row = row.relative().child(div().absolute().inset_0().occlude());
         }
         row
     }

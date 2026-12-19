@@ -213,13 +213,14 @@ impl Badge {
             label: label.into(),
             tone: Tone::Neutral,
             variant: None,
-            size: BadgeSize::Sm,
+            size: BadgeSize::TwoXs,
             series: None,
             mono: false,
         }
     }
 
-    /// Sets the size: `Xs`, `Sm` (default), `Md` or `Lg`.
+    /// Sets the size, `ThreeXs` to `TwoXl`, each the matching control height; `TwoXs`
+    /// (default) is the compact chip.
     pub fn size(mut self, size: BadgeSize) -> Self {
         self.size = size;
         self

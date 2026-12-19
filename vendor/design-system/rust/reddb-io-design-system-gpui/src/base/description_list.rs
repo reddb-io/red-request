@@ -1,4 +1,5 @@
-use crate::{Appearance, TextRole, TypeRole as _};
+use crate::Appearance;
+use crate::specs::description_list as spec;
 use gpui_kit::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
@@ -14,6 +15,11 @@ pub enum DescriptionListGap {
     Medium,
     Large,
 }
+
+/// Each pair's row, as the web's `size`: `Xs` exactly row-xs in the caption
+/// role and `Sm` exactly row-sm, for a dense readout; `Md` (default) the
+/// padded rows the gap tier sets; `Lg` those rows on the lg control height.
+pub type DescriptionListSize = spec::Size;
 
 /// One term and its associated definition.
 pub struct DescriptionListItem {
@@ -54,6 +60,7 @@ pub struct DescriptionList {
     items: Vec<DescriptionListItem>,
     gap: DescriptionListGap,
     dividers: bool,
+    size: DescriptionListSize,
 }
 
 impl DescriptionList {
@@ -71,12 +78,19 @@ impl DescriptionList {
             items: items.into_iter().collect(),
             gap: DescriptionListGap::Medium,
             dividers: true,
+            size: DescriptionListSize::Md,
         }
     }
 
     /// Sets the gap tier independently of Density.
     pub fn gap(mut self, gap: DescriptionListGap) -> Self {
         self.gap = gap;
+        self
+    }
+
+    /// Each pair's row, from the Spec: `Xs`/`Sm` exactly their row role, `Md` (default)/`Lg` padded.
+    pub fn size(mut self, size: DescriptionListSize) -> Self {
+        self.size = size;
         self
     }
 
@@ -92,30 +106,38 @@ impl RenderOnce for DescriptionList {
         let appearance = &self.appearance;
         let tokens = &appearance.system.tokens;
         let spatial = appearance.spatial();
-        let row_pad = match self.gap {
-            DescriptionListGap::Small => spatial.gap_md(),
-            DescriptionListGap::Medium => spatial.inset_sm(),
-            DescriptionListGap::Large => spatial.inset_md(),
+        // The Spec owns each pair's row and type roles, the same as the web recipe.
+        let slots = spec::resolve(spec::Props { size: self.size });
+        // `xs` and `sm` rows are exactly their row role, so the gap tier does not pad them.
+        let padded = matches!(self.size, DescriptionListSize::Md | DescriptionListSize::Lg);
+        let row_pad = if !padded {
+            gpui_kit::px(0.)
+        } else {
+            match self.gap {
+                DescriptionListGap::Small => spatial.gap_md(),
+                DescriptionListGap::Medium => spatial.inset_sm(),
+                DescriptionListGap::Large => spatial.inset_md(),
+            }
         };
         let col_gap = spatial.gap_lg();
         let palette = appearance.palette();
+        let row_gap = spatial.gap_sm();
         let breakpoint = tokens.description_list_breakpoint();
         let layout = window.use_keyed_state((self.id.clone(), "columns"), cx, |_, _| false);
         let columns = *layout.read(cx);
         let dividers = self.dividers;
         let total = self.items.len();
-        div()
+        slots
+            .root
+            .apply(div(), appearance)
             .id(self.id)
             .test_support()
             .role(Role::DescriptionList)
             .aria_label(self.label)
-            .w_full()
             .min_w_0()
-            .flex()
             .flex_col()
             .when(!dividers, |list| list.gap(row_pad))
             .font_family(appearance.sans_family())
-            .type_role(appearance, TextRole::Body)
             .on_prepaint(move |bounds, _, cx| {
                 let wide = bounds.size.width >= breakpoint;
                 if *layout.read(cx) != wide {
@@ -126,34 +148,35 @@ impl RenderOnce for DescriptionList {
                 }
             })
             .children(self.items.into_iter().enumerate().map(|(idx, item)| {
-                let term = div()
+                let term = slots
+                    .term
+                    .apply(div(), appearance)
                     .id((item.id.clone(), "term"))
                     .test_support()
                     .role(Role::Term)
                     .aria_label(item.term.clone())
-                    .type_role(appearance, appearance.label_role())
-                    .text_color(palette.muted.gpui())
                     .min_w_0()
                     .child(item.term);
-                let detail = div()
+                let detail = slots
+                    .detail
+                    .apply(div(), appearance)
                     .id((item.id.clone(), "detail"))
                     .test_support()
                     .role(Role::Definition)
                     .aria_label(item.detail.clone())
-                    .type_role(appearance, TextRole::Body)
-                    .text_color(palette.ink.gpui())
-                    .min_w_0()
                     .when(columns, |detail| detail.col_span(2))
                     .child(
                         item.content
                             .unwrap_or_else(|| item.detail.into_any_element()),
                     );
-                div()
+                slots
+                    .item
+                    .apply(div(), appearance)
                     .id(item.id)
                     .role(Role::Group)
-                    .min_w_0()
                     .grid()
-                    .gap(col_gap)
+                    .gap_x(col_gap)
+                    .gap_y(row_gap)
                     .grid_cols(if columns { 3 } else { 1 })
                     .when(dividers && idx > 0, |row| {
                         row.border_t_1().border_color(palette.border.gpui()).pt(row_pad)

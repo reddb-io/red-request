@@ -466,6 +466,99 @@ pub struct MotionSpec {
     pub slide_duration_ms: u32,
     pub spring_overshoot: f32,
     pub celebration_particles: usize,
+    /// The spring a moving part settles on; `None` moves nothing.
+    #[serde(default)]
+    pub settle_spring: Option<SpringName>,
+    /// Delay between siblings that enter as one sequence.
+    #[serde(default)]
+    pub stagger_ms: u32,
+}
+
+/// The three spring presets shared with the web (`--reddb-spring-*`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpringName {
+    Snappy,
+    Bouncy,
+    Gentle,
+}
+
+/// A spring named by the duration it feels like and its bounce, with the
+/// derived physics. The web samples the same closed form into a CSS `linear()`.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct SpringSpec {
+    pub feel_ms: f32,
+    pub bounce: f32,
+    pub stiffness: f32,
+    pub damping: f32,
+    pub settle_ms: u32,
+}
+
+/// Distance left to the target, as a share, at which a spring counts as settled.
+const SPRING_REST: f64 = 0.005;
+
+impl SpringSpec {
+    /// Derive the physics exactly as `packages/tokens/src/motion.ts` does.
+    pub fn new(feel_ms: f32, bounce: f32) -> Self {
+        let omega = std::f64::consts::TAU / (1.2 * f64::from(feel_ms) / 1000.);
+        let stiffness = omega * omega;
+        let damping = 2. * (1. - f64::from(bounce)) * stiffness.sqrt();
+        let mut last: u32 = 0;
+        for ms in 0..=5000 {
+            if (1. - position(stiffness, damping, f64::from(ms) / 1000.)).abs() > SPRING_REST {
+                last = ms + 1;
+            }
+        }
+        Self {
+            feel_ms,
+            bounce,
+            stiffness: stiffness as f32,
+            damping: damping as f32,
+            settle_ms: last.div_ceil(10) * 10,
+        }
+    }
+
+    pub fn default_for(name: SpringName) -> Self {
+        match name {
+            SpringName::Snappy => Self::new(240., 0.15),
+            SpringName::Bouncy => Self::new(400., 0.35),
+            SpringName::Gentle => Self::new(400., 0.),
+        }
+    }
+
+    /// Position from 0 toward 1, `seconds` after release. Overshoots past 1
+    /// when the spring bounces.
+    pub fn position(&self, seconds: f32) -> f32 {
+        position(f64::from(self.stiffness), f64::from(self.damping), f64::from(seconds)) as f32
+    }
+}
+
+fn position(stiffness: f64, damping: f64, t: f64) -> f64 {
+    let w0 = stiffness.sqrt();
+    let zeta = damping / (2. * w0);
+    if zeta < 1. {
+        let wd = w0 * (1. - zeta * zeta).sqrt();
+        1. - (-zeta * w0 * t).exp() * ((wd * t).cos() + zeta * w0 / wd * (wd * t).sin())
+    } else {
+        1. - (-w0 * t).exp() * (1. + w0 * t)
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+struct Springs {
+    snappy: SpringSpec,
+    bouncy: SpringSpec,
+    gentle: SpringSpec,
+}
+
+impl Springs {
+    fn get(&self, name: SpringName) -> SpringSpec {
+        match name {
+            SpringName::Snappy => self.snappy,
+            SpringName::Bouncy => self.bouncy,
+            SpringName::Gentle => self.gentle,
+        }
+    }
 }
 
 impl MotionSpec {
@@ -480,6 +573,8 @@ impl MotionSpec {
                 slide_duration_ms: 0,
                 spring_overshoot: 0.0,
                 celebration_particles: 0,
+                settle_spring: None,
+                stagger_ms: 0,
             },
             MotionLevel::Tactile => Self {
                 press_scale: 0.975,
@@ -490,6 +585,8 @@ impl MotionSpec {
                 slide_duration_ms: 180,
                 spring_overshoot: 0.06,
                 celebration_particles: 0,
+                settle_spring: Some(SpringName::Snappy),
+                stagger_ms: 24,
             },
             MotionLevel::Expressive => Self {
                 press_scale: 0.96,
@@ -500,6 +597,8 @@ impl MotionSpec {
                 slide_duration_ms: 240,
                 spring_overshoot: 0.24,
                 celebration_particles: 16,
+                settle_spring: Some(SpringName::Bouncy),
+                stagger_ms: 32,
             },
             MotionLevel::Playful => Self {
                 press_scale: 0.93,
@@ -510,6 +609,8 @@ impl MotionSpec {
                 slide_duration_ms: 280,
                 spring_overshoot: 0.44,
                 celebration_particles: 28,
+                settle_spring: Some(SpringName::Bouncy),
+                stagger_ms: 40,
             },
         }
     }
@@ -546,6 +647,8 @@ pub(crate) struct Tokens {
     spacing: Densities<Spacing>,
     spatial_roles: Option<Densities<SpatialRoles>>,
     motion: Option<Motions>,
+    springs: Option<Springs>,
+    motion_tempo: Option<Densities<f32>>,
     pub(crate) press_easing: Option<[f32; 4]>,
     pub(crate) sheen_easing: Option<[f32; 4]>,
     pub(crate) sheen_duration_ms: Option<u32>,
@@ -680,6 +783,24 @@ impl Tokens {
 
     pub(crate) fn description_list_breakpoint(&self) -> Pixels {
         px(self.description_list_breakpoint.unwrap_or(448.))
+    }
+
+    pub(crate) fn spring(&self, name: SpringName) -> SpringSpec {
+        self.springs
+            .as_ref()
+            .map_or_else(|| SpringSpec::default_for(name), |s| s.get(name))
+    }
+
+    /// Duration multiplier at a Density stop: a dense tool finishes sooner.
+    pub(crate) fn motion_tempo(&self, density: Density) -> f32 {
+        self.motion_tempo.as_ref().map_or(
+            match density {
+                Density::Tiny => 0.75,
+                Density::Compact => 0.9,
+                Density::Comfortable | Density::Spacious => 1.,
+            },
+            |tempo| tempo.get(density),
+        )
     }
 
     pub(crate) fn motion_spec(&self, level: MotionLevel) -> MotionSpec {
@@ -916,8 +1037,8 @@ fn fill_introduced_steps(roles: &mut SpatialRoles, density: Density) {
             *value = steps[i];
         }
     };
-    fill(&mut roles.control_height_3xs, [14., 16., 18., 22.]);
-    fill(&mut roles.control_height_2xs, [16., 18., 20., 24.]);
+    fill(&mut roles.control_height_3xs, [14., 16., 16., 20.]);
+    fill(&mut roles.control_height_2xs, [16., 18., 18., 22.]);
     fill(&mut roles.control_height_xl, [32., 40., 44., 56.]);
     fill(&mut roles.control_height_2xl, [36., 44., 48., 64.]);
     fill(&mut roles.row_code, [18., 20., 22., 24.]);

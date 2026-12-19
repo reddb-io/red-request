@@ -27,7 +27,8 @@ pub struct Response {
     pub headers_elapsed: Duration,
     pub elapsed: Duration,
     pub truncated: bool,
-    pub body: Vec<u8>,
+    /// Shared, so a viewer can hold it without copying the body every frame.
+    pub body: std::sync::Arc<[u8]>,
     pub json: Option<serde_json::Value>,
     pub headers: HeaderMap,
 }
@@ -230,7 +231,7 @@ async fn read_response(mut incoming: reqwest::Response, start: Instant) -> Resul
         headers_elapsed,
         elapsed,
         truncated,
-        body: bytes,
+        body: bytes.into(),
         json,
         headers,
     })
@@ -346,7 +347,7 @@ mod tests {
             ]),
         )
         .await?;
-        assert_eq!(response.body, b"pong");
+        assert_eq!(&*response.body, b"pong");
         assert_eq!(response.destination, format!("http://{address}"));
         assert!(!response.https);
         assert!(response.certificate.is_none());

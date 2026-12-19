@@ -1,11 +1,14 @@
 use super::geometry::span_on_track;
-use crate::base::{Badge, Card, StatusIndicator, Text, Tone, feedback};
-use crate::{Appearance, TextRole, TypeRole as _};
+use crate::base::{Badge, Button, ButtonVariant, Card, CollectionFeedback, CollectionState, StatusIndicator, Text, Tone, feedback, status_dot};
+use crate::specs::event_log as event_log_spec;
+use crate::{Appearance, ControlSize, TextRole, TypeRole as _};
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     div, px, relative,
 };
+use std::rc::Rc;
+use std::sync::Arc;
 
 /// Timestamped activity timeline with category/actor/tone entries.
 #[derive(IntoElement)]
@@ -170,66 +173,359 @@ impl RenderOnce for DocumentViewer {
     }
 }
 
-/// Dense structured event log viewer with level badges and timestamps.
+/// One event in an [`EventLog`]: a stable id, its display time, an optional
+/// source, the message, an optional tone for its ink and an optional duration.
+#[derive(Clone, Debug)]
+pub struct LogEvent {
+    pub id: SharedString,
+    pub time: SharedString,
+    pub source: Option<SharedString>,
+    pub message: SharedString,
+    pub tone: Option<Tone>,
+    pub duration: Option<SharedString>,
+}
+
+impl LogEvent {
+    pub fn new(
+        id: impl Into<SharedString>,
+        time: impl Into<SharedString>,
+        message: impl Into<SharedString>,
+    ) -> Self {
+        Self { id: id.into(), time: time.into(), source: None, message: message.into(), tone: None, duration: None }
+    }
+
+    /// Where the event came from, shown after the time.
+    pub fn source(mut self, source: impl Into<SharedString>) -> Self {
+        self.source = Some(source.into());
+        self
+    }
+
+    /// Draws the message in the tone's feedback ink; `Neutral` keeps the foreground.
+    /// In the line layout the tone colours the status dot instead.
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = Some(tone);
+        self
+    }
+
+    /// How long the event took, as displayed (`"38 ms"`); the line layout shows it before the time.
+    pub fn duration(mut self, duration: impl Into<SharedString>) -> Self {
+        self.duration = Some(duration.into());
+        self
+    }
+}
+
+/// An EventLog's row rhythm: each event is units of its size's row role.
+pub type EventLogSize = event_log_spec::Size;
+
+/// How an [`EventLog`] lays out each event, the same as the web's `layout`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum EventLogLayout {
+    /// Two units: the muted time and source over the tone-inked message.
+    #[default]
+    Stacked,
+    /// One unit, for developer and network logs: the tone's status dot, the
+    /// source as a muted tag, the message truncating, then the duration and
+    /// the time as trailing tabular figures in the code family.
+    Line,
+}
+
+impl EventLogLayout {
+    /// How many row-role units one event takes.
+    pub fn units(self) -> f32 {
+        match self {
+            Self::Stacked => 2.,
+            Self::Line => 1.,
+        }
+    }
+}
+
+type FollowHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+type RetryHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A bounded, followable log of timestamped events, the same as the web's
+/// EventLog: a titled header with the follow control, then each event on two
+/// lines, the muted time and source over the message.
 #[derive(IntoElement)]
 pub struct EventLog {
     appearance: Appearance,
     id: ElementId,
-    entries: Vec<(SharedString, SharedString, Tone, SharedString)>,
+    label: SharedString,
+    events: Vec<LogEvent>,
+    size: EventLogSize,
+    layout: EventLogLayout,
+    source_width: Option<gpui_kit::Pixels>,
+    limit: usize,
+    query: SharedString,
+    following: bool,
+    on_following_change: Option<FollowHandler>,
+    empty_label: SharedString,
+    state: CollectionState,
+    error_message: SharedString,
+    retry_label: SharedString,
+    loading_rows: usize,
+    on_retry: Option<RetryHandler>,
 }
+
+/// Events the web keeps in view at once.
+const EVENT_LOG_VISIBLE_ROWS: f32 = 6.;
 
 impl EventLog {
     pub fn new(
         appearance: &Appearance,
         id: impl Into<ElementId>,
-        entries: Vec<(SharedString, SharedString, Tone, SharedString)>,
+        label: impl Into<SharedString>,
+        events: Vec<LogEvent>,
     ) -> Self {
         Self {
             appearance: appearance.clone(),
             id: id.into(),
-            entries,
+            label: label.into(),
+            events,
+            size: EventLogSize::Md,
+            layout: EventLogLayout::Stacked,
+            source_width: None,
+            limit: 200,
+            query: SharedString::default(),
+            following: false,
+            on_following_change: None,
+            empty_label: "No matching events".into(),
+            state: CollectionState::Ready,
+            error_message: "Could not load events.".into(),
+            retry_label: "Retry".into(),
+            loading_rows: 5,
+            on_retry: None,
         }
+    }
+
+    /// The row rhythm: `Xs` on row-2xs, `Sm` on row-xs, `Md` (default) or `Lg` on a control height.
+    pub fn size(mut self, size: EventLogSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// `Stacked` (default) puts each event on two lines, `Line` on one dense row.
+    pub fn layout(mut self, layout: EventLogLayout) -> Self {
+        self.layout = layout;
+        self
+    }
+
+    /// A fixed width for the line layout's source column, so messages start at one x
+    /// across rows whose sources differ (GET, PATCH, DELETE), as ListRow's
+    /// `leading_width`. An event without a source keeps the empty column. Unset, each
+    /// tag takes its own width.
+    pub fn source_width(mut self, width: gpui_kit::Pixels) -> Self {
+        self.source_width = Some(width);
+        self
+    }
+
+    /// The retained tail before filtering, clamped to 1–10000.
+    pub fn limit(mut self, limit: usize) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    /// A case-insensitive filter over each event's source and message.
+    pub fn query(mut self, query: impl Into<SharedString>) -> Self {
+        self.query = query.into();
+        self
+    }
+
+    /// Whether the log follows new entries; shown on the follow control.
+    pub fn following(mut self, following: bool) -> Self {
+        self.following = following;
+        self
+    }
+
+    /// Shows the follow control and reports the person's pause or resume intent.
+    pub fn on_following_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_following_change = Some(Rc::new(handler));
+        self
+    }
+
+    /// The message when no event matches.
+    pub fn empty_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.empty_label = label.into();
+        self
+    }
+
+    /// The collection's load state; only the body follows it.
+    pub fn state(mut self, state: CollectionState) -> Self {
+        self.state = state;
+        self
+    }
+
+    /// The failure message for an error state that carries none.
+    pub fn error_message(mut self, message: impl Into<SharedString>) -> Self {
+        self.error_message = message.into();
+        self
+    }
+
+    pub fn retry_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.retry_label = label.into();
+        self
+    }
+
+    /// Skeleton rows while loading, one to twenty.
+    pub fn loading_rows(mut self, rows: usize) -> Self {
+        self.loading_rows = rows;
+        self
+    }
+
+    pub fn on_retry(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_retry = Some(Rc::new(handler));
+        self
     }
 }
 
 impl RenderOnce for EventLog {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let s = a.spatial();
-        let mut col = div().w_full().flex().flex_col().gap(px(4.));
-        for (idx, (ts, level, tone, msg)) in self.entries.into_iter().enumerate() {
-            col = col.child(
-                div()
-                    .w_full()
-                    .py(px(3.))
-                    .border_b_1()
-                    .border_color(a.palette().border.gpui())
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(s.gap_sm())
-                    .child(Text::new(a, ts).role(TextRole::Code).muted(true))
-                    .child(Badge::new(a, (self.id.clone(), SharedString::from(idx.to_string())), level).tone(tone))
-                    .child(div().flex_1().min_w_0().child(Text::new(a, msg).role(TextRole::Code))),
+        let p = a.palette();
+        // The Spec owns the header, the title and each event's two lines on
+        // its size's row role, the same as the web recipe.
+        let slots = event_log_spec::resolve(event_log_spec::Props { size: self.size });
+        let unit = slots.row.resolve_min_height(a).unwrap_or(a.spatial().control_height_md());
+        let event_height = unit * self.layout.units();
+
+        // The retained tail, then the query, as the web's retainedEvents.
+        let bound = self.limit.clamp(1, 10_000);
+        let discarded = self.events.len().saturating_sub(bound);
+        let search = self.query.to_lowercase();
+        let retained: Vec<LogEvent> = self.events[discarded..]
+            .iter()
+            .filter(|event| {
+                search.is_empty()
+                    || format!("{} {}", event.source.as_deref().unwrap_or(""), event.message)
+                        .to_lowercase()
+                        .contains(&search)
+            })
+            .cloned()
+            .collect();
+
+        let mut header = slots.header.apply(div(), a).w_full().mb(a.spatial().gap_md()).child(
+            slots.title.apply(div(), a).min_w_0().child(self.label.clone()),
+        );
+        if let Some(handler) = self.on_following_change.clone() {
+            let following = self.following;
+            header = header.child(
+                Button::new(
+                    a,
+                    (self.id.clone(), "follow"),
+                    if following { "Pause following" } else { "Follow latest" },
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(move |_, window, cx| handler(!following, window, cx)),
             );
         }
-        Card::new(a).child(col)
+
+        let mut rows = div()
+            .id((self.id.clone(), "events"))
+            .w_full()
+            .h(event_height * EVENT_LOG_VISIBLE_ROWS)
+            .overflow_y_scroll()
+            .rounded(a.radius())
+            .border_1()
+            .border_color(p.border.gpui())
+            .bg(p.canvas.gpui())
+            .flex()
+            .flex_col();
+        for event in retained.iter().filter(|_| self.layout == EventLogLayout::Line) {
+            // One unit: the dot, the source tag, the message, then the figures.
+            let mut line = slots
+                .line
+                .apply(div(), a)
+                .id(SharedString::from(format!("event-{}", event.id)))
+                .flex_none()
+                .h(event_height)
+                .overflow_hidden()
+                .child(status_dot(a, event.tone.unwrap_or(Tone::Neutral)));
+            if event.source.is_some() || self.source_width.is_some() {
+                let mut tag = slots.tag.apply(div(), a).max_w(relative(0.4)).truncate();
+                if let Some(width) = self.source_width {
+                    tag = tag.w(width);
+                }
+                line = line.child(tag.child(event.source.clone().unwrap_or_default()));
+            }
+            line = line.child(slots.summary.apply(div(), a).truncate().child(event.message.clone()));
+            if let Some(duration) = event.duration.clone() {
+                line = line.child(slots.figure.apply(div(), a).whitespace_nowrap().child(duration));
+            }
+            rows = rows.child(line.child(slots.figure.apply(div(), a).whitespace_nowrap().child(event.time.clone())));
+        }
+        for event in retained.iter().filter(|_| self.layout == EventLogLayout::Stacked) {
+            let ink = event
+                .tone
+                .filter(|tone| !matches!(tone, Tone::Neutral))
+                .map_or(p.ink, |tone| feedback::colors(a, tone).foreground);
+            let mut meta = slots.meta.apply(div(), a).child(event.time.clone());
+            if let Some(source) = event.source.clone() {
+                meta = meta.child(div().min_w_0().truncate().child(source));
+            }
+            rows = rows.child(
+                slots
+                    .row
+                    .apply(div(), a)
+                    .id(SharedString::from(format!("event-{}", event.id)))
+                    .flex_none()
+                    .h(event_height)
+                    .overflow_hidden()
+                    .child(meta)
+                    .child(
+                        slots.message.apply(div(), a).truncate().text_color(ink.gpui()).child(event.message.clone()),
+                    ),
+            );
+        }
+        let mut list = div().w_full().flex().flex_col().gap(a.spatial().gap_sm());
+        if discarded > 0 {
+            list = list.child(
+                a.text(TextRole::Caption)
+                    .text_color(p.muted.gpui())
+                    .child(format!("{discarded} earlier events outside retention")),
+            );
+        }
+        let list = list.child(rows);
+
+        let state = match self.state {
+            CollectionState::Error(message) if message.is_empty() => CollectionState::Error(self.error_message.clone()),
+            state => state,
+        };
+        let mut feedback = CollectionFeedback::new((self.id.clone(), "state"), state)
+            .loading_rows(self.loading_rows)
+            .retry_label(self.retry_label.clone());
+        if let Some(retry) = self.on_retry.clone() {
+            feedback = feedback.on_retry(move |event, window, cx| retry(event, window, cx));
+        }
+        slots
+            .root
+            .apply(div(), a)
+            .id(self.id.clone())
+            .test_support()
+            .role(Role::Log)
+            .aria_label(self.label.clone())
+            .child(header)
+            .child(feedback.body(a, retained.len(), self.empty_label.clone(), list))
     }
 }
 
-/// Binary hex + ASCII gutter inspector displaying 16-byte aligned rows.
+/// Binary hex + ASCII gutter inspector displaying 16-byte aligned rows, the
+/// same as the web's HexViewer: the offset, hex and ASCII columns keep their
+/// intrinsic widths and the rows scroll sideways in a narrow pane, so the
+/// ASCII gutter never gives way to the hex column.
 #[derive(IntoElement)]
 pub struct HexViewer {
     appearance: Appearance,
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     virtualized: bool,
 }
 
 impl HexViewer {
-    pub fn new(appearance: &Appearance, bytes: Vec<u8>) -> Self {
+    /// The bytes are shared, not copied: pass an `Arc<[u8]>` to rebuild the
+    /// viewer every frame over the same body; a `Vec<u8>` or `&[u8]` also works.
+    pub fn new(appearance: &Appearance, bytes: impl Into<Arc<[u8]>>) -> Self {
         Self {
             appearance: appearance.clone(),
-            bytes,
+            bytes: bytes.into(),
             virtualized: false,
         }
     }
@@ -243,7 +539,8 @@ impl HexViewer {
     }
 }
 
-/// One 16-byte row: offset, hex bytes and the ASCII gutter.
+/// One 16-byte row: offset, hex bytes and the ASCII gutter, each at its
+/// intrinsic width on one `row_code` line, as the web's max-content grid.
 fn hex_row(a: &Appearance, bytes: &[u8], row_idx: usize) -> gpui_kit::Div {
     let chunk = &bytes[row_idx * 16..bytes.len().min(row_idx * 16 + 16)];
     let offset = format!("{:08x}", row_idx * 16);
@@ -252,18 +549,32 @@ fn hex_row(a: &Appearance, bytes: &[u8], row_idx: usize) -> gpui_kit::Div {
         .map(|b| format!("{b:02x}"))
         .collect::<Vec<_>>()
         .join(" ");
+    // A short last row keeps the full column widths, as the web pads them.
+    let hex_part = format!("{hex_part:<47}");
     let ascii_part: String = chunk
         .iter()
         .map(|&b| if matches!(b, 0x20..=0x7e) { b as char } else { '.' })
         .collect();
+    let ascii_part = format!("{ascii_part:<16}");
+    let line = a.spatial().row_code();
+    let column = |text: String, muted: bool| {
+        Text::new(a, text)
+            .role(TextRole::Code)
+            .muted(muted)
+            .flex_none()
+            .whitespace_nowrap()
+            .line_height(line)
+    };
     div()
-        .w_full()
+        .flex_none()
+        .h(line)
         .flex()
         .flex_row()
-        .gap(a.spatial().gap_md())
-        .child(Text::new(a, offset).role(TextRole::Code).muted(true))
-        .child(div().flex_1().child(Text::new(a, hex_part).role(TextRole::Code)))
-        .child(Text::new(a, ascii_part).role(TextRole::Code).muted(true))
+        .items_center()
+        .gap(a.spatial().gap_lg())
+        .child(column(offset, true))
+        .child(column(hex_part, false))
+        .child(column(ascii_part, true))
 }
 
 impl RenderOnce for HexViewer {
@@ -271,10 +582,11 @@ impl RenderOnce for HexViewer {
         let a = &self.appearance;
         let rows = self.bytes.len().div_ceil(16);
         if self.virtualized {
-            // A uniform list needs rows of one height, so the 2px rhythm between
-            // rows becomes 1px above and below each, and the frame is the web's
-            // bordered panel rather than a Card, which cannot fill a pane.
-            let bytes = std::rc::Rc::new(self.bytes);
+            // Every row is exactly one `row_code` line, so the uniform list's
+            // pitch is the code line's; the list measures the widest row and
+            // scrolls sideways when the pane is narrower. The frame is the
+            // web's bordered panel rather than a Card, which cannot fill a pane.
+            let bytes = self.bytes.clone();
             let appearance = a.clone();
             return div()
                 .size_full()
@@ -287,20 +599,21 @@ impl RenderOnce for HexViewer {
                 .p(a.spatial().inset_md())
                 .child(
                     gpui_kit::uniform_list("hex-rows", rows, move |range, _, _| {
-                        range
-                            .map(|index| hex_row(&appearance, &bytes, index).py(px(1.)))
-                            .collect::<Vec<_>>()
+                        range.map(|index| hex_row(&appearance, &bytes, index)).collect::<Vec<_>>()
                     })
+                    .with_horizontal_sizing_behavior(gpui_kit::ListHorizontalSizingBehavior::Unconstrained)
                     .flex_1()
                     .min_h_0(),
                 )
                 .into_any_element();
         }
-        let mut col = div().w_full().flex().flex_col().gap(px(2.));
+        let mut col = div().flex().flex_col();
         for row_idx in 0..rows {
             col = col.child(hex_row(a, &self.bytes, row_idx));
         }
-        Card::new(a).child(col).into_any_element()
+        Card::new(a)
+            .child(div().id("hex-rows").w_full().overflow_x_scroll().child(col))
+            .into_any_element()
     }
 }
 

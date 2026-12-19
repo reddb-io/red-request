@@ -76,6 +76,7 @@ pub struct KeyValueTable {
     header_hidden: bool,
     mono: bool,
     mono_keys: bool,
+    muted_keys: bool,
     size: Option<KeyValueTableSize>,
     on_rows_change: Option<RowsChange>,
 }
@@ -99,6 +100,7 @@ impl KeyValueTable {
             header_hidden: false,
             mono: false,
             mono_keys: false,
+            muted_keys: true,
             size: None,
             on_rows_change: None,
         }
@@ -194,6 +196,13 @@ impl KeyValueTable {
         self
     }
 
+    /// Mutes the read-only key column, so the values lead, as an inspector reads
+    /// them. On by default; `false` writes the keys in the row's ink.
+    pub fn muted_keys(mut self, muted: bool) -> Self {
+        self.muted_keys = muted;
+        self
+    }
+
     /// Row height relative to Density. Defaults to `Xs` (row-xs) when read-only,
     /// a dense inspector list, and to `Sm` (one table row) when editable.
     pub fn size(mut self, size: KeyValueTableSize) -> Self {
@@ -218,7 +227,7 @@ fn next_row_id(rows: &[KeyValueRow]) -> SharedString {
 }
 
 impl RenderOnce for KeyValueTable {
-    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let s = a.spatial();
         let p = a.palette();
@@ -227,14 +236,17 @@ impl RenderOnce for KeyValueTable {
             size,
             mono: if self.mono { spec::Mono::True } else { spec::Mono::False },
             mono_keys: if self.mono_keys { spec::MonoKeys::True } else { spec::MonoKeys::False },
+            muted_keys: if self.muted_keys { spec::MutedKeys::True } else { spec::MutedKeys::False },
         };
         let slots = spec::resolve(props);
-        // A field sits one control step under its row, as the web's KEY_VALUE_FIELD_SIZES.
+        // A field sits on the next control step under its row's own height, the
+        // largest that stays under it at every Density, as the web's KEY_VALUE_FIELD_SIZES:
+        // row-xs holds an xs field, a table row md, control-xl lg and control-2xl xl.
         let field_size = match size {
-            KeyValueTableSize::Xs => InputSize::ThreeXs,
-            KeyValueTableSize::Sm => InputSize::Xs,
-            KeyValueTableSize::Md => InputSize::Sm,
-            KeyValueTableSize::Lg => InputSize::Md,
+            KeyValueTableSize::Xs => InputSize::Xs,
+            KeyValueTableSize::Sm => InputSize::Md,
+            KeyValueTableSize::Md => InputSize::Lg,
+            KeyValueTableSize::Lg => InputSize::Xl,
         };
         // The headings keep the caption role whatever role the columns take.
         let heading = spec::resolve(spec::Props { mono: spec::Mono::False, mono_keys: spec::MonoKeys::False, ..props });
@@ -296,18 +308,34 @@ impl RenderOnce for KeyValueTable {
             let field = if !self.editable {
                 None
             } else if let Some((name, value)) = self.inputs.remove(&row.id) {
-                let input = |part: &str, state: &Entity<InputState>, heading: &SharedString, mono: bool| {
-                    Input::new(a, key(format!("{part}-field-{}", row.id)), state, format!("{heading}, {named}"))
-                        .variant(InputVariant::Filled)
-                        .size(field_size)
-                        .mono(mono)
-                        .disabled(self.disabled)
+                // The Spec's cell field: the table's divider edge over the raised surface at
+                // rest, the subtle control edge under the pointer, the focus ring on focus.
+                let mut input = |part: &str, state: &Entity<InputState>, heading: &SharedString, mono: bool| {
+                    let hover = window.use_keyed_state(key(format!("{part}-hover-{}", row.id)), cx, |_, _| false);
+                    let hovered = *hover.read(cx) && !self.disabled;
+                    div()
+                        .id(key(format!("{part}-cell-{}", row.id)))
+                        .w_full()
+                        .min_w_0()
+                        .on_hover(move |over, _, cx| {
+                            hover.update(cx, |hovered, cx| {
+                                *hovered = *over;
+                                cx.notify();
+                            })
+                        })
+                        .child(
+                            Input::new(a, key(format!("{part}-field-{}", row.id)), state, format!("{heading}, {named}"))
+                                .variant(InputVariant::Filled)
+                                .size(field_size)
+                                .mono(mono)
+                                .disabled(self.disabled)
+                                .cell(slots.field, hovered),
+                        )
                         .into_any_element()
                 };
-                Some((
-                    input("name", &name, &self.name_label, self.mono_keys),
-                    input("value", &value, &self.value_label, self.mono),
-                ))
+                let name = input("name", &name, &self.name_label, self.mono_keys);
+                let value = input("value", &value, &self.value_label, self.mono);
+                Some((name, value))
             } else {
                 self.fields.remove(&row.id)
             };
@@ -316,11 +344,12 @@ impl RenderOnce for KeyValueTable {
                 Some((name, value)) => (name, value),
                 // A truncated name or value shows whole in its tooltip, as the web's title.
                 None => (
-                    div()
+                    // The Spec mutes the key while `muted_keys`; otherwise it takes the row's ink.
+                    slots
+                        .name_text
+                        .apply(div(), a)
                         .id(key(format!("name-{}", row.id)))
-                        .min_w_0()
                         .truncate()
-                        .text_color(p.muted.gpui())
                         .child(row.name.clone())
                         .when(!row.name.is_empty(), |el| {
                             let tip = row.name.clone();

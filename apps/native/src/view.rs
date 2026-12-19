@@ -8,9 +8,9 @@ use reddb_design_system_gpui::{
     Appearance, ButtonStyle, ControlSize, IconName as DsIcon, TextRole,
     app::{ListRow, ListRowVariant, SidebarPanel, SidebarRailItem, SplitView},
     base::{
-        Badge, BadgeSize, Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow,
-        IconButton, Input as DsInput, InputGroup, InputGroupSize, Navbar, TabItem, Tabs,
-        TabsVariant, Text, WindowControlAction, WindowControls, perform_window_action,
+        Badge, Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow, IconButton,
+        Input as DsInput, InputGroup, InputGroupSize, Navbar, TabItem, Tabs, TabsVariant, Text,
+        WindowControlAction, WindowControls, perform_window_action,
     },
     data::{KeyValueRow, KeyValueTable},
     gpui::{
@@ -189,7 +189,6 @@ impl Desktop {
     /// An HTTP method tag: the DS xs Badge in the method's series colour.
     fn method_badge(&self, id: impl Into<ElementId>, method: &str) -> Badge {
         Badge::new(&self.skin, id, method.to_owned())
-            .size(BadgeSize::Xs)
             .mono(true)
             .when_some(method_series(method), |badge, series| badge.series(series))
     }
@@ -260,26 +259,27 @@ impl Desktop {
                 .values()
                 .filter(|request| request.collection == Some(collection))
                 .count();
+            let owner = cx.entity().downgrade();
             list = list.child(
-                self.dense_row(
+                ListRow::new(
+                    &self.skin,
                     SharedString::from(format!("collection-{collection}")),
-                    false,
+                    name.clone(),
                 )
-                .h(px(t.sp.row_md))
-                .child(
-                    DsIcon::render(
-                        if collapsed {
-                            DsIcon::ChevronRight
+                .variant(ListRowVariant::Group)
+                .count(count)
+                .expanded(!collapsed)
+                .on_toggle(move |open, _, cx| {
+                    let _ = owner.update(cx, |app, cx| {
+                        if *open {
+                            app.collapsed.remove(&collection);
                         } else {
-                            DsIcon::ChevronDown
-                        },
-                        px(t.sp.icon_size_sm),
-                    )
-                    .text_color(t.muted),
-                )
-                .child(section_label(&self.skin, name.clone()).flex_1().truncate())
-                .child(self.quiet(count.to_string()))
-                .child(
+                            app.collapsed.insert(collection);
+                        }
+                        cx.notify();
+                    });
+                })
+                .action(
                     self.icon_button(
                         SharedString::from(format!("new-in-{collection}")),
                         "New request here",
@@ -289,18 +289,10 @@ impl Desktop {
                     .tooltip("New request here")
                     .disabled(locked)
                     .on_click(cx.listener(move |app, _, window, cx| {
-                        // The row toggles the collection; this action must not.
-                        cx.stop_propagation();
                         app.collapsed.remove(&collection);
                         app.add_request(Some(collection), window, cx);
                     })),
-                )
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if !app.collapsed.remove(&collection) {
-                        app.collapsed.insert(collection);
-                    }
-                    cx.notify();
-                })),
+                ),
             );
             if !collapsed {
                 for (&id, request) in &self.workspace.data.requests {
@@ -387,13 +379,9 @@ impl Desktop {
         .variant(ListRowVariant::Nav)
         .depth(1)
         .selected(selected)
-        .disabled(busy)
-        .leading(
-            div()
-                .w(px(t.sp.section_gap + t.sp.gap_lg))
-                .flex()
-                .child(self.method_badge(SharedString::from(format!("method-{id}")), method)),
-        )
+        .inert(busy)
+        .leading_width(px(t.sp.section_gap + t.sp.gap_lg))
+        .leading(self.method_badge(SharedString::from(format!("method-{id}")), method))
         .on_click(cx.listener(move |app, _, window, cx| app.select(Some(id), window, cx)))
     }
 

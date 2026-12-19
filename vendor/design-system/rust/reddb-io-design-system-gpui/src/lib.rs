@@ -17,7 +17,10 @@ pub use design_system::{
 };
 /// GPUI and GPUI Kit types at the version used by this crate.
 pub use gpui_kit as gpui;
-pub use tokens::{Color, Density, MotionLevel, MotionSpec, Palette, Scheme, SeriesRole, Spacing, SpatialRoles};
+pub use tokens::{
+    Color, Density, MotionLevel, MotionSpec, Palette, Scheme, SeriesRole, Spacing, SpatialRoles,
+    SpringName, SpringSpec,
+};
 
 use gpui_kit::component::{
     Icon, Selectable, Sizable, Size, WindowExt,
@@ -662,6 +665,24 @@ impl Appearance {
     #[inline]
     pub fn motion_spec(&self) -> MotionSpec {
         self.system.tokens.motion_spec(self.motion())
+    }
+
+    /// A spring preset, shared with the web `--reddb-spring-*` tokens.
+    pub fn spring(&self, name: SpringName) -> SpringSpec {
+        self.system.tokens.spring(name)
+    }
+
+    /// The spring a moving part settles on at this motion level, and how long
+    /// it runs at this Density. `None` when motion is calm or reduced.
+    pub fn settle(&self) -> Option<(SpringSpec, std::time::Duration)> {
+        let spring = self.spring(self.motion_spec().settle_spring?);
+        let ms = spring.settle_ms as f32 * self.motion_tempo();
+        Some((spring, std::time::Duration::from_secs_f32(ms / 1000.)))
+    }
+
+    /// Duration multiplier for this Density: Tiny finishes sooner.
+    pub fn motion_tempo(&self) -> f32 {
+        self.system.tokens.motion_tempo(self.density())
     }
 
     /// Compatibility shim for callers older than the composition protocol.

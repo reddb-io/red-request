@@ -63,7 +63,7 @@ pub use card::{Card, CardActionsAlign, CardPadding, CardVariant};
 pub use celebration::{Celebration, CelebrationIntensity, SparkParticle, compute_sparks};
 pub use choice::{Checkbox, CheckboxState, RadioGroup, RadioOption, Switch};
 pub use date_picker::{DatePicker, DateRangePicker};
-pub use description_list::{DescriptionList, DescriptionListGap, DescriptionListItem};
+pub use description_list::{DescriptionList, DescriptionListGap, DescriptionListItem, DescriptionListSize};
 pub use dialog::{Dialog, DialogPanel, DialogSize, Drawer, DrawerSide};
 pub use disclosure::{Disclosure, DisclosureVariant};
 pub use expandable_toolbar::{ExpandableToolbar, ToolbarAction, ToolbarDirection, ToolbarMode, ToolbarRadius};

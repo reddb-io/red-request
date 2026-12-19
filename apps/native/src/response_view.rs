@@ -7,11 +7,11 @@ use crate::{ResponseMode, ResponseTab};
 use reddb_design_system_gpui::{
     ControlSize, IconName, SeriesRole, TextRole,
     base::{
-        Badge, BadgeSize, BadgeVariant, ButtonVariant, Disclosure, DisclosureVariant, EmptyState,
+        Badge, BadgeVariant, ButtonVariant, Disclosure, DisclosureVariant, EmptyState,
         EmptyStateSize, StatusIndicator, TabItem, Tabs, TabsVariant, ToggleGroup,
         ToggleGroupVariant, ToggleOption, Tone,
     },
-    data::{JsonTree, KeyValueRow, KeyValueTable},
+    data::{HexViewer, JsonTree, KeyValueRow, KeyValueTable},
     gpui::{prelude::FluentBuilder as _, *},
 };
 
@@ -68,7 +68,6 @@ impl Desktop {
             status = status
                 .child(
                     Badge::new(a, "response-status", response.status.to_string())
-                        .size(BadgeSize::Xs)
                         .variant(BadgeVariant::Text)
                         .mono(true)
                         .tone(tone),
@@ -94,11 +93,8 @@ impl Desktop {
                     ))
                 });
         } else {
-            status = status.child(
-                Badge::new(a, "response-status", "Request failed")
-                    .size(BadgeSize::Xs)
-                    .tone(Tone::Danger),
-            );
+            status =
+                status.child(Badge::new(a, "response-status", "Request failed").tone(Tone::Danger));
         }
         let sections = [
             (ResponseTab::Request, "request", "Request"),
@@ -456,54 +452,13 @@ impl Desktop {
         self.skin.text(TextRole::Code).child(text.into())
     }
 
-    fn hex_body(&self, bytes: &[u8]) -> Div {
-        let t = self.tones();
-        let rows = bytes
-            .chunks(16)
-            .take(DISPLAY_LIMIT)
-            .enumerate()
-            .map(|(index, chunk)| {
-                let hex = chunk
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let ascii: String = chunk
-                    .iter()
-                    .map(|&byte| {
-                        if byte.is_ascii_graphic() || byte == b' ' {
-                            char::from(byte)
-                        } else {
-                            '.'
-                        }
-                    })
-                    .collect();
-                div()
-                    .h(px(t.sp.row_code))
-                    .flex()
-                    .flex_none()
-                    .gap(px(t.sp.gap_lg))
-                    .child(
-                        self.code_text(format!("{:08x}", index * 16))
-                            .text_color(t.faint),
-                    )
-                    .child(self.code_text(format!("{hex:<47}")).whitespace_nowrap())
-                    .child(
-                        self.code_text(ascii)
-                            .text_color(t.muted)
-                            .whitespace_nowrap(),
-                    )
-            });
-        div().flex_1().min_h_0().child(
-            div()
-                .id("response-hex-lines")
-                .size_full()
-                .overflow_scroll()
-                .children(rows)
-                .when(bytes.len() > DISPLAY_LIMIT * 16, |rows| {
-                    rows.child(self.quiet("Showing the first 16,000 bytes"))
-                }),
-        )
+    fn hex_body(&self, bytes: &std::sync::Arc<[u8]>) -> Div {
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(HexViewer::new(&self.skin, bytes.clone()).virtualized(true))
     }
 
     fn response_insights(&self, response: &Response) -> Div {
@@ -536,11 +491,7 @@ impl Desktop {
                     )
                     .child(self.quiet(detail).flex_1().min_w_0().truncate())
                     .when_some(value, |row, value| {
-                        row.child(
-                            Badge::new(a, ("insight-value", index), value)
-                                .size(BadgeSize::Xs)
-                                .tone(tone),
-                        )
+                        row.child(Badge::new(a, ("insight-value", index), value).tone(tone))
                     }),
             );
         }
@@ -576,14 +527,17 @@ impl Desktop {
                             .bg(a.series_color(SeriesRole::One).gpui()),
                     ),
             )
-            .child(
-                div()
-                    .child(self.detail_row(
+            .child(self.details(
+                "timing-details",
+                "Timings",
+                vec![
+                    (
                         "Response headers",
                         format_duration(response.headers_elapsed),
-                    ))
-                    .child(self.detail_row("Body download", format_duration(read_body))),
-            )
+                    ),
+                    ("Body download", format_duration(read_body)),
+                ],
+            ))
     }
 
     fn response_tls(&self, response: &Response) -> Div {
@@ -613,10 +567,7 @@ impl Desktop {
             .flex_col()
             .gap(px(t.sp.gap_lg))
             .child(section_label(a, "Connection"))
-            .children(
-                rows.into_iter()
-                    .map(|(label, value)| self.detail_row(label, value)),
-            );
+            .child(self.details("connection-details", "Connection", rows));
         if let Some(cert) = &response.certificate {
             let mut rows = vec![
                 ("Subject", cert.subject.clone()),
@@ -629,30 +580,28 @@ impl Desktop {
             }
             content = content
                 .child(section_label(a, "Certificate").pt(px(t.sp.gap_lg)))
-                .children(
-                    rows.into_iter()
-                        .map(|(label, value)| self.detail_row(label, value)),
-                );
+                .child(self.details("certificate-details", "Certificate", rows));
         } else {
             content = content.child(self.quiet("Peer certificate metadata unavailable"));
         }
         div().size_full().child(content)
     }
 
-    /// A dense label/value row in mono caption text.
-    fn detail_row(&self, label: &'static str, value: String) -> Div {
-        let t = self.tones();
-        div()
-            .min_h(px(t.sp.row_xs))
-            .py(px(t.sp.table_inset))
-            .flex()
-            .items_center()
-            .gap(px(t.sp.gap_lg))
-            .px(px(t.sp.inset_sm))
-            .border_b_1()
-            .border_color(t.border)
-            .child(self.quiet(label).w(relative(0.36)).flex_none().truncate())
-            .child(self.code_text(value).flex_1().min_w_0())
+    /// Label/value details as the DS read-only inspector: muted labels, values
+    /// in the Code role, a long value truncated with its full text in a tooltip.
+    fn details(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        rows: Vec<(&'static str, String)>,
+    ) -> KeyValueTable {
+        KeyValueTable::new(&self.skin, id, label)
+            .header_hidden(true)
+            .mono(true)
+            .rows(
+                rows.into_iter()
+                    .map(|(name, value)| KeyValueRow::new(name, name, value)),
+            )
     }
 }
 
@@ -850,7 +799,7 @@ mod tests {
             headers_elapsed: Duration::from_millis(2),
             elapsed: Duration::from_millis(5),
             truncated: false,
-            body: Vec::new(),
+            body: Vec::new().into(),
             json: None,
             headers: reqwest::header::HeaderMap::new(),
         };

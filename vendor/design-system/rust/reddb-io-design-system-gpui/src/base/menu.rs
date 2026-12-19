@@ -142,13 +142,18 @@ impl RenderOnce for DropdownMenu {
                     let invoke = action.invoke.clone();
                     let label = action.label.clone();
                     let rows = rows.clone();
+                    let disabled = action.disabled;
                     menu.item(
                         PopupMenuItem::element(move |_, _| {
+                            // The Spec's foreground ink overrides GPUI Kit's muted
+                            // disabled ink, so a disabled row fades to half, as the
+                            // web's `data-[disabled]:opacity-50`.
                             slots
                                 .item
                                 .apply(div(), &rows)
                                 .px(px(0.))
                                 .min_h(floor.max(px(0.)))
+                                .when(disabled, |row| row.opacity(0.5))
                                 .child(label.clone())
                         })
                         .disabled(action.disabled)
