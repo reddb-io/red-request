@@ -170,7 +170,7 @@ impl SidebarLayout {
     }
 
     /// Permanent commands at the foot of the contextual menu, such as Settings: usually a
-    /// plain `Toolbar`. It stays at the foot while the menu above it scrolls, as on the web.
+    /// `Toolbar::new(..).plain()`. It stays at the foot while the menu above it scrolls, as on the web.
     pub fn menu_footer(mut self, element: impl IntoElement) -> Self {
         self.menu_footer = Some(element.into_any_element());
         self

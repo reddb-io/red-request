@@ -1,15 +1,15 @@
 use super::{
+    IconButton, IconSize,
     motion::{exit_progress, exit_run, without_hits},
-    navigation::nav_control,
     overlays::overlay,
 };
-use crate::{Appearance, ButtonStyle, ControlSize, TextRole};
+use crate::{Appearance, ButtonStyle, ControlSize, IconName, specs::dialog as dialog_spec};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
     WeakFocusHandle, Window, anchored,
-    base::{Button, Dialog as KitDialog, DialogBackdrop, DialogPopup},
+    base::{Dialog as KitDialog, DialogBackdrop, DialogPopup},
     deferred, div, point,
     prelude::FluentBuilder as _,
     px,
@@ -99,6 +99,8 @@ struct ModalState {
     trap: FocusHandle,
     surface: FocusHandle,
     trigger: FocusHandle,
+    /// The standard close control's, so it takes and reports focus as a tab stop.
+    close: FocusHandle,
     previous: Option<WeakFocusHandle>,
     /// When it last closed. Until its exit runs out, the closed modal still
     /// draws as it leaves, out of reach of the pointer and the keyboard.
@@ -255,6 +257,7 @@ impl Dialog {
                 trap: cx.focus_handle(),
                 surface: cx.focus_handle(),
                 trigger: cx.focus_handle(),
+                close: cx.focus_handle(),
                 previous: None,
                 closed_at: None,
                 leaving: cx.focus_handle(),
@@ -270,6 +273,7 @@ impl Dialog {
         let trap_focus = modal.trap.clone();
         let surface_focus = modal.surface.clone();
         let leaving_focus = modal.leaving.clone();
+        let close_focus = modal.close.clone();
         let handle = DialogPanel {
             state: state.downgrade(),
             generation: modal.generation,
@@ -345,39 +349,42 @@ impl Dialog {
             None => self.width.min(available_width),
         };
         let full_height = side.is_some_and(DrawerSide::vertical);
-        let title = appearance.text(TextRole::Heading).min_w_0().child(self.title.clone());
+        let slots = dialog_spec::resolve(dialog_spec::Props {});
+        // The web's X: an icon-only ghost control pinned to the top trailing corner,
+        // its glyph the Icon's `lg`, outside the column the Spec's gaps space.
         let close = self.close_label.map(|label| {
-            nav_control(
-                Button::new((self.id.clone(), "close"))
-                    .accessibility_label(label.clone())
-                    .tab_stop(live),
-                appearance,
-                label,
-                false,
-                false,
-            )
-            .on_click({
-                let handle = handle.clone();
-                move |_, window, cx| handle.dismiss(window, cx)
-            })
-        });
-        let head = div()
-            .flex()
-            .justify_between()
-            .items_start()
-            .gap(spacing.gap_md())
-            .child(title)
-            .children(close);
-        let actions = self.actions.map(|actions| {
+            let control = IconButton::new(appearance, (self.id.clone(), "close"), label, IconName::X)
+                .size(ControlSize::Sm)
+                .glyph_size(IconSize::Lg)
+                .managed_focus(&close_focus, live);
             div()
-                .flex()
-                .flex_wrap()
-                .justify_end()
-                .gap(spacing.gap_md())
-                .child(actions(handle.clone(), window, cx))
+                .absolute()
+                .top(spacing.inset_sm())
+                .right(spacing.inset_sm())
+                .child(if live {
+                    let handle = handle.clone();
+                    control.on_click(move |_, window, cx| handle.dismiss(window, cx))
+                } else {
+                    control
+                })
         });
-        let panel = overlay(appearance, cx)
-            .id((self.id.clone(), "panel"))
+        let title = slots
+            .title
+            .apply_text(div(), appearance)
+            .min_w_0()
+            .when(close.is_some(), |title| title.pr(spacing.control_height_md()))
+            .child(self.title.clone());
+        let description = self
+            .description
+            .map(|description| slots.description.apply_text(div(), appearance).child(description));
+        let head = slots.header.apply(div(), appearance).child(title).children(description);
+        let actions = self.actions.map(|actions| {
+            slots.actions.apply(div(), appearance).child(actions(handle.clone(), window, cx))
+        });
+        let content = self.content.map(|content| slots.body.apply(div(), appearance).flex_col().child(content));
+        let panel = slots
+            .root
+            .apply_styled(overlay(appearance, cx).id((self.id.clone(), "panel")), appearance)
             .test_support()
             .when(live, |panel| {
                 panel.track_focus(&surface_focus).tab_group().on_key_down({
@@ -395,24 +402,14 @@ impl Dialog {
             .w(width)
             .when(full_height, |panel| panel.h(available_height))
             .max_h(available_height)
-            .flex()
             .flex_col()
-            .gap(spacing.layout_gap_sm())
-            .p(spacing.layout_gap_md())
-            .rounded(if side.is_some() {
-                px(0.)
-            } else {
-                appearance.panel_radius()
-            })
+            // A drawer meets its edge square.
+            .when(side.is_some(), |panel| panel.rounded(px(0.)))
             .overflow_y_scroll()
+            // The web's order: heading, close, body, actions.
             .child(head)
-            .children(self.description.map(|description| {
-                appearance
-                    .text(TextRole::Body)
-                    .text_color(appearance.palette().muted.gpui())
-                    .child(description)
-            }))
-            .children(self.content)
+            .children(close)
+            .children(content)
             .children(actions);
         let palette = appearance.palette();
         let scrim = palette.scrim.unwrap_or(palette.ink).gpui();
@@ -698,6 +695,28 @@ mod tests {
             window.render_frame(cx);
             window.render_frame(cx);
             assert!(window.try_find(panel.clone()).is_none(), "gone after the exit");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn the_close_is_the_webs_x_in_the_top_trailing_inset() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let (handle, view, _) = page(&mut app, MotionLevel::Calm);
+        let inset = view.read_with(&app, |page, _| page.appearance.spatial().inset_sm());
+        let close = (ElementId::from("report"), "close");
+        let panel = (ElementId::from("report"), "panel");
+        app.update_window(handle, |_, window, cx| {
+            window.click((ElementId::from("report"), "trigger"), cx);
+            window.render_frame(cx);
+            let (outer, x) = (window.find(panel.clone()).bounds(), window.find(close.clone()).bounds());
+            // Inside the 1px overlay edge, as an absolute box sits on the web.
+            let corner = inset + px(1.);
+            assert_eq!((x.top() - outer.top(), outer.right() - x.right()), (corner, corner));
+            window.click(close.clone(), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(panel.clone()).is_none(), "the X closes it");
         })
         .unwrap();
     }

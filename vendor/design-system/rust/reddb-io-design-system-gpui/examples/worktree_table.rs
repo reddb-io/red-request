@@ -67,7 +67,8 @@ impl Worktrees {
         Self {
             appearance,
             project,
-            actions: Toolbar::new("actions", "Filter actions"),
+            // In the filter row beside the fields: no box of its own.
+            actions: Toolbar::new("actions", "Filter actions").plain(),
             inventory,
             filters,
             results,

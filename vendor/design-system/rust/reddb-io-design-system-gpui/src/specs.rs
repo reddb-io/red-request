@@ -25,12 +25,12 @@ use gpui_kit::{AnyElement, Div, ElementId, FontWeight, IntoElement as _, Pixels,
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecRailWidth { Xs, Sm, Md, Lg }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecRadius { None, Sm, Md, Lg, Full }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecSurface { Transparent, Base, Raised, Sunken, Overlay, Primary, Muted, Subtle, Selected }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecBorder { None, Muted, ControlEdge, ControlEdgeSubtle, Primary, Transparent, Divider, Edge, EdgeDivider, SunkenEdge }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecBorder { None, Muted, ControlEdge, ControlEdgeSubtle, Primary, Transparent, Divider, Edge, EdgeDivider, SunkenEdge, OverlayEdge }
 /// The side a full border is drawn on; `Start` and `End` are the left and right edges here, as GPUI lays out left to right.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecBorderSide { All, Top, Bottom, Start, End }
 /// A flex basis: zero, the whole line, or a container step (`--reddb-container-*`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecBasis { Zero, Full, Container3xs, Container2xs, ContainerXs, ContainerSm, ContainerMd, ContainerLg, ContainerXl, Container2xl, Container3xl }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecText { Foreground, InkMuted, InkSubtle, InkHint, OnPrimary, OnFeedback, Primary, Series1Text, Series2Text, Series3Text, Series4Text, Series5Text, Series6Text, SeriesHighlightText }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecText { Foreground, InkMuted, InkSubtle, InkHint, Danger, OnPrimary, OnFeedback, Primary, Series1Text, Series2Text, Series3Text, Series4Text, Series5Text, Series6Text, SeriesHighlightText }
 impl SpecText {
     /// The ink this text colour resolves to under `a`, for a part a renderer draws itself.
     pub fn color(self, a: &Appearance) -> gpui_kit::Hsla {
@@ -42,6 +42,7 @@ impl SpecText {
             SpecText::InkMuted => p.muted.gpui(),
             SpecText::InkSubtle => p.ink_subtle().gpui(),
             SpecText::InkHint => a.hint_ink(),
+            SpecText::Danger => p.danger.gpui(),
             SpecText::OnPrimary => p.on_primary.gpui(),
             SpecText::OnFeedback => p.on_primary.gpui(),
             SpecText::Primary => p.primary.gpui(),
@@ -60,8 +61,9 @@ impl SpecText {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecFamily { Sans, Code }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecNumeric { Tabular }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecTracking { Normal, Tight, Tighter, Wide }
-/// The Brand's line height over a type role's own: `Snug` is `--reddb-line-height-snug` (1.25).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecLeading { Snug }
+/// The Brand's line height over a type role's own: `Snug` is `--reddb-line-height-snug` (1.25),
+/// `Tight` is `--reddb-line-height-tight`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecLeading { Snug, Tight }
 
 impl SpecTracking {
     /// The Brand letter spacing this names.
@@ -169,6 +171,7 @@ impl SpecSlot {
     pub fn resolve_line_height(&self, a: &Appearance) -> Option<Pixels> {
         self.resolve_role(a).map(|role| match self.leading {
             Some(SpecLeading::Snug) => Appearance::whole_line(a.text_size(role), 1.25),
+            Some(SpecLeading::Tight) => Appearance::whole_line(a.text_size(role), a.tight_line_height()),
             None => a.text_line_height(role),
         })
     }
@@ -392,6 +395,7 @@ impl SpecSlot {
                 SpecBorder::Transparent => Some(transparent_black()),
                 // The palette carries one edge: the Application theme's base and sunken edges are one colour.
                 SpecBorder::Edge | SpecBorder::EdgeDivider | SpecBorder::SunkenEdge => Some(p.border.gpui()),
+                SpecBorder::OverlayEdge => Some(p.overlay_border().gpui()),
             };
             if let Some(color) = color {
                 let side = match border {
@@ -1136,6 +1140,20 @@ pub mod toolbar {
     }
 
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub enum Appearance {
+        #[default]
+        Outline,
+        Plain,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub enum Orientation {
+        #[default]
+        Horizontal,
+        Vertical,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     pub enum Size {
         Lg,
         #[default]
@@ -1145,30 +1163,59 @@ pub mod toolbar {
 
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     pub struct Props {
+        pub appearance: Appearance,
+        pub orientation: Orientation,
         pub size: Size,
     }
 
     pub fn resolve(props: Props) -> Slots {
         let mut slots = Slots::default();
         slots.item.align = Some(SpecAlign::Center);
-        slots.item.padding_x = Some(SpecPadding::Sm);
-        slots.item.type_role = Some(SpecTypeRole::Body);
+        slots.item.shrink = Some(false);
         slots.root.direction = Some(SpecDirection::Row);
         slots.root.align = Some(SpecAlign::Center);
         slots.root.gap = Some(SpecGap::Sm);
-        slots.root.padding = Some(SpecPadding::Sm);
-        slots.root.radius = Some(SpecRadius::Md);
-        slots.root.surface = Some(SpecSurface::Base);
-        slots.root.border = Some(SpecBorder::Muted);
+        match props.appearance {
+            Appearance::Outline => {
+                slots.root.padding = Some(SpecPadding::Sm);
+                slots.root.radius = Some(SpecRadius::Md);
+                slots.root.surface = Some(SpecSurface::Base);
+                slots.root.border = Some(SpecBorder::Muted);
+            }
+            Appearance::Plain => {
+                slots.root.padding = Some(SpecPadding::None);
+                slots.root.surface = Some(SpecSurface::Transparent);
+                slots.root.border = Some(SpecBorder::None);
+            }
+        }
+        match props.orientation {
+            Orientation::Horizontal => {
+                slots.root.wrap = Some(true);
+            }
+            Orientation::Vertical => {
+                slots.root.direction = Some(SpecDirection::Column);
+                slots.root.align = Some(SpecAlign::Stretch);
+            }
+        }
         match props.size {
             Size::Lg => {
+                slots.item.padding_x = Some(SpecPadding::Lg);
                 slots.item.min_height = Some(SpecMinHeight::ControlLg);
+                slots.item.type_role = Some(SpecTypeRole::Label);
+                slots.item.leading = Some(SpecLeading::Tight);
             }
             Size::Md => {
+                slots.item.padding_x = Some(SpecPadding::Md);
                 slots.item.min_height = Some(SpecMinHeight::ControlMd);
+                slots.item.type_role = Some(SpecTypeRole::Label);
+                slots.item.leading = Some(SpecLeading::Tight);
             }
             Size::Sm => {
+                slots.item.padding_x = Some(SpecPadding::Sm);
                 slots.item.min_height = Some(SpecMinHeight::ControlSm);
+                slots.item.type_role = Some(SpecTypeRole::Caption);
+                slots.item.weight = Some(SpecWeight::Medium);
+                slots.item.leading = Some(SpecLeading::Tight);
             }
         }
         slots
@@ -1495,7 +1542,7 @@ pub mod card {
         slots.body.gap = Some(SpecGap::LayoutSm);
         slots.body.min_width = Some(SpecMinWidth::Zero);
         slots.description.text = Some(SpecText::InkMuted);
-        slots.description.type_role = Some(SpecTypeRole::Body);
+        slots.description.type_role = Some(SpecTypeRole::Caption);
         slots.footer.direction = Some(SpecDirection::Row);
         slots.footer.wrap = Some(true);
         slots.footer.align = Some(SpecAlign::Center);
@@ -1512,6 +1559,7 @@ pub mod card {
         slots.root.overflow = Some(SpecOverflow::Hidden);
         slots.title.text = Some(SpecText::Foreground);
         slots.title.type_role = Some(SpecTypeRole::Heading);
+        slots.title.leading = Some(SpecLeading::Tight);
         match props.padding {
             Padding::Md => {
                 slots.header.padding = Some(SpecPadding::Md);
@@ -1726,6 +1774,7 @@ pub mod dialog {
         pub actions: SpecSlot,
         pub body: SpecSlot,
         pub description: SpecSlot,
+        pub header: SpecSlot,
         pub root: SpecSlot,
         pub title: SpecSlot,
     }
@@ -1740,24 +1789,22 @@ pub mod dialog {
         slots.actions.wrap = Some(true);
         slots.actions.align = Some(SpecAlign::Center);
         slots.actions.justify = Some(SpecJustify::End);
-        slots.actions.gap = Some(SpecGap::Sm);
-        slots.body.direction = Some(SpecDirection::Column);
-        slots.body.gap = Some(SpecGap::Md);
+        slots.actions.gap = Some(SpecGap::Md);
         slots.body.min_width = Some(SpecMinWidth::Zero);
-        slots.body.overflow = Some(SpecOverflow::Auto);
         slots.description.text = Some(SpecText::InkMuted);
         slots.description.type_role = Some(SpecTypeRole::Body);
-        slots.root.direction = Some(SpecDirection::Column);
-        slots.root.gap = Some(SpecGap::Md);
+        slots.header.direction = Some(SpecDirection::Column);
+        slots.header.gap = Some(SpecGap::Sm);
+        slots.header.min_width = Some(SpecMinWidth::Zero);
+        slots.root.gap = Some(SpecGap::Lg);
         slots.root.padding = Some(SpecPadding::Lg);
         slots.root.radius = Some(SpecRadius::Lg);
         slots.root.surface = Some(SpecSurface::Overlay);
-        slots.root.border = Some(SpecBorder::Muted);
+        slots.root.border = Some(SpecBorder::OverlayEdge);
         slots.root.text = Some(SpecText::Foreground);
-        slots.root.motion = Some(SpecMotion::SurfacePop);
+        slots.root.type_role = Some(SpecTypeRole::Body);
         slots.title.text = Some(SpecText::Foreground);
         slots.title.type_role = Some(SpecTypeRole::Heading);
-        slots.title.weight = Some(SpecWeight::Bold);
         slots
     }
 }
@@ -1938,27 +1985,44 @@ pub mod field {
 
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     pub struct Slots {
+        pub error: SpecSlot,
         pub help: SpecSlot,
         pub label: SpecSlot,
         pub root: SpecSlot,
     }
 
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-    pub struct Props {
+    pub enum Layout {
+        Inline,
+        #[default]
+        Stacked,
     }
 
-    pub fn resolve(_props: Props) -> Slots {
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct Props {
+        pub layout: Layout,
+    }
+
+    pub fn resolve(props: Props) -> Slots {
         let mut slots = Slots::default();
+        slots.error.text = Some(SpecText::Danger);
+        slots.error.type_role = Some(SpecTypeRole::Label);
         slots.help.text = Some(SpecText::InkHint);
         slots.help.type_role = Some(SpecTypeRole::Label);
         slots.help.weight = Some(SpecWeight::Regular);
         slots.label.text = Some(SpecText::Foreground);
         slots.label.type_role = Some(SpecTypeRole::Label);
-        slots.label.weight = Some(SpecWeight::Medium);
         slots.root.direction = Some(SpecDirection::Column);
         slots.root.gap = Some(SpecGap::Sm);
         slots.root.min_width = Some(SpecMinWidth::Zero);
-        slots.root.width_full = Some(true);
+        match props.layout {
+            Layout::Inline => {
+                slots.root.width_full = Some(false);
+            }
+            Layout::Stacked => {
+                slots.root.width_full = Some(true);
+            }
+        }
         slots
     }
 }

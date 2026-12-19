@@ -573,7 +573,8 @@ pub type ListRowSize = list_row_spec::Size;
 
 /// A ListRow's chrome: `List` (default) draws a divider under each row; `Nav`, for a
 /// sidebar tree or navigation, has no divider and a rounded selected fill; `Group` is a
-/// collection header with an eyebrow title, `Md` by default. The shared Spec owns all three.
+/// collection header with an eyebrow title, `Sm` like every row, so the gap-lg above a
+/// later group alone sets the rhythm. The shared Spec owns all three.
 pub type ListRowVariant = list_row_spec::Variant;
 
 /// A row in a list: leading affordance, a title over an optional description, a trailing
@@ -588,7 +589,7 @@ pub struct ListRow {
     id: ElementId,
     title: SharedString,
     description: Option<SharedString>,
-    size: Option<ListRowSize>,
+    size: ListRowSize,
     variant: ListRowVariant,
     selected: bool,
     disabled: bool,
@@ -616,7 +617,7 @@ impl ListRow {
             id: id.into(),
             title: title.into(),
             description: None,
-            size: None,
+            size: ListRowSize::Sm,
             variant: ListRowVariant::List,
             selected: false,
             disabled: false,
@@ -645,9 +646,9 @@ impl ListRow {
         self.description(subtitle)
     }
 
-    /// Sets the size: `Xs`, `Sm` (default), `Md` (a table row, the `Group` default) or `Lg`.
+    /// Sets the size: `Xs`, `Sm` (default, a `Group` header's too), `Md` (a table row) or `Lg`.
     pub fn size(mut self, size: ListRowSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
@@ -752,8 +753,7 @@ impl RenderOnce for ListRow {
         let a = &self.appearance;
         let p = a.palette();
         let group = self.variant == ListRowVariant::Group;
-        let size = self.size.unwrap_or(if group { ListRowSize::Md } else { ListRowSize::Sm });
-        let slots = list_row_spec::resolve(list_row_spec::Props { size, variant: self.variant });
+        let slots = list_row_spec::resolve(list_row_spec::Props { size: self.size, variant: self.variant });
         let disclosure = self.expanded.is_some() || self.on_toggle.is_some();
         let open = self.expanded.unwrap_or(true);
         // The eyebrow's case, as the web's `uppercase`; its role and muted ink are the Spec's.

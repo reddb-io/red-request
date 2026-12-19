@@ -277,7 +277,7 @@ fn rail_and_toolbar_navigate_between_enabled_controls_with_one_tab_stop_each() {
                     .embedded(),
                 appearance,
                 rail: SidebarRail::new("rail", "Workspace", px(92.)).show_labels(true),
-                toolbar: Toolbar::new("toolbar", "Commands"),
+                toolbar: Toolbar::new("toolbar", "Commands").plain(),
                 destination: 0,
                 command: None,
             })

@@ -1,4 +1,4 @@
-use super::{Tone, feedback};
+use super::{IconSize, Tone, content::icon_box, feedback};
 use crate::{Appearance, ControlSize, IconName, TextRole, TypeRole as _};
 use gpui_kit::{
     App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -379,6 +379,7 @@ pub struct IconButton {
     label: SharedString,
     tooltip: Option<SharedString>,
     icon: Icon,
+    glyph: Option<IconSize>,
     variant: ButtonVariant,
     tone: Tone,
     size: Option<ControlSize>,
@@ -412,6 +413,7 @@ impl IconButton {
             label: label.into(),
             tooltip: None,
             icon: icon.into(),
+            glyph: None,
             variant: ButtonVariant::Ghost,
             tone: Tone::Neutral,
             size: None,
@@ -444,6 +446,13 @@ impl IconButton {
 
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Draws the glyph at an Icon size instead of the one the control size pairs with,
+    /// as the web's `<Icon size>` inside an icon-only Button.
+    pub fn glyph_size(mut self, size: IconSize) -> Self {
+        self.glyph = Some(size);
         self
     }
 
@@ -501,13 +510,16 @@ impl RenderOnce for IconButton {
         let palette = a.palette();
         let extent = a.control_height(self.size).max(s.target_min());
         let (left, right) = self.joined_radii.unwrap_or_else(|| (a.radius(), a.radius()));
-        let glyph_size = match self.size.unwrap_or(a.control_size()) {
-            // Below `xs` the glyph is the caption's, so it fits the shorter face.
-            ControlSize::ThreeXs | ControlSize::TwoXs => px(a.caption_glyph().size),
-            ControlSize::Xs | ControlSize::Sm => s.icon_size_sm(),
-            ControlSize::Md => s.icon_size_md(),
-            ControlSize::Lg | ControlSize::Xl => s.icon_size_lg(),
-            ControlSize::TwoXl => s.icon_size_xl(),
+        let glyph_size = match self.glyph {
+            Some(size) => icon_box(a, size),
+            None => match self.size.unwrap_or(a.control_size()) {
+                // Below `xs` the glyph is the caption's, so it fits the shorter face.
+                ControlSize::ThreeXs | ControlSize::TwoXs => px(a.caption_glyph().size),
+                ControlSize::Xs | ControlSize::Sm => s.icon_size_sm(),
+                ControlSize::Md => s.icon_size_md(),
+                ControlSize::Lg | ControlSize::Xl => s.icon_size_lg(),
+                ControlSize::TwoXl => s.icon_size_xl(),
+            },
         };
         let inactive = self.disabled || self.loading;
         let focus_color = a.workspace_colors().focus.gpui();

@@ -72,20 +72,24 @@ impl Icon {
         self
     }
 
-    /// The glyph's square from the Spec: a Density icon role, or the label's glyph size for `Text`.
     fn pixels(&self) -> Pixels {
-        let size = match self.size {
-            IconSize::Xs => icon_spec::Size::Xs,
-            IconSize::Sm => icon_spec::Size::Sm,
-            IconSize::Md => icon_spec::Size::Md,
-            IconSize::Lg => icon_spec::Size::Lg,
-            IconSize::Text => icon_spec::Size::Text,
-        };
-        icon_spec::resolve(icon_spec::Props { size })
-            .root
-            .resolve_box(&self.appearance)
-            .unwrap_or_else(|| self.appearance.spatial().icon_size_md())
+        icon_box(&self.appearance, self.size)
     }
+}
+
+/// An Icon size's square from the Spec: a Density icon role, or the label's glyph size for `Text`.
+pub(super) fn icon_box(a: &Appearance, size: IconSize) -> Pixels {
+    let size = match size {
+        IconSize::Xs => icon_spec::Size::Xs,
+        IconSize::Sm => icon_spec::Size::Sm,
+        IconSize::Md => icon_spec::Size::Md,
+        IconSize::Lg => icon_spec::Size::Lg,
+        IconSize::Text => icon_spec::Size::Text,
+    };
+    icon_spec::resolve(icon_spec::Props { size })
+        .root
+        .resolve_box(a)
+        .unwrap_or_else(|| a.spatial().icon_size_md())
 }
 
 impl RenderOnce for Icon {
@@ -364,7 +368,8 @@ impl RenderOnce for StatusIndicator {
     }
 }
 
-/// Standalone metric readout with label, prominent figure, and optional supporting caption.
+/// Standalone metric readout: a muted label over a prominent mono figure, with an
+/// optional supporting caption, as the web's Statistic.
 #[derive(IntoElement)]
 pub struct Statistic {
     appearance: Appearance,
@@ -389,6 +394,13 @@ impl Statistic {
         }
     }
 
+    /// A number read as the web's default does: its digits grouped and its
+    /// decimals kept ("1,200", "99.97").
+    pub fn number(appearance: &Appearance, label: impl Into<SharedString>, value: f64) -> Self {
+        Self::new(appearance, label, super::format_statistic_value(value))
+    }
+
+    /// Supporting text under the reading, such as a period or a comparison.
     pub fn caption(mut self, caption: impl Into<SharedString>) -> Self {
         self.caption = Some(caption.into());
         self
@@ -423,21 +435,26 @@ impl RenderOnce for Statistic {
             }
             None => self.value.clone(),
         };
-        let mut col = div()
+        // The web's DescriptionList pair, label over value at every width: the
+        // term in the muted label role, the reading in the code family at the
+        // title size, medium, with tabular figures, and the caption in muted body.
+        div()
             .min_w_0()
             .flex()
             .flex_col()
             .gap(a.spatial().gap_sm())
-            .child(Text::new(a, self.label).role(TextRole::Caption).muted(true))
+            .child(Text::new(a, self.label).role(TextRole::Label).muted(true))
             .child(
                 a.text(TextRole::Title)
+                    .font_family(a.mono_family())
+                    .font_weight(FontWeight::MEDIUM)
+                    .font_features(crate::tabular_figures())
                     .text_color(a.palette().ink.gpui())
                     .child(shown),
-            );
-        if let Some(caption) = self.caption {
-            col = col.child(Text::new(a, caption).role(TextRole::Caption).muted(true));
-        }
-        col
+            )
+            .when_some(self.caption, |col, caption| {
+                col.child(Text::new(a, caption).role(TextRole::Body).muted(true))
+            })
     }
 }
 

@@ -6,7 +6,7 @@ mod response_view;
 use red_request_native::model::{BodyKind, HttpField, path_parameters};
 use reddb_design_system_gpui::{
     Appearance, ButtonStyle, ControlSize, IconName as DsIcon, TextRole,
-    app::{ListRow, ListRowSize, ListRowVariant, SidebarPanel, SidebarRailItem, SplitView},
+    app::{ListRow, ListRowVariant, SidebarPanel, SidebarRailItem, SplitView},
     base::{
         Badge, Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow, IconButton,
         Input as DsInput, InputGroup, Navbar, SelectEmphasis, TabItem, Tabs, TabsSize, TabsVariant,
@@ -309,9 +309,6 @@ impl Desktop {
                     )
                     .variant(ListRowVariant::Group)
                     .first(first_group)
-                    // Sm keeps each label on its own rows; the default Md adds its
-                    // own air on top of the gap-lg the DS now puts between groups.
-                    .size(ListRowSize::Sm)
                     .count(count)
                     .expanded(!collapsed)
                     .on_toggle(move |open, _, cx| {

@@ -74,6 +74,35 @@ pub fn format_ticker_value(value: f64, format: NumberTickerFormat) -> SharedStri
     }
 }
 
+/// A Statistic's default reading, the same as the web's `formatStatisticValue`: a
+/// finite number with its digits grouped and its decimals kept ("1,200", "99.97").
+pub fn format_statistic_value(value: f64) -> SharedString {
+    if value.is_nan() {
+        return "NaN".into();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity" } else { "-Infinity" }.into();
+    }
+    // Rust writes the shortest decimals that read back, never an exponent, as the web's
+    // `Intl.NumberFormat` does.
+    let written = format!("{value}");
+    let (sign, unsigned) = written.strip_prefix('-').map_or(("", written.as_str()), |rest| ("-", rest));
+    let (whole, fraction) = unsigned.split_once('.').map_or((unsigned, None), |(w, f)| (w, Some(f)));
+    let mut grouped = String::with_capacity(written.len() + whole.len() / 3);
+    grouped.push_str(sign);
+    for (i, digit) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    if let Some(fraction) = fraction {
+        grouped.push('.');
+        grouped.push_str(fraction);
+    }
+    grouped.into()
+}
+
 /// A number inside a line of text — a row count, a response time, a size — set with
 /// tabular figures (the font's `tnum`), in the code family or the surrounding text's,
 /// so it keeps its width while it counts. Each new
@@ -160,6 +189,17 @@ mod tests {
             [0.0, 813.0, 1023.4, 1536.0, 10_240.0, 12.5 * 1024.0 * 1024.0, 1023.9 * 1024.0, 3.0 * 1024f64.powi(4)]
                 .map(write(NumberTickerFormat::Bytes)),
             ["0 B", "813 B", "1023 B", "1.5 KB", "10 KB", "13 MB", "1.0 MB", "3.0 TB"]
+        );
+    }
+
+    // The web's `formatStatisticValue` is held to these same readings in
+    // kits/base/test/number-ticker.test.ts.
+    #[test]
+    fn a_statistic_groups_its_digits_and_keeps_its_decimals_as_the_web_does() {
+        assert_eq!(
+            [0.0, 7.0, 1200.0, 99.97, 124_860.5, -1234.5, 0.1, 1e21, f64::NAN, f64::INFINITY]
+                .map(|value| format_statistic_value(value).to_string()),
+            ["0", "7", "1,200", "99.97", "124,860.5", "-1,234.5", "0.1", "1,000,000,000,000,000,000,000", "NaN", "Infinity"]
         );
     }
 }

@@ -1,8 +1,8 @@
 use super::{LoadingIndicator, LoadingIndicatorSize, Tone, feedback};
 use crate::Plane;
-use crate::{Appearance, ControlSize, Surface, TextRole, TypeRole as _, specs::card as spec};
+use crate::{Appearance, ControlSize, Surface, specs::card as spec};
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ElementId, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, BoxShadow, ElementId, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, SharedString, Styled, TestSupportExt, Window, div, px,
     prelude::FluentBuilder as _, transparent_black,
 };
@@ -285,19 +285,10 @@ impl RenderOnce for Card {
             } else if let Some(actions) = self.header_actions {
                 let mut meta = div().flex_1().min_w_0().flex().flex_col().gap(s.gap_sm());
                 if let Some(title) = self.title {
-                    meta = meta.child(
-                        div().type_role_tight(a, TextRole::Heading)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(fg)
-                            .child(title),
-                    );
+                    meta = meta.child(slots.title.apply_text(div(), a).text_color(fg).child(title));
                 }
                 if let Some(description) = self.description {
-                    meta = meta.child(
-                        a.text(TextRole::Caption)
-                            .text_color(desc_fg)
-                            .child(description),
-                    );
+                    meta = meta.child(slots.description.apply_text(div(), a).text_color(desc_fg).child(description));
                 }
                 header_box = header_box.child(
                     div()
@@ -311,19 +302,10 @@ impl RenderOnce for Card {
                 );
             } else {
                 if let Some(title) = self.title {
-                    header_box = header_box.child(
-                        div().type_role_tight(a, TextRole::Heading)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(fg)
-                            .child(title),
-                    );
+                    header_box = header_box.child(slots.title.apply_text(div(), a).text_color(fg).child(title));
                 }
                 if let Some(description) = self.description {
-                    header_box = header_box.child(
-                        a.text(TextRole::Caption)
-                            .text_color(desc_fg)
-                            .child(description),
-                    );
+                    header_box = header_box.child(slots.description.apply_text(div(), a).text_color(desc_fg).child(description));
                 }
             }
             root = root.child(header_box);

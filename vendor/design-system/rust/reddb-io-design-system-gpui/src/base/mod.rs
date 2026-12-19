@@ -47,9 +47,13 @@ mod snackbar;
 mod stack;
 mod steps;
 #[cfg(test)]
+mod carousel_tests;
+#[cfg(test)]
 mod logo_tests;
 #[cfg(test)]
 mod patched_text_layer_tests;
+#[cfg(test)]
+mod secret_value_tests;
 mod toggle;
 mod typography;
 
@@ -104,7 +108,9 @@ pub use control_group::ControlGroup;
 
 mod input_group;
 mod number_ticker;
-pub use number_ticker::{NumberTicker, NumberTickerFamily, NumberTickerFormat, format_ticker_value};
+pub use number_ticker::{
+    NumberTicker, NumberTickerFamily, NumberTickerFormat, format_statistic_value, format_ticker_value,
+};
 pub use input_group::{InputGroup, InputGroupSize};
 
 pub(crate) mod menu;
@@ -119,7 +125,7 @@ pub use content::{
 pub use inputs::{
     AppearanceSwitch, AudioMeter, DateField, DateRangeField, FileInput, Form, FormActionsAlign,
     FormEditMode, FormMeasure, InlineEdit, InlineEditActionStyle, InlineEditLayout,
-    InlineEditPresentation, Input, InputSize, InputVariant, OneTimeCodeInput, PhoneInput, Rating, SecretValue, Textarea,
+    InlineEditPresentation, Input, InputSize, InputVariant, OneTimeCodeInput, PhoneInput, Rating, SecretHideReason, SecretValue, Textarea,
     TimeField, TimeRangeField, Transfer, VoiceInput,
 };
 pub use layout::{AspectRatio, Container, GridList, List, ListContainer, MediaObject};

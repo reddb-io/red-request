@@ -21,7 +21,7 @@ pub use sidebar::{
     SidebarPanel, SidebarPanelSize, SidebarRail, SidebarRailIndicator, SidebarRailItem, SidebarRailSize, SidebarSurface,
 };
 pub use split_view::SplitView;
-pub use toolbar::{Toolbar, ToolbarItem};
+pub use toolbar::{Toolbar, ToolbarAppearance, ToolbarItem};
 pub use workspace_tabs::{WorkspaceTab, WorkspaceTabEvent, WorkspaceTabs};
 
 mod command_palette;

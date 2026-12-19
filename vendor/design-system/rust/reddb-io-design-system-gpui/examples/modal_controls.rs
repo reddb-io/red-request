@@ -289,9 +289,11 @@ mod tests {
                         DrawerSide::Top => assert_near(bounds.top(), px(0.)),
                         DrawerSide::Bottom => assert_near(bounds.bottom(), px(HEIGHT)),
                     }
+                    // The web's X: an `sm` icon button, never under the target size.
+                    let spatial = view.read(cx).appearance.spatial();
                     assert_eq!(
                         window.find(part("settings", "close")).bounds().size.height,
-                        view.read(cx).appearance.spatial().control_height_md()
+                        spatial.control_height_sm().max(spatial.target_min())
                     );
                     window.click("done", cx);
                 })

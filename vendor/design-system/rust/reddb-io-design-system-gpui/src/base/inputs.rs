@@ -917,94 +917,304 @@ impl RenderOnce for InlineEdit {
     }
 }
 
-/// Masked secret display with explicit reveal toggle and copy action.
+/// Why a SecretValue hid its value, as the web's `SecretHideReason`: the Hide
+/// action, the exposure lifetime running out, the value becoming unavailable
+/// (pending, an error, no value, no longer revealable), or the value changing
+/// while it showed. `Visibility` is the web's page-hidden reason; GPUI does not
+/// report it yet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SecretHideReason {
+    Control,
+    Timeout,
+    Unavailable,
+    ValueChange,
+    Visibility,
+}
+
+type RevealedChange = Rc<dyn Fn(bool, SecretHideReason, &mut Window, &mut App)>;
+
+/// A sensitive value, masked until the application reveals it, as the web's
+/// SecretValue: its label over the value in the code role, "••••••••" while
+/// hidden whatever the secret's length, and a Reveal / Hide action when the value
+/// is revealable. A reveal lasts [`SecretValue::hide_after`] (30 s by default) and
+/// ends early when the value changes or becomes unavailable. A presentation, not an
+/// authorization boundary: pass the plaintext only after the application has
+/// retrieved it, and drop it when told the value hid.
 #[derive(IntoElement)]
 pub struct SecretValue {
     appearance: Appearance,
     id: ElementId,
-    value: SharedString,
+    label: SharedString,
+    value: Option<SharedString>,
+    revealable: bool,
     revealed: bool,
-    on_toggle: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
-    on_copy: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    pending: bool,
+    error: Option<SharedString>,
+    hide_after: std::time::Duration,
+    hidden_label: SharedString,
+    reveal_label: SharedString,
+    hide_label: SharedString,
+    on_revealed_change: Option<RevealedChange>,
 }
 
 impl SecretValue {
-    pub fn new(
-        appearance: &Appearance,
-        id: impl Into<ElementId>,
-        value: impl Into<SharedString>,
-    ) -> Self {
+    /// A masked value named `label`, as the web's required `label`.
+    pub fn new(appearance: &Appearance, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             appearance: appearance.clone(),
             id: id.into(),
-            value: value.into(),
+            label: label.into(),
+            value: None,
+            revealable: false,
             revealed: false,
-            on_toggle: None,
-            on_copy: None,
+            pending: false,
+            error: None,
+            hide_after: std::time::Duration::from_secs(30),
+            hidden_label: "Hidden value".into(),
+            reveal_label: "Reveal".into(),
+            hide_label: "Hide".into(),
+            on_revealed_change: None,
         }
     }
 
+    /// The plaintext, only once the application has retrieved it; leave it unset while masked.
+    pub fn value(mut self, value: impl Into<SharedString>) -> Self {
+        self.value = Some(value.into());
+        self
+    }
+
+    /// Offers the Reveal action (with [`SecretValue::on_revealed_change`]). Off by
+    /// default; it never checks authorization itself.
+    pub fn revealable(mut self, revealable: bool) -> Self {
+        self.revealable = revealable;
+        self
+    }
+
+    /// The application approves showing the value. Off by default.
     pub fn revealed(mut self, revealed: bool) -> Self {
         self.revealed = revealed;
         self
     }
 
-    pub fn on_toggle(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_toggle = Some(Rc::new(handler));
+    /// The application is retrieving the value: the action shows its loading state.
+    pub fn pending(mut self, pending: bool) -> Self {
+        self.pending = pending;
         self
     }
 
-    pub fn on_copy(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_copy = Some(Rc::new(handler));
+    /// A caller-safe retrieval error, announced as an alert under the value.
+    pub fn error(mut self, error: impl Into<SharedString>) -> Self {
+        self.error = Some(error.into());
+        self
+    }
+
+    /// How long a reveal lasts before the value hides again; zero never hides it.
+    pub fn hide_after(mut self, lifetime: std::time::Duration) -> Self {
+        self.hide_after = lifetime;
+        self
+    }
+
+    /// What assistive tech reads for the masked value. "Hidden value" by default.
+    pub fn hidden_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.hidden_label = label.into();
+        self
+    }
+
+    /// The reveal action's word. "Reveal" by default.
+    pub fn reveal_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.reveal_label = label.into();
+        self
+    }
+
+    /// The hide action's word. "Hide" by default.
+    pub fn hide_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.hide_label = label.into();
+        self
+    }
+
+    /// Asked to reveal (`true`, from the Reveal action) or told the value hid
+    /// (`false`, with the reason); drop the plaintext when it hides.
+    pub fn on_revealed_change(
+        mut self,
+        handler: impl Fn(bool, SecretHideReason, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_revealed_change = Some(Rc::new(handler));
         self
     }
 }
 
+/// The web's `createSecretExposure`, kept across frames: whether the value shows,
+/// whether a hide holds until the caller stops asking to reveal, and the lifetime's timer.
+#[derive(Default)]
+struct SecretExposure {
+    visible: bool,
+    blocked: bool,
+    observed: bool,
+    previous: Option<SharedString>,
+    timer: Option<gpui_kit::Task<()>>,
+}
+
+impl SecretExposure {
+    /// Hides, holding the value hidden until the caller stops asking to reveal it.
+    /// Reports whether the caller is told: it was showing, or the action asked.
+    fn hide(&mut self, reason: SecretHideReason) -> bool {
+        self.blocked = true;
+        let was = std::mem::replace(&mut self.visible, false);
+        was || reason == SecretHideReason::Control
+    }
+
+    /// One frame's reading of the caller's state. Returns a hide to report, and
+    /// whether a reveal begins (so its lifetime starts).
+    fn sync(&mut self, revealed: bool, eligible: bool, value: &Option<SharedString>) -> (Option<SecretHideReason>, bool) {
+        if !revealed {
+            self.blocked = false;
+        }
+        if self.visible && self.previous != *value {
+            self.timer = None;
+            let told = self.hide(SecretHideReason::ValueChange);
+            self.previous = value.clone();
+            return (told.then_some(SecretHideReason::ValueChange), false);
+        }
+        let next = eligible && !self.blocked;
+        if self.visible && !next {
+            self.timer = None;
+            let told = self.hide(SecretHideReason::Unavailable);
+            self.previous = value.clone();
+            self.observed = revealed;
+            return (told.then_some(SecretHideReason::Unavailable), false);
+        }
+        if revealed && !self.observed {
+            self.blocked = false;
+        }
+        self.observed = revealed;
+        let begins = next && !self.visible;
+        self.visible = next;
+        self.previous = value.clone();
+        (None, begins)
+    }
+}
+
 impl RenderOnce for SecretValue {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let s = a.spatial();
-        let display: SharedString = if self.revealed {
-            self.value
-        } else {
-            "••••••••••••".into()
-        };
-        let mut toggle = Button::new(
-            a,
-            (self.id.clone(), "toggle"),
-            if self.revealed { "Hide" } else { "Reveal" },
-        )
-        .variant(ButtonVariant::Ghost)
-        .size(ControlSize::Sm);
-        if let Some(h) = self.on_toggle {
-            toggle = toggle.on_click(move |ev, win, cx| h(ev, win, cx));
+        // The web's `secretIsVisible`.
+        let eligible =
+            self.revealable && self.revealed && !self.pending && self.error.is_none() && self.value.is_some();
+        let exposure = window.use_keyed_state((self.id.clone(), "exposure"), cx, |_, _| SecretExposure::default());
+        let (hidden, begins) = exposure.update(cx, |e, _| e.sync(self.revealed, eligible, &self.value));
+        let report = self.on_revealed_change.clone();
+        if let (Some(reason), Some(report)) = (hidden, report.clone()) {
+            // After this frame: the caller's own state may be what is drawing.
+            window.defer(cx, move |window, cx| report(false, reason, window, cx));
         }
-        let mut row = div()
+        if begins && !self.hide_after.is_zero() {
+            let (lifetime, state, report) = (self.hide_after, exposure.clone(), report.clone());
+            let timer = window.spawn(cx, async move |cx| {
+                cx.background_executor().timer(lifetime).await;
+                cx.update(|window, cx| {
+                    let told = state.update(cx, |e, cx| {
+                        let told = e.hide(SecretHideReason::Timeout);
+                        cx.notify();
+                        told
+                    });
+                    if let (true, Some(report)) = (told, report) {
+                        report(false, SecretHideReason::Timeout, window, cx);
+                    }
+                })
+                .ok();
+            });
+            exposure.update(cx, |e, _| e.timer = Some(timer));
+        }
+        let visible = exposure.read(cx).visible;
+
+        let code = a.text_family(TextRole::Code);
+        let reading = if visible {
+            a.text(TextRole::Code)
+                .font_family(code.clone())
+                .child(self.value.clone().unwrap_or_default())
+                .into_any_element()
+        } else {
+            // The same mask whatever the secret's length; assistive tech reads the hidden label.
+            a.text(TextRole::Code)
+                .id((self.id.clone(), "masked"))
+                .test_support()
+                .role(Role::Label)
+                .aria_label(self.hidden_label.clone())
+                .font_family(code.clone())
+                .child("••••••••")
+                .into_any_element()
+        };
+        // The web's `basis-[min(100%,16ch)]`: the value keeps 16ch of the code face
+        // before the action wraps onto its own line.
+        let text = window.text_system();
+        let ch = text
+            .advance(text.resolve_font(&gpui_kit::font(code)), a.text_size(TextRole::Code), '0')
+            .map_or(px(8.), |advance| advance.width);
+        let value = div().min_w_0().max_w_full().flex_grow(1.).flex_basis(ch * 16.).child(reading);
+
+        let action = (self.revealable && report.is_some()).then(|| {
+            let word = if visible { self.hide_label.clone() } else { self.reveal_label.clone() };
+            let (state, report, pending) = (exposure.clone(), report.clone(), self.pending);
+            Button::new(a, (self.id.clone(), "toggle"), word.clone())
+                .accessible_label(format!("{word} {}", self.label))
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .loading(self.pending)
+                .on_click(move |_, window, cx| {
+                    let Some(report) = &report else { return };
+                    if visible {
+                        state.update(cx, |e, cx| {
+                            e.timer = None;
+                            e.hide(SecretHideReason::Control);
+                            cx.notify();
+                        });
+                        report(false, SecretHideReason::Control, window, cx);
+                    } else if !pending {
+                        report(true, SecretHideReason::Control, window, cx);
+                    }
+                })
+        });
+
+        let danger = feedback::colors(a, Tone::Danger).foreground.gpui();
+        div()
             .id(self.id.clone())
             .test_support()
+            .role(Role::Group)
+            .aria_label(self.label.clone())
             .w_full()
             .min_w_0()
-            .px(s.inset_sm())
-            .min_h(s.control_height_md())
-            .rounded(a.radius())
-            .border_1()
-            .border_color(a.workspace_colors().edge.gpui())
-            .bg(a.palette().sunken.gpui())
             .flex()
-            .flex_row()
-            .items_center()
+            .flex_col()
             .gap(s.gap_sm())
-            .child(div().flex_1().min_w_0().child(Text::new(a, display).role(TextRole::Code)))
-            .child(toggle);
-        if let Some(copy_handler) = self.on_copy {
-            row = row.child(
-                Button::new(a, (self.id, "copy"), "Copy")
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .on_click(move |ev, win, cx| copy_handler(ev, win, cx)),
-            );
-        }
-        row
+            .text_color(a.palette().ink.gpui())
+            .child(
+                a.text(TextRole::Caption)
+                    .font_family(a.text_family(TextRole::Caption))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.label),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(s.gap_sm())
+                    .child(value)
+                    .children(action),
+            )
+            .children(self.error.map(|error| {
+                a.text(TextRole::Caption)
+                    .id((self.id, "error"))
+                    .test_support()
+                    .role(Role::Alert)
+                    .aria_label(error.clone())
+                    .font_family(a.text_family(TextRole::Caption))
+                    .text_color(danger)
+                    .child(error)
+            }))
     }
 }
 

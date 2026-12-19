@@ -1,6 +1,6 @@
-use crate::Appearance;
+use crate::{Appearance, specs::field as spec};
 use gpui_kit::{
-    AnyElement, App, ElementId, Entity, FocusHandle, Focusable, FontWeight, Hsla,
+    AnyElement, App, ElementId, Entity, FocusHandle, Focusable,
     InteractiveElement as _,
     IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, component::input::InputState, div,
@@ -104,13 +104,18 @@ impl Field {
     ) -> AnyElement {
         let a = &self.appearance;
         let s = a.spatial();
-        let feedback_text = |part: &'static str, text: SharedString, role, color: Hsla| {
-            a.text(a.label_role())
+        let slots = spec::resolve(spec::Props {
+            layout: match self.layout {
+                FieldLayout::Stacked => spec::Layout::Stacked,
+                FieldLayout::Inline => spec::Layout::Inline,
+            },
+        });
+        let feedback_text = |part: &'static str, slot: &crate::specs::SpecSlot, text: SharedString, role| {
+            slot.apply_text(div(), a)
                 .id((self.id.clone(), part))
                 .test_support()
                 .role(role)
                 .aria_label(text.clone())
-                .text_color(color)
                 .child(text)
         };
         let description = self
@@ -120,8 +125,9 @@ impl Field {
             .map(SharedString::as_str)
             .collect::<Vec<_>>()
             .join("\n");
-        let label_el = a
-            .text(a.label_role())
+        let label_el = slots
+            .label
+            .apply_text(div(), a)
             .id((self.id.clone(), "label"))
             .test_support()
             .child(if self.required.is_some() {
@@ -132,18 +138,16 @@ impl Field {
             .when_some(focus.into(), |label, focus| {
                 label.on_click(move |_, window, cx| focus.focus(window, cx))
             });
-        let root = div()
+        let root = slots
+            .root
+            .apply(div(), a)
             .id((self.id.clone(), "field"))
             .test_support()
             .role(Role::Group)
             .aria_label(self.label)
             .when(!description.is_empty(), |el| {
                 el.aria_description(description)
-            })
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(s.gap_sm());
+            });
         let root = match self.layout {
             FieldLayout::Stacked => root.child(label_el).child(control),
             FieldLayout::Inline => root.child(
@@ -158,17 +162,10 @@ impl Field {
             ),
         };
         root.children(
-            self.help
-                // The label's size in the regular weight, in the hint's ink.
-                .map(|text| {
-                    feedback_text("help", text, Role::Label, a.hint_ink())
-                        .font_weight(FontWeight::NORMAL)
-                }),
+            // The label's size in the regular weight, in the hint's ink.
+            self.help.map(|text| feedback_text("help", &slots.help, text, Role::Label)),
         )
-        .children(
-            self.error
-                .map(|text| feedback_text("error", text, Role::Alert, a.palette().danger.gpui())),
-        )
+        .children(self.error.map(|text| feedback_text("error", &slots.error, text, Role::Alert)))
         .into_any_element()
     }
 }

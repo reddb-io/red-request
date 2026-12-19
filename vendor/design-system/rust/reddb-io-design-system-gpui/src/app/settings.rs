@@ -277,13 +277,15 @@ impl FilterPanel {
         ]
     }
 
-    /// Any commands beside the title. Call it before `navigation` or `links`.
+    /// Any commands beside the title. Call it before `navigation` or `links`. The header is
+    /// their bar, so the toolbar draws no box of its own, as the web's.
     pub fn header_tools(mut self, a: &Appearance, bar: &Toolbar, items: Vec<ToolbarItem>, cx: &App) -> Self {
-        self.2 = Some(bar.render(a, items, cx));
+        self.2 = Some(bar.render_plain(a, items, cx));
         self
     }
 
-    /// The bar at the foot of the panel: any commands, with a short reading after them.
+    /// The bar at the foot of the panel: any commands, with a short reading after them. The
+    /// foot is their bar, so the toolbar draws no box of its own, as the web's.
     pub fn tools(
         self,
         a: &Appearance,
@@ -295,7 +297,7 @@ impl FilterPanel {
         let s = a.spatial();
         self.footer(div().flex().items_center().gap(s.gap_md()).p(s.inset_sm())
             .border_t_1().border_color(a.palette().border.gpui())
-            .child(div().flex_1().min_w_0().child(bar.render(a, items, cx)))
+            .child(div().flex_1().min_w_0().child(bar.render_plain(a, items, cx)))
             .child(a.text(crate::TextRole::Caption).flex_none()
                 .text_color(a.palette().muted.gpui()).child(summary.into())))
     }

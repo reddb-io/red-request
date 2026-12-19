@@ -3,7 +3,7 @@ use crate::{Appearance, ControlSize, TextRole};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, px,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use std::rc::Rc;
 
@@ -39,13 +39,15 @@ impl RenderOnce for Reveal {
     }
 }
 
-/// Indexed carousel viewport with Previous/Next controls and step dots.
+/// Indexed carousel, as the web's: the active slide in a rounded viewport over a
+/// row of Previous, the "2 of 5" position and Next. Previous and Next wrap around.
 #[derive(IntoElement)]
 pub struct Carousel {
     appearance: Appearance,
     id: ElementId,
     index: usize,
     items: crate::Children,
+    label: Option<SharedString>,
     on_change: Option<Rc<dyn Fn(usize, &mut Window, &mut App)>>,
 }
 
@@ -61,10 +63,18 @@ impl Carousel {
             id: id.into(),
             index,
             items,
+            label: None,
             on_change: None,
         }
     }
 
+    /// The carousel region's accessible name, as the web's `label`.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Reports the slide Previous or Next selects, wrapping past either end.
     pub fn on_change(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(handler));
         self
@@ -79,62 +89,60 @@ impl RenderOnce for Carousel {
         let current = if total == 0 { 0 } else { self.index.min(total - 1) };
         let active = self.items.into_iter().nth(current);
 
+        let single = total < 2;
         let mut prev = Button::new(a, (self.id.clone(), "prev"), "Previous")
+            .accessible_label("Previous slide")
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
-            .disabled(total <= 1 || current == 0);
+            .disabled(single);
         let mut next = Button::new(a, (self.id.clone(), "next"), "Next")
+            .accessible_label("Next slide")
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
-            .disabled(total <= 1 || current + 1 >= total);
+            .disabled(single);
 
-        if let Some(cb) = &self.on_change {
-            if current > 0 {
-                let cb = cb.clone();
-                let target = current - 1;
-                prev = prev.on_click(move |_: &ClickEvent, win, cx| cb(target, win, cx));
-            }
-            if current + 1 < total {
-                let cb = cb.clone();
-                let target = current + 1;
-                next = next.on_click(move |_: &ClickEvent, win, cx| cb(target, win, cx));
-            }
+        if let (Some(cb), false) = (&self.on_change, single) {
+            let (before, after) = ((current + total - 1) % total, (current + 1) % total);
+            let back = cb.clone();
+            prev = prev.on_click(move |_: &ClickEvent, win, cx| back(before, win, cx));
+            let forward = cb.clone();
+            next = next.on_click(move |_: &ClickEvent, win, cx| forward(after, win, cx));
         }
 
-        let mut dots = div().flex().flex_row().items_center().gap(s.gap_sm());
-        for i in 0..total {
-            dots = dots.child(
-                div()
-                    .w(px(8.))
-                    .h(px(8.))
-                    .rounded(px(9999.))
-                    .bg(if i == current {
-                        a.palette().ink.gpui()
-                    } else {
-                        a.palette().border.gpui()
-                    }),
-            );
-        }
+        // The web's `data-carousel-position`: "2 of 5", or "0 of 0" with no slides.
+        let position: SharedString =
+            if total == 0 { "0 of 0".into() } else { format!("{} of {}", current + 1, total).into() };
+        let position_id = (self.id.clone(), "position");
 
         div()
             .id(self.id)
             .test_support()
             .role(Role::Region)
+            .when_some(self.label, |root, label| root.aria_label(label))
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(s.gap_md())
-            .children(active)
+            .gap(s.gap_sm())
+            .child(div().min_w_0().overflow_hidden().rounded(a.radius()).children(active))
             .child(
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(s.gap_md())
+                    .gap(s.gap_sm())
                     .child(prev)
-                    .child(dots)
+                    .child(
+                        a.text(TextRole::Body)
+                            .id(position_id)
+                            .test_support()
+                            .role(Role::Label)
+                            .aria_label(position.clone())
+                            .text_color(a.palette().ink.gpui())
+                            .child(position),
+                    )
                     .child(next),
             )
     }
