@@ -338,7 +338,7 @@ impl RenderOnce for Tabs {
             let (tab, motion) = super::motion::selection_motion(
                 tab, id.clone(), appearance, disabled, window, cx,
             );
-            let tab = nav_control_surface(tab, appearance, item.label.clone(), active, disabled, Some(motion), quiet, accent, None);
+            let tab = nav_control_surface(tab, appearance, item.label.clone(), active, disabled, Some(motion), quiet, true, accent, None);
             let measure = {
                 let boxes = boxes.clone();
                 canvas(
@@ -600,7 +600,7 @@ pub(super) fn nav_control<
     selected: bool,
     disabled: bool,
 ) -> T {
-    nav_control_surface(control, appearance, label, selected, disabled, None, false, false, None)
+    nav_control_surface(control, appearance, label, selected, disabled, None, false, false, false, None)
 }
 
 /// A navigation control whose label is set in `weight`, as a web Button's is.
@@ -613,7 +613,7 @@ pub(super) fn nav_control_weighted<
     disabled: bool,
     weight: FontWeight,
 ) -> T {
-    nav_control_surface(control, appearance, label, false, disabled, None, false, false, Some(weight))
+    nav_control_surface(control, appearance, label, false, disabled, None, false, false, false, Some(weight))
 }
 
 fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + FluentBuilder>(
@@ -623,9 +623,10 @@ fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + 
     selected: bool,
     disabled: bool,
     motion: Option<super::motion::ControlFrame>,
-    // The quiet `text` emphasis: no selected surface; the active label takes
-    // the full ink and the others the muted ink.
+    // The quiet `text` emphasis: no selected surface.
     quiet: bool,
+    // A tab's label at rest takes the muted ink (`label_ink`).
+    muted_rest: bool,
     // The active label in the red copy role (`Tabs` in a quiet region).
     accent: bool,
     // The label's weight when it is not the selected/unselected pair's.
@@ -641,7 +642,6 @@ fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + 
     };
     let face_selected = selected && !quiet;
     let focus = appearance.workspace_colors().focus.gpui();
-    let ink = palette.ink.gpui();
     let hover = palette.hover.gpui();
     control
         .h(appearance.spatial().control_height_md())
@@ -651,7 +651,7 @@ fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + 
         .relative()
         .font_family(appearance.sans_family())
         .type_role(appearance, appearance.label_role())
-        .text_color(if quiet && !selected { palette.muted.gpui() } else if selected { active_ink } else { ink })
+        .text_color(label_ink(palette, selected, active_ink, muted_rest))
         .when(face_selected && motion.is_none(), |control| control.bg(palette.selected.gpui()))
         .when_some(motion, |control, frame| control.child(frame.selection_face(appearance, face_selected)))
         .when(disabled, |control| {
@@ -678,6 +678,20 @@ fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + 
         )
 }
 
+/// The ink of a navigation control's label: `active` when selected. A tab at
+/// rest takes the muted ink in both variants, as the web's
+/// `data-[state=inactive]:text-ink-muted`, so only the active label reads in
+/// full; a dialog or disclosure trigger or a pagination link keeps the full ink.
+fn label_ink(palette: &crate::Palette, selected: bool, active: gpui_kit::Hsla, muted_rest: bool) -> gpui_kit::Hsla {
+    if selected {
+        active
+    } else if muted_rest {
+        palette.muted.gpui()
+    } else {
+        palette.ink.gpui()
+    }
+}
+
 fn underline(appearance: &Appearance) -> gpui_kit::Div {
     div()
         .absolute()
@@ -690,8 +704,35 @@ fn underline(appearance: &Appearance) -> gpui_kit::Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{TabsSize, TabsVariant, tabs_spec};
+    use super::{TabsSize, TabsVariant, label_ink, tabs_spec};
     use crate::specs::SpecPadding;
+
+    /// A tab at rest reads in the muted ink in light and dark, as the web's
+    /// `text-ink-muted` (light rgb(74, 81, 98), dark rgb(147, 147, 155)); the
+    /// active tab keeps its own ink, and other navigation controls the full ink.
+    #[test]
+    fn a_tab_at_rest_reads_in_the_muted_ink_as_the_web_in_both_schemes() {
+        use crate::{Appearance, Scheme};
+        use gpui_kit::{HeadlessAppContext, platform};
+        use std::sync::Arc;
+        let rgb = |c: gpui_kit::Hsla| {
+            let c: gpui_kit::Rgba = c.into();
+            [c.r, c.g, c.b].map(|v| (v * 255.).round() as u8)
+        };
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        app.update(|cx| {
+            let appearance = Appearance::initialize(cx, Scheme::Light);
+            for (scheme, muted) in [(Scheme::Light, [74, 81, 98]), (Scheme::Dark, [147, 147, 155])] {
+                appearance.set_scheme(scheme, cx);
+                let palette = *appearance.palette();
+                let active = palette.ink.gpui();
+                assert_eq!(rgb(label_ink(&palette, false, active, true)), muted, "{scheme:?}");
+                assert_eq!(label_ink(&palette, true, active, true), active);
+                assert_eq!(label_ink(&palette, false, active, false), palette.ink.gpui());
+            }
+        });
+    }
 
     /// A vertical nav's labels and group eyebrows start on the panel inset
     /// (inset-md) up to md, so a nav set flush in a pane lines up with the

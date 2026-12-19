@@ -27,8 +27,8 @@ fn exported_brand() -> BrandAssets {
     BrandAssets::new(
         include_bytes!("../assets/SpaceGrotesk.ttf").as_slice(),
         include_bytes!("../assets/JetBrainsMono.ttf").as_slice(),
-        include_bytes!("../assets/reddb-horizontal-color-h32.png").as_slice(),
-        include_bytes!("../assets/reddb-horizontal-inverse-h32.png").as_slice(),
+        include_bytes!("../assets/reddb-horizontal-color-h128.png").as_slice(),
+        include_bytes!("../assets/reddb-horizontal-inverse-h128.png").as_slice(),
     )
 }
 
@@ -540,6 +540,8 @@ fn a_large_table_only_renders_rows_near_its_viewport() {
     app.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let header = window.find("column-headings").bounds();
+        // At rest the headings cast no scroll shadow.
+        assert!(window.try_find("scroll-shadow").is_none());
         assert_eq!(window.find_by_label("row 0").role(), Some(Role::Cell));
         assert!(window.find_all_by_role(Role::Row).len() < 30);
         let initial_count = painted_cells.get();
@@ -549,6 +551,10 @@ fn a_large_table_only_renders_rows_near_its_viewport() {
         window.render_frame(cx);
         assert_eq!(window.find_by_label("row 18000").role(), Some(Role::Cell));
         assert_eq!(window.find("column-headings").bounds(), header);
+        // Rows have passed under the headings: they cast it, over the rows' top edge.
+        window.render_frame(cx);
+        let shade = window.find("scroll-shadow").bounds();
+        assert_eq!(shade.origin.y, header.origin.y + header.size.height);
         assert!(
             painted_cells.get() < 40,
             "{} cells created for a frame",

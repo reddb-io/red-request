@@ -517,6 +517,8 @@ fn nav_row(
 ) -> Stateful<gpui_kit::Div> {
     let s = a.spatial();
     let p = a.palette();
+    // The label role's glyph, as the web NavItem's `--reddb-glyph-size` and gap.
+    let glyph = a.label_glyph();
     let mut row = div()
         .id(id.clone())
         .role(Role::Link)
@@ -532,9 +534,10 @@ fn nav_row(
         .flex()
         .flex_row()
         .items_center()
-        .gap(s.gap_sm());
+        .gap(px(glyph.gap));
     if let Some(icon) = icon {
-        row = row.child(icon.render(s.icon_size_sm()));
+        let ink = if current { p.ink } else { p.muted };
+        row = row.child(icon.render(px(glyph.size)).text_color(ink.gpui()));
     }
     row = row.child(
         div().flex_1().min_w_0().child(

@@ -474,6 +474,36 @@ impl Table {
         let ruled = self.dividers != TableDividers::None;
         // The headings read as an eyebrow: muted caption capitals on the sunken band, over
         // the edge rule. The accessible name keeps the column's own case.
+        // Once a row has passed under the headings, they cast the scroll shadow,
+        // as the web's sticky header does; at rest they draw none.
+        let scrolled = self.scroll.as_ref().map_or(0., |handle| {
+            let top = -f32::from(handle.0.borrow().base_handle.offset().y);
+            crate::base::motion::scroll_progress(top, f32::from(row_height))
+        });
+        // The rows paint after the headings, so the shadow is cast over them: a
+        // strip at the top of the rows shows only what falls below the
+        // headings' edge, as the web's box shadow under its sticky cells.
+        let shade = (scrolled > 0.).then(|| {
+            let reach = px(8.);
+            div()
+                .id("scroll-shadow")
+                .test_support()
+                .absolute()
+                .top(row_height + rule_width)
+                .left_0()
+                .w_full()
+                .h(reach)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .absolute()
+                        .top(-reach)
+                        .left(-reach)
+                        .right(-reach)
+                        .h(reach)
+                        .shadow(crate::base::motion::scroll_shadow(appearance, scrolled)),
+                )
+        });
         let header = row("column-headings".into(), 0, Some(&slots.header))
             .h(row_height + rule_width)
             .font_family(appearance.sans_family())
@@ -586,8 +616,17 @@ impl Table {
             .min_h_0()
             .w_full()
             .children(caption)
-            .child(header)
-            .child(body)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .w_full()
+                    .child(header)
+                    .child(body)
+                    .children(shade),
+            )
             .when(row_count == 0, |view| {
                 view.child(
                     div()

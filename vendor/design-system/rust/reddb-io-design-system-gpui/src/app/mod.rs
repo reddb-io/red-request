@@ -5,6 +5,8 @@ mod application_workspace;
 mod collection_tests;
 #[cfg(all(test, feature = "test-support"))]
 mod frame_tests;
+#[cfg(all(test, feature = "test-support"))]
+mod list_row_tests;
 mod sidebar;
 mod settings;
 pub use settings::{FilterCommand, FilterPlacement, FilterPanel, InspectorPanel, SettingsOverview, SettingsSection, SidebarDock};

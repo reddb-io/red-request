@@ -1,16 +1,16 @@
-use super::{Button, ButtonVariant, Date, DateRange, ToggleGroup, ToggleOption, Tone, feedback, typography::Text};
+use super::{Button, ButtonVariant, Date, DateRange, Field, Fieldset, ToggleGroup, ToggleOption, Tone, feedback, typography::Text};
 use super::input_group::Join;
-use crate::{Appearance, ControlSize, Density, IconName, Scheme, TextRole, TypeRole as _, specs::SpecSlot, specs::input as input_spec};
+use crate::{Appearance, ContainerStep, ControlSize, Density, IconName, Scheme, TextRole, TypeRole as _, specs::SpecSlot, specs::input as input_spec};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled, TestSupportExt as _, Window,
+    Styled, TestSupportExt as _, Window, base::ElementExt as _,
     component::{
         Disableable as _, Icon, Sizable as _, Size,
         button::{Button as ActionButton, ButtonVariants as _},
         input::{Input as KitInput, InputState},
     },
-    div, prelude::FluentBuilder as _, px, relative, transparent_black,
+    div, prelude::FluentBuilder as _, px, transparent_black,
 };
 use std::rc::Rc;
 
@@ -1090,6 +1090,7 @@ pub struct PhoneInput {
     id: ElementId,
     dial_code: SharedString,
     value: SharedString,
+    label: Option<SharedString>,
 }
 
 impl PhoneInput {
@@ -1104,7 +1105,14 @@ impl PhoneInput {
             id: id.into(),
             dial_code: dial_code.into(),
             value: value.into(),
+            label: None,
         }
+    }
+
+    /// The visible label stacked over the control, as the web's `label`.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 }
 
@@ -1112,8 +1120,8 @@ impl RenderOnce for PhoneInput {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let s = a.spatial();
-        div()
-            .id(self.id)
+        let control = div()
+            .id(self.id.clone())
             .test_support()
             .min_h(s.control_height_md())
             .px(s.inset_sm())
@@ -1127,7 +1135,8 @@ impl RenderOnce for PhoneInput {
             .gap(s.gap_sm())
             .child(Text::new(a, self.dial_code).role(TextRole::Code).muted(true))
             .child(div().w(px(1.)).h(s.icon_size_md()).bg(a.palette().border.gpui()))
-            .child(Text::new(a, self.value).role(TextRole::Code))
+            .child(Text::new(a, self.value).role(TextRole::Code));
+        labelled(a, self.id, self.label, control)
     }
 }
 
@@ -1138,6 +1147,7 @@ pub struct OneTimeCodeInput {
     id: ElementId,
     length: usize,
     value: SharedString,
+    label: Option<SharedString>,
 }
 
 impl OneTimeCodeInput {
@@ -1147,7 +1157,14 @@ impl OneTimeCodeInput {
             id: id.into(),
             length: length.clamp(4, 12),
             value: SharedString::default(),
+            label: None,
         }
+    }
+
+    /// The visible name of the code's cells, a legend over them as the web's `label`.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     pub fn value(mut self, value: impl Into<SharedString>) -> Self {
@@ -1162,9 +1179,9 @@ impl RenderOnce for OneTimeCodeInput {
         let s = a.spatial();
         let chars: Vec<char> = self.value.chars().collect();
         let mut row = div()
-            .id(self.id)
+            .id(self.id.clone())
             .test_support()
-            .role(Role::Group)
+            .when(self.label.is_none(), |row| row.role(Role::Group))
             .flex()
             .flex_row()
             .items_center()
@@ -1185,7 +1202,12 @@ impl RenderOnce for OneTimeCodeInput {
                     .child(Text::new(a, ch).role(TextRole::Code).medium(true)),
             );
         }
-        row
+        match self.label {
+            Some(label) => Fieldset::new(a, (self.id, "fieldset"), label)
+                .controls(move |_| [row])
+                .into_any_element(),
+            None => row.into_any_element(),
+        }
     }
 }
 
@@ -1195,6 +1217,7 @@ pub struct DateField {
     appearance: Appearance,
     id: ElementId,
     value: Option<Date>,
+    label: Option<SharedString>,
 }
 
 impl DateField {
@@ -1203,7 +1226,14 @@ impl DateField {
             appearance: appearance.clone(),
             id: id.into(),
             value,
+            label: None,
         }
+    }
+
+    /// The visible label stacked over the control, as the web's `label`.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 }
 
@@ -1215,8 +1245,8 @@ impl RenderOnce for DateField {
             .value
             .map(|d| format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day()).into())
             .unwrap_or_else(|| "YYYY-MM-DD".into());
-        div()
-            .id(self.id)
+        let control = div()
+            .id(self.id.clone())
             .test_support()
             .min_h(s.control_height_md())
             .px(s.inset_sm())
@@ -1226,7 +1256,8 @@ impl RenderOnce for DateField {
             .bg(a.palette().canvas.gpui())
             .flex()
             .items_center()
-            .child(Text::new(a, text).role(TextRole::Code).muted(self.value.is_none()))
+            .child(Text::new(a, text).role(TextRole::Code).muted(self.value.is_none()));
+        labelled(a, self.id, self.label, control)
     }
 }
 
@@ -1236,6 +1267,7 @@ pub struct DateRangeField {
     appearance: Appearance,
     id: ElementId,
     range: DateRange,
+    labels: Option<RangeLabels>,
 }
 
 impl DateRangeField {
@@ -1244,14 +1276,32 @@ impl DateRangeField {
             appearance: appearance.clone(),
             id: id.into(),
             range,
+            labels: None,
         }
+    }
+
+    /// The web's `label`, `startLabel` and `endLabel`: a legend naming the range
+    /// over two labelled fields, side by side from the `md` container width.
+    pub fn labels(
+        mut self,
+        legend: impl Into<SharedString>,
+        start: impl Into<SharedString>,
+        end: impl Into<SharedString>,
+    ) -> Self {
+        self.labels = Some(RangeLabels::new(legend, start, end));
+        self
     }
 }
 
 impl RenderOnce for DateRangeField {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let s = a.spatial();
+        if let Some(labels) = self.labels {
+            let start = DateField::new(a, (self.id.clone(), "start"), self.range.start).label(labels.start.clone());
+            let end = DateField::new(a, (self.id.clone(), "end"), self.range.end).label(labels.end.clone());
+            return labels.render(a, self.id, start, end, window, cx);
+        }
         div()
             .id(self.id.clone())
             .test_support()
@@ -1263,6 +1313,7 @@ impl RenderOnce for DateRangeField {
             .child(DateField::new(a, (self.id.clone(), "start"), self.range.start))
             .child(Text::new(a, "–").muted(true))
             .child(DateField::new(a, (self.id, "end"), self.range.end))
+            .into_any_element()
     }
 }
 
@@ -1273,6 +1324,7 @@ pub struct TimeField {
     id: ElementId,
     hour: u8,
     minute: u8,
+    label: Option<SharedString>,
 }
 
 impl TimeField {
@@ -1282,7 +1334,14 @@ impl TimeField {
             id: id.into(),
             hour: hour.min(23),
             minute: minute.min(59),
+            label: None,
         }
+    }
+
+    /// The visible label stacked over the control, as the web's `label`.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 }
 
@@ -1291,8 +1350,8 @@ impl RenderOnce for TimeField {
         let a = &self.appearance;
         let s = a.spatial();
         let text: SharedString = format!("{:02}:{:02}", self.hour, self.minute).into();
-        div()
-            .id(self.id)
+        let control = div()
+            .id(self.id.clone())
             .test_support()
             .min_h(s.control_height_md())
             .px(s.inset_sm())
@@ -1302,7 +1361,8 @@ impl RenderOnce for TimeField {
             .bg(a.palette().canvas.gpui())
             .flex()
             .items_center()
-            .child(Text::new(a, text).role(TextRole::Code))
+            .child(Text::new(a, text).role(TextRole::Code));
+        labelled(a, self.id, self.label, control)
     }
 }
 
@@ -1313,6 +1373,7 @@ pub struct TimeRangeField {
     id: ElementId,
     start: (u8, u8),
     end: (u8, u8),
+    labels: Option<RangeLabels>,
 }
 
 impl TimeRangeField {
@@ -1327,14 +1388,32 @@ impl TimeRangeField {
             id: id.into(),
             start,
             end,
+            labels: None,
         }
+    }
+
+    /// The web's `label`, `startLabel` and `endLabel`: a legend naming the window
+    /// over two labelled fields, side by side from the `md` container width.
+    pub fn labels(
+        mut self,
+        legend: impl Into<SharedString>,
+        start: impl Into<SharedString>,
+        end: impl Into<SharedString>,
+    ) -> Self {
+        self.labels = Some(RangeLabels::new(legend, start, end));
+        self
     }
 }
 
 impl RenderOnce for TimeRangeField {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let s = a.spatial();
+        if let Some(labels) = self.labels {
+            let start = TimeField::new(a, (self.id.clone(), "start"), self.start.0, self.start.1).label(labels.start.clone());
+            let end = TimeField::new(a, (self.id.clone(), "end"), self.end.0, self.end.1).label(labels.end.clone());
+            return labels.render(a, self.id, start, end, window, cx);
+        }
         div()
             .id(self.id.clone())
             .test_support()
@@ -1346,6 +1425,78 @@ impl RenderOnce for TimeRangeField {
             .child(TimeField::new(a, (self.id.clone(), "start"), self.start.0, self.start.1))
             .child(Text::new(a, "–").muted(true))
             .child(TimeField::new(a, (self.id, "end"), self.end.0, self.end.1))
+            .into_any_element()
+    }
+}
+
+/// Wraps a field's control in `Field`'s stacked label when it has one, as the
+/// web's labelled date, time and phone fields.
+fn labelled(
+    a: &Appearance,
+    id: ElementId,
+    label: Option<SharedString>,
+    control: impl IntoElement,
+) -> AnyElement {
+    match label {
+        Some(label) => Field::new(a, id, label).control(None, control),
+        None => control.into_any_element(),
+    }
+}
+
+/// A range field's legend and its two fields' labels.
+struct RangeLabels {
+    legend: SharedString,
+    start: SharedString,
+    end: SharedString,
+}
+
+impl RangeLabels {
+    fn new(
+        legend: impl Into<SharedString>,
+        start: impl Into<SharedString>,
+        end: impl Into<SharedString>,
+    ) -> Self {
+        Self { legend: legend.into(), start: start.into(), end: end.into() }
+    }
+
+    /// The web's range field: a Fieldset whose two fields sit side by side, a
+    /// `layout-gap-sm` apart, once the group is at least the `md` container
+    /// wide, and stack below it.
+    fn render(
+        self,
+        a: &Appearance,
+        id: ElementId,
+        start: impl IntoElement,
+        end: impl IntoElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let gap = a.spatial().layout_gap_sm();
+        let breakpoint = a.container(ContainerStep::Md);
+        let layout = window.use_keyed_state((id.clone(), "columns"), cx, |_, _| false);
+        let columns = *layout.read(cx);
+        let fields = div()
+            .id((id.clone(), "fields"))
+            .w_full()
+            .min_w_0()
+            .flex()
+            .gap(gap)
+            .when(columns, |row| row.flex_row().items_start())
+            .when(!columns, |row| row.flex_col())
+            .on_prepaint(move |bounds, _, cx| {
+                let wide = bounds.size.width >= breakpoint;
+                if *layout.read(cx) != wide {
+                    layout.update(cx, |columns, cx| {
+                        *columns = wide;
+                        cx.notify();
+                    });
+                }
+            })
+            .child(div().flex_1().min_w_0().child(start))
+            .child(div().flex_1().min_w_0().child(end));
+        Fieldset::new(a, id, self.legend)
+            .controls(move |_| [fields])
+            .into_any_element()
     }
 }
 
@@ -1518,13 +1669,17 @@ impl RenderOnce for Transfer {
     }
 }
 
-/// Real-time or static audio level meter bar with semantic threshold tones.
+/// A live input level, as the web's: a sunken card with the label and the level
+/// over a track of segments that light in success, then warning, then danger.
+/// `compact` keeps only a short track of six thinner segments, for inline use
+/// such as `VoiceInput`'s button.
 #[derive(IntoElement)]
 pub struct AudioMeter {
     appearance: Appearance,
     id: ElementId,
     level: f32,
     label: SharedString,
+    compact: bool,
 }
 
 impl AudioMeter {
@@ -1533,37 +1688,102 @@ impl AudioMeter {
             appearance: appearance.clone(),
             id: id.into(),
             level: if level.is_finite() { level.clamp(0., 1.) } else { 0. },
-            label: "Audio level".into(),
+            label: "Input level".into(),
+            compact: false,
         }
     }
 
+    /// The accessible name and visible label; "Input level" by default, as the web's.
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = label.into();
         self
     }
+
+    /// The short inline track without the card or the summary.
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+}
+
+/// How many segments the web's track has, and from which segment each tone lights.
+fn audio_segments(compact: bool) -> (usize, usize, usize) {
+    if compact { (6, 4, 5) } else { (20, 15, 18) }
 }
 
 impl RenderOnce for AudioMeter {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let tone = if self.level >= 0.9 {
-            Tone::Danger
-        } else if self.level >= 0.7 {
-            Tone::Warning
-        } else {
-            Tone::Success
-        };
-        let fill = feedback::colors(a, tone).foreground.gpui();
-        div()
+        let s = a.spatial();
+        let p = a.palette();
+        let percent = (self.level * 100.).round() as i64;
+        let (count, warning, danger) = audio_segments(self.compact);
+        let lit = |i: usize| self.level * count as f32 > i as f32;
+        let segment_height = if self.compact { s.gap_sm() } else { s.gap_md() };
+        let track = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(s.gap_sm())
+            .when(self.compact, |track| track.w(s.control_height_lg()))
+            .when(!self.compact, |track| track.w_full())
+            .children((0..count).map(|i| {
+                let fill = if !lit(i) {
+                    p.border_muted().gpui()
+                } else {
+                    let tone = if i >= danger {
+                        Tone::Danger
+                    } else if i >= warning {
+                        Tone::Warning
+                    } else {
+                        Tone::Success
+                    };
+                    feedback::colors(a, tone).foreground.gpui()
+                };
+                div().flex_1().min_w_0().h(segment_height).rounded(px(2.)).bg(fill)
+            }));
+        let root = div()
             .id(self.id)
             .test_support()
-            .aria_label(self.label)
-            .w_full()
-            .h(px(8.))
-            .rounded(px(9999.))
-            .overflow_hidden()
-            .bg(a.palette().sunken.gpui())
-            .child(div().h_full().w(relative(self.level)).bg(fill))
+            .role(Role::Meter)
+            .aria_label(self.label.clone())
+            .aria_min_numeric_value(0.)
+            .aria_max_numeric_value(100.)
+            .aria_numeric_value(percent as f64)
+            .aria_value(SharedString::from(format!("{percent}%")))
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(s.gap_sm())
+            .text_color(p.ink.gpui());
+        if self.compact {
+            return root.child(track);
+        }
+        root.w_full()
+            .rounded(a.radius())
+            .border_1()
+            .border_color(a.workspace_colors().edge.gpui())
+            .bg(p.sunken.gpui())
+            .p(s.inset_md())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_baseline()
+                    .justify_between()
+                    .gap(s.gap_md())
+                    .font_family(a.sans_family())
+                    .type_role(a, TextRole::Body)
+                    .child(self.label)
+                    .child(
+                        div()
+                            .font_family(a.mono_family())
+                            .font_features(crate::tabular_figures())
+                            .text_color(p.muted.gpui())
+                            .child(format!("{percent}%")),
+                    ),
+            )
+            .child(track)
     }
 }
 
@@ -1629,7 +1849,10 @@ impl RenderOnce for VoiceInput {
             .items_center()
             .gap(s.gap_md())
             .child(toggle)
-            .child(div().flex_1().min_w_0().child(AudioMeter::new(a, (self.id, "meter"), self.level)))
+            // The web shows the level only while recording, as the compact meter.
+            .when(self.recording, |row| {
+                row.child(AudioMeter::new(a, (self.id, "meter"), self.level).compact(true))
+            })
     }
 }
 
@@ -1720,5 +1943,18 @@ impl RenderOnce for AppearanceSwitch {
             );
         }
         row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::audio_segments;
+
+    /// The web's track: twenty segments, warning from the sixteenth and danger from
+    /// the nineteenth; compact keeps six, warning from the fifth and danger the sixth.
+    #[test]
+    fn an_audio_meter_lights_the_web_s_segments() {
+        assert_eq!(audio_segments(false), (20, 15, 18));
+        assert_eq!(audio_segments(true), (6, 4, 5));
     }
 }

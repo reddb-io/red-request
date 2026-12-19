@@ -91,6 +91,9 @@ pub struct SpecSlot {
     pub padding_y: Option<SpecPadding>,
     pub padding_top: Option<SpecPadding>,
     pub padding_bottom: Option<SpecPadding>,
+    /// Space above the part after a sibling. `apply` leaves it to the component, which
+    /// alone knows whether the part leads its parent: see `resolve_space_before`.
+    pub space_before: Option<SpecGap>,
     pub min_height: Option<SpecMinHeight>,
     pub min_width: Option<SpecMinWidth>,
     pub width_full: Option<bool>,
@@ -182,8 +185,15 @@ impl SpecSlot {
         self.padding_x.map_or(px(0.), |pad| Self::resolve_padding(pad, a))
     }
     pub fn resolve_gap(&self, a: &Appearance) -> Option<Pixels> {
+        self.gap.map(|g| Self::resolve_gap_role(g, a))
+    }
+    /// The space above the part when a sibling precedes it, if the Spec sets `spaceBefore`.
+    pub fn resolve_space_before(&self, a: &Appearance) -> Option<Pixels> {
+        self.space_before.map(|g| Self::resolve_gap_role(g, a))
+    }
+    fn resolve_gap_role(g: SpecGap, a: &Appearance) -> Pixels {
         let s = a.spatial();
-        self.gap.map(|g| match g {
+        match g {
             SpecGap::None => px(0.),
             SpecGap::GlyphCaption => px(a.caption_glyph().gap),
             SpecGap::GlyphLabel => px(a.label_glyph().gap),
@@ -194,7 +204,7 @@ impl SpecSlot {
             SpecGap::LayoutMd => s.layout_gap_md(),
             SpecGap::LayoutLg => s.layout_gap_lg(),
             SpecGap::Section => s.section_gap(),
-        })
+        }
     }
 
     /// A bar's height on a gap role, if the Spec sets a `thickness`.
@@ -576,6 +586,7 @@ pub mod list_row {
         }
         match props.variant {
             Variant::Group => {
+                slots.root.space_before = Some(SpecGap::Lg);
                 slots.title.text = Some(SpecText::InkSubtle);
                 slots.title.type_role = Some(SpecTypeRole::Eyebrow);
                 slots.title.weight = Some(SpecWeight::Semibold);
@@ -853,9 +864,8 @@ pub mod sidebar_panel {
                 slots.header.padding_top = Some(SpecPadding::Lg);
                 slots.header.padding_bottom = Some(SpecPadding::Sm);
                 slots.controls.padding_x = Some(SpecPadding::Lg);
-                slots.controls.padding_bottom = Some(SpecPadding::Md);
                 slots.body.padding_x = Some(SpecPadding::Md);
-                slots.body.padding_bottom = Some(SpecPadding::Md);
+                slots.body.padding_y = Some(SpecPadding::Md);
                 slots.footer.padding = Some(SpecPadding::Md);
             }
             Size::Md => {
@@ -863,9 +873,8 @@ pub mod sidebar_panel {
                 slots.header.padding_top = Some(SpecPadding::Md);
                 slots.header.padding_bottom = Some(SpecPadding::GapMd);
                 slots.controls.padding_x = Some(SpecPadding::Md);
-                slots.controls.padding_bottom = Some(SpecPadding::Sm);
                 slots.body.padding_x = Some(SpecPadding::Sm);
-                slots.body.padding_bottom = Some(SpecPadding::Sm);
+                slots.body.padding_y = Some(SpecPadding::Sm);
                 slots.footer.padding = Some(SpecPadding::Sm);
             }
             Size::Sm => {
@@ -878,9 +887,8 @@ pub mod sidebar_panel {
                 slots.title.leading = Some(SpecLeading::Snug);
                 slots.controls.gap = Some(SpecGap::Sm);
                 slots.controls.padding_x = Some(SpecPadding::Sm);
-                slots.controls.padding_bottom = Some(SpecPadding::GapMd);
                 slots.body.padding_x = Some(SpecPadding::GapMd);
-                slots.body.padding_bottom = Some(SpecPadding::GapMd);
+                slots.body.padding_y = Some(SpecPadding::GapMd);
                 slots.footer.gap = Some(SpecGap::Sm);
                 slots.footer.padding = Some(SpecPadding::GapMd);
             }
@@ -894,9 +902,8 @@ pub mod sidebar_panel {
                 slots.title.leading = Some(SpecLeading::Snug);
                 slots.controls.gap = Some(SpecGap::Sm);
                 slots.controls.padding_x = Some(SpecPadding::GapMd);
-                slots.controls.padding_bottom = Some(SpecPadding::GapSm);
                 slots.body.padding_x = Some(SpecPadding::GapSm);
-                slots.body.padding_bottom = Some(SpecPadding::GapSm);
+                slots.body.padding_y = Some(SpecPadding::GapSm);
                 slots.footer.gap = Some(SpecGap::Sm);
                 slots.footer.padding = Some(SpecPadding::GapSm);
             }

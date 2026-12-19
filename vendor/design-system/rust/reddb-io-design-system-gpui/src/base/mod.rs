@@ -47,6 +47,8 @@ mod snackbar;
 mod stack;
 mod steps;
 #[cfg(test)]
+mod logo_tests;
+#[cfg(test)]
 mod patched_text_layer_tests;
 mod toggle;
 mod typography;
@@ -125,7 +127,7 @@ pub use mockups::{BrowserMockup, Carousel, Countdown, PhoneMockup, Reveal, Windo
 pub use nav_ext::{NavigationMenu, NavigationMenuItem, NavigationScope, SkipLink, Swap};
 pub use notifications::{AlertDialog, Notification, Toaster};
 pub use presentation::{
-    BulletsSlide, Deck, FigureSlide, QuoteSlide, SectionSlide, SlideFrame, TitleSlide,
+    BulletsSlide, Deck, FigureSlide, QuoteSlide, SectionSlide, SlideFrame, SlideSurface, TitleSlide,
     TwoColumnSlide,
 };
 pub use typography::{Eyebrow, Heading, Label, Measure, Prose, SectionHeading, Text, TextInk, TextTone};

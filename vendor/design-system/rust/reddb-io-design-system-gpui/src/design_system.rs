@@ -1,6 +1,6 @@
 use crate::{Color, Scheme, tokens::Tokens};
 use gpui_kit::component::theme::{ThemeConfig, ThemeSet};
-use gpui_kit::{App, Image, ImageFormat};
+use gpui_kit::{App, Image, ImageFormat, RenderImage};
 use serde::Deserialize;
 use std::{borrow::Cow, fmt, rc::Rc, sync::Arc};
 
@@ -81,10 +81,11 @@ impl std::error::Error for DesignSystemError {
 /// Both fonts must match the families named in the export. The horizontal PNG
 /// marks use the light and dark variant respectively. Use slices to embed the
 /// assets in a binary, or pass owned vectors to load them from a directory.
-/// The decoded Marks an installed Design System draws.
+/// The decoded Marks an installed Design System draws. They are decoded once at
+/// install, so a Logo paints on its first frame instead of after an async decode.
 pub(crate) struct InstalledMarks {
-    pub(crate) marks: [Arc<Image>; 2],
-    pub(crate) symbols: Option<[Arc<Image>; 2]>,
+    pub(crate) marks: [Arc<RenderImage>; 2],
+    pub(crate) symbols: Option<[Arc<RenderImage>; 2]>,
 }
 
 pub struct BrandAssets {
@@ -138,8 +139,10 @@ impl BrandAssets {
         Self::new(
             include_bytes!("../assets/fonts/SpaceGrotesk-Regular.ttf").as_slice(),
             include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf").as_slice(),
-            include_bytes!("../assets/reddb-horizontal-color-h32.png").as_slice(),
-            include_bytes!("../assets/reddb-horizontal-inverse-h32.png").as_slice(),
+            // The Brand's 128px-tall lockups, drawn downscaled, so a 32px Logo stays
+            // sharp on a 2× or 4× display.
+            include_bytes!("../assets/reddb-horizontal-color-h128.png").as_slice(),
+            include_bytes!("../assets/reddb-horizontal-inverse-h128.png").as_slice(),
         )
         .faces([
             include_bytes!("../assets/fonts/SpaceGrotesk-Medium.ttf").as_slice(),
@@ -173,20 +176,20 @@ impl BrandAssets {
     }
 
     pub(crate) fn install(self, cx: &App) -> Result<InstalledMarks, DesignSystemError> {
-        let png = |bytes: Cow<'static, [u8]>| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.into_owned()));
-        let marks = self.marks.map(png);
-        let symbols = self.symbols.map(|symbols| symbols.map(png));
-        let checked = marks.iter().zip(["light mark", "dark mark"]).chain(
-            symbols.iter().flatten().zip(["light symbol", "dark symbol"]),
-        );
-        for (mark, asset) in checked {
-            mark.to_image_data(cx.svg_renderer()).map_err(|error| {
-                DesignSystemError::InvalidBrand {
+        let decode = |bytes: Cow<'static, [u8]>, asset: &'static str| {
+            Image::from_bytes(ImageFormat::Png, bytes.into_owned())
+                .to_image_data(cx.svg_renderer())
+                .map_err(|error| DesignSystemError::InvalidBrand {
                     asset,
                     detail: error.to_string(),
-                }
-            })?;
-        }
+                })
+        };
+        let [light, dark] = self.marks;
+        let marks = [decode(light, "light mark")?, decode(dark, "dark mark")?];
+        let symbols = match self.symbols {
+            Some([light, dark]) => Some([decode(light, "light symbol")?, decode(dark, "dark symbol")?]),
+            None => None,
+        };
         cx.text_system()
             .add_fonts(self.fonts)
             .map_err(|error| DesignSystemError::InvalidBrand {

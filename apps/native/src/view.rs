@@ -282,14 +282,9 @@ impl Desktop {
                         })),
                 )
         });
-        // The panel body carries the side inset (inset-sm). The list leads with
-        // inset-md so the panel heading reads apart from its content; the DS
-        // panel puts the first group right under it (reported as a Tiny gap).
-        let mut list = div()
-            .pt(px(t.sp.inset_md))
-            .pb(px(t.sp.gap_lg))
-            .flex()
-            .flex_col();
+        // The panel body carries the side inset (inset-sm) and, since .66, the
+        // lead below its heading.
+        let mut list = div().pb(px(t.sp.gap_lg)).flex().flex_col();
         let mut list_is_empty = true;
         for (&collection, name) in &self.workspace.data.collections {
             let collapsed = self.collapsed.contains(&collection);
@@ -301,51 +296,51 @@ impl Desktop {
                 .filter(|request| request.collection == Some(collection))
                 .count();
             let owner = cx.entity().downgrade();
-            // Each later group opens with gap-lg above it, so a label sits closer to
-            // its own rows than to the group before (reported as a Tiny gap).
+            // The DS opens every later group with gap-lg; the first one placed
+            // here says so, or it gets the gap too.
             let first_group = list_is_empty;
             list_is_empty = false;
             list = list.child(
-                div()
-                    .when(!first_group, |group| group.pt(px(t.sp.gap_lg)))
-                    .child(
-                        ListRow::new(
-                            &self.skin,
-                            SharedString::from(format!("collection-{collection}")),
-                            name.clone(),
+                div().child(
+                    ListRow::new(
+                        &self.skin,
+                        SharedString::from(format!("collection-{collection}")),
+                        name.clone(),
+                    )
+                    .variant(ListRowVariant::Group)
+                    .first(first_group)
+                    // Sm keeps each label on its own rows; the default Md adds its
+                    // own air on top of the gap-lg the DS now puts between groups.
+                    .size(ListRowSize::Sm)
+                    .count(count)
+                    .expanded(!collapsed)
+                    .on_toggle(move |open, _, cx| {
+                        let _ = owner.update(cx, |app, cx| {
+                            if *open {
+                                app.collapsed.remove(&collection);
+                            } else {
+                                app.collapsed.insert(collection);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .action(
+                        self.icon_button(
+                            SharedString::from(format!("new-in-{collection}")),
+                            "New request here",
+                            Icon::default().path(ADD_ICON),
+                            false,
                         )
-                        .variant(ListRowVariant::Group)
-                        // Sm: the default Md group row centres the label between groups.
-                        .size(ListRowSize::Sm)
-                        .count(count)
-                        .expanded(!collapsed)
-                        .on_toggle(move |open, _, cx| {
-                            let _ = owner.update(cx, |app, cx| {
-                                if *open {
-                                    app.collapsed.remove(&collection);
-                                } else {
-                                    app.collapsed.insert(collection);
-                                }
-                                cx.notify();
-                            });
-                        })
-                        .action(
-                            self.icon_button(
-                                SharedString::from(format!("new-in-{collection}")),
-                                "New request here",
-                                Icon::default().path(ADD_ICON),
-                                false,
-                            )
-                            .tooltip("New request here")
-                            .disabled(locked)
-                            .on_click(cx.listener(
-                                move |app, _, window, cx| {
-                                    app.collapsed.remove(&collection);
-                                    app.add_request(Some(collection), window, cx);
-                                },
-                            )),
-                        ),
+                        .tooltip("New request here")
+                        .disabled(locked)
+                        .on_click(cx.listener(
+                            move |app, _, window, cx| {
+                                app.collapsed.remove(&collection);
+                                app.add_request(Some(collection), window, cx);
+                            },
+                        )),
                     ),
+                ),
             );
             if !collapsed {
                 for (&id, request) in &self.workspace.data.requests {

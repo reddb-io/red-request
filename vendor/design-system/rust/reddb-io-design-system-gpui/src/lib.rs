@@ -33,8 +33,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AssetSource, Div, ElementId, Entity, Focusable, FontWeight, Global, Image,
-    InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels, Result as GpuiResult,
+    AnyElement, App, AssetSource, Div, ElementId, Entity, Focusable, FontWeight, Global,
+    InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels, RenderImage, Result as GpuiResult,
     SharedString, StatefulInteractiveElement as _, Styled, StyledImage, TestSupportExt, Window,
     div, img, px, transparent_black,
 };
@@ -181,8 +181,8 @@ struct DesignSystem {
     direction: Cell<ThemeDirection>,
     primary: design_system::ThemeProjection,
     alternate: Option<design_system::ThemeProjection>,
-    marks: [Arc<Image>; 2],
-    symbols: Option<[Arc<Image>; 2]>,
+    marks: [Arc<RenderImage>; 2],
+    symbols: Option<[Arc<RenderImage>; 2]>,
 }
 
 // Retained controls and regional Appearance clones share the same selector.
@@ -996,7 +996,14 @@ impl Appearance {
     /// and Chrome away from it, so the line read 1px higher than on the web.
     /// One pixel of top padding moves the centre half a pixel down, onto the
     /// same row Chrome draws. Every other control height needs none.
+    ///
+    /// The patched layer snaps that tie down the page itself (patches/README.md,
+    /// "Blink layout snapping"); a build on it enables `blink-layout` and gets
+    /// none, or an icon beside the line would move a pixel past the web's.
     pub(crate) fn centred_line_inset(&self, height: Pixels, role: TextRole) -> Pixels {
+        if cfg!(feature = "blink-layout") {
+            return px(0.);
+        }
         let gap = f32::from(height - self.text_line_height(role));
         let whole = gap.round();
         if (gap - whole).abs() < 0.01 && (whole as i32).rem_euclid(2) == 1 { px(1.) } else { px(0.) }
@@ -1099,8 +1106,11 @@ impl Appearance {
 
     pub(crate) fn brand_mark_at(&self, symbol: Pixels) -> impl IntoElement {
         let mark = self.system.marks[usize::from(self.scheme() == Scheme::Dark)].clone();
+        // The lockup at its own aspect, `symbol` tall, as the web's `markWidth`.
+        let size = mark.size(0);
+        let aspect = if size.height.0 > 0 { size.width.0 as f32 / size.height.0 as f32 } else { 4. };
         img(mark)
-            .w(symbol * 4.)
+            .w(symbol * aspect)
             .h(symbol)
             .object_fit(ObjectFit::Contain)
     }

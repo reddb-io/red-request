@@ -480,8 +480,10 @@ impl Desktop {
                     .border_b_1()
                     .border_color(t.border)
                     .child(
+                        // The title column fits the longest label at the default pane width; the
+                        // indicator wraps (DS behaviour) only when the pane is narrower.
                         div()
-                            .w(relative(0.36))
+                            .w(relative(0.42))
                             .flex_none()
                             .child(StatusIndicator::new(a, title).tone(tone)),
                     )

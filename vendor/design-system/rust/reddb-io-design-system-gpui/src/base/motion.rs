@@ -12,6 +12,36 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The web `--reddb-shadow-sm` (0 1px 2px, ink at 12%), for a theme without one.
+const SHADOW_SM: crate::tokens::ShadowToken =
+    crate::tokens::ShadowToken { x: 0., y: 1., blur: 2., spread: 0., rgba: [7., 8., 10., 0.12] };
+
+/// How far the scroll shadow under a sticky header has come in: 0 at rest,
+/// 1 once `range` (one row) has passed under it. As the web's
+/// `scrollProgress`, it follows the scroll position, so calm and reduced
+/// motion keep it.
+pub(crate) fn scroll_progress(top: f32, range: f32) -> f32 {
+    if top <= 0. {
+        0.
+    } else if range > 0. {
+        (top / range).min(1.)
+    } else {
+        1.
+    }
+}
+
+/// The scroll shadow under a sticky header `progress` of the way in: the
+/// small shadow, its colour at `progress` of its opacity. None at rest.
+pub(crate) fn scroll_shadow(appearance: &Appearance, progress: f32) -> Vec<BoxShadow> {
+    if progress <= 0. {
+        return Vec::new();
+    }
+    let token = appearance.system.tokens.shadow_sm.unwrap_or(SHADOW_SM);
+    let [r, g, b, a] = token.rgba;
+    let color: gpui_kit::Hsla = gpui_kit::Rgba { r: r / 255., g: g / 255., b: b / 255., a: a * progress.min(1.) }.into();
+    vec![BoxShadow::new(px(token.x), px(token.y), color).blur_radius(px(token.blur)).spread_radius(px(token.spread))]
+}
+
 /// A zero-blur spread shadow fills transparent controls on the WebGL
 /// backend. Use the same two-pixel stroke as the tab strip there.
 pub(crate) fn focus_ring<S: Styled>(style: S, color: gpui_kit::Hsla) -> S {
@@ -374,18 +404,54 @@ pub(crate) fn receipt_frame(appearance: &Appearance, elapsed: Duration) -> Optio
 /// A selection edge moving between siblings, as the web Tabs indicator: the
 /// box it last drew, carried to the selected sibling's box by translate and
 /// scale on the motion level's settle spring, overshooting where the spring
-/// does. A move mid-slide starts from the box drawn at that moment.
+/// does. A move mid-slide starts from the box drawn at that moment, with the
+/// speed it had (the web `carriedVelocity`), so quick changes read as one movement.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct EdgeRun {
     index: usize,
     from: Option<Bounds<Pixels>>,
+    /// The box this run carries the edge to, as last measured.
+    target: Option<Bounds<Pixels>>,
     drawn: Option<Bounds<Pixels>>,
     start: Duration,
+    /// The velocity this run started with, in whole distances per spring second.
+    velocity: f32,
 }
+
+/// The greatest speed a retarget carries, in whole distances per second, as the web's.
+const MAX_CARRIED_VELOCITY: f32 = 40.;
 
 impl EdgeRun {
     fn resting(index: usize) -> Self {
-        Self { index, from: None, drawn: None, start: Duration::ZERO }
+        Self { index, from: None, target: None, drawn: None, start: Duration::ZERO, velocity: 0. }
+    }
+
+    /// Spring seconds `now` into this run, and how long it runs from its velocity, in spring seconds.
+    fn clock(&self, now: Duration, spring: SpringSpec, run: Duration) -> (f32, f32) {
+        let tempo = run.as_secs_f32() / (spring.settle_ms as f32 / 1000.);
+        let span = if self.velocity == 0. { spring.settle_ms as f32 / 1000. } else { spring.settle_seconds(self.velocity) };
+        (now.saturating_sub(self.start).as_secs_f32() / tempo, span)
+    }
+
+    /// The velocity a new run from `start` to `end` keeps from this one at `now`,
+    /// along the new move's longer axis; a move under a pixel starts at rest.
+    fn carried(&self, now: Duration, spring: SpringSpec, run: Duration, start: Bounds<Pixels>, end: Bounds<Pixels>) -> f32 {
+        let (Some(from), Some(to)) = (self.from, self.target) else { return 0. };
+        let (t, span) = self.clock(now, spring, run);
+        if t >= span {
+            return 0.;
+        }
+        let velocity = spring.state(t, self.velocity).1;
+        let (dx, dy) = (f32::from(end.origin.x - start.origin.x), f32::from(end.origin.y - start.origin.y));
+        let (travel, along) = if dx.abs() >= dy.abs() {
+            (dx, f32::from(to.origin.x - from.origin.x))
+        } else {
+            (dy, f32::from(to.origin.y - from.origin.y))
+        };
+        if travel.abs() < 1. {
+            return 0.;
+        }
+        (along * velocity / travel).clamp(-MAX_CARRIED_VELOCITY, MAX_CARRIED_VELOCITY)
     }
 
     /// The box to draw for sibling `index`, whose own box is `to`, and whether it still moves.
@@ -398,16 +464,26 @@ impl EdgeRun {
         spring: Option<(SpringSpec, Duration)>,
         seen: bool,
     ) -> (Option<Bounds<Pixels>>, bool) {
+        let spring = spring.filter(|(_, run)| !run.is_zero());
         if index != self.index {
-            self.from = self.drawn.filter(|_| seen);
+            // A selection that left a sibling out of sight lands at once, from rest.
+            let from = self.drawn.filter(|_| seen);
+            self.velocity = match (spring, from, to) {
+                (Some((spring, run)), Some(start), Some(end)) => self.carried(now, spring, run, start, end),
+                _ => 0.,
+            };
+            self.from = from;
             self.index = index;
             self.start = now;
         }
+        if to.is_some() {
+            self.target = to;
+        }
         // How much of the way back to the box it left the edge still sits: 1 at the change, 0 at rest.
-        let remaining = match spring.filter(|(_, run)| !run.is_zero()) {
+        let remaining = match spring {
             Some((spring, run)) => {
-                let t = now.saturating_sub(self.start).as_secs_f32() / run.as_secs_f32();
-                if t >= 1. { 0. } else { 1. - spring.position(t * spring.settle_ms as f32 / 1000.) }
+                let (t, span) = self.clock(now, spring, run);
+                if t >= span { 0. } else { 1. - spring.state(t, self.velocity).0 }
             }
             None => 0.,
         };
@@ -974,6 +1050,96 @@ pub(crate) fn slide_reveal<E: Styled + IntoElement + 'static>(
     .into_any_element()
 }
 
+/// The web `--reddb-easing-exit`, for a theme without one: a leaving surface
+/// speeds up as it goes.
+const EXIT_CURVE: [f32; 4] = [0.4, 0., 1., 1.];
+
+/// How long a closed surface keeps drawing as it leaves, as the web's
+/// `--reddb-motion-settle-feel` × tempo: the settle spring's `feel_ms` at this
+/// Density. `None` when motion is calm or reduced: it goes at once.
+pub(super) fn exit_run(appearance: &Appearance) -> Option<Duration> {
+    let (spring, _) = appearance.settle()?;
+    let ms = spring.feel_ms * appearance.motion_tempo();
+    (ms > 0.).then(|| Duration::from_secs_f32(ms / 1000.))
+}
+
+/// How far an exit of `run` has gone `elapsed` after the close, on the exit
+/// curve: 0 where it closed, 1 once it is gone.
+pub(super) fn exit_progress(appearance: &Appearance, elapsed: Duration, run: Duration) -> f32 {
+    if run.is_zero() {
+        return 1.;
+    }
+    let curve = appearance.system.tokens.exit_easing.unwrap_or(EXIT_CURVE);
+    eased((elapsed.as_secs_f32() / run.as_secs_f32()).min(1.), curve)
+}
+
+/// Paints `child` as it is but leaves it nothing to hit: a leaving surface
+/// that a press or a hover passes through to whatever lies beneath, as the
+/// web's closed `dialog` with `pointer-events: none`.
+///
+/// GPUI hit-tests a hitbox inside the content mask it was inserted under, so
+/// the child prepaints under an empty mask: every hitbox it inserts is empty,
+/// and none is hovered or blocks the ones below. It paints under the window's
+/// own mask, so it draws as it would anywhere else.
+pub(super) fn without_hits(child: impl IntoElement) -> WithoutHits {
+    WithoutHits { child: child.into_any_element() }
+}
+
+/// See [`without_hits`].
+pub(super) struct WithoutHits {
+    child: AnyElement,
+}
+
+impl gpui_kit::Element for WithoutHits {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui_kit::LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let nothing = gpui_kit::ContentMask { bounds: Bounds::default() };
+        let child = &mut self.child;
+        window.with_content_mask(Some(nothing), |window| child.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1087,7 +1253,8 @@ mod tests {
         assert!(mid.size.width < px(120.) && mid.size.width > px(40.));
         // Turning back mid-slide starts from the box drawn at that moment.
         assert_eq!(run.sample(1, Some(middle), Duration::from_millis(100), spring, true).0, Some(mid));
-        assert_eq!(run.sample(1, Some(middle), Duration::from_millis(620), spring, true), (Some(middle), false));
+        // Carrying the speed it had, the turn runs a little past a run from rest, then lands.
+        assert_eq!(run.sample(1, Some(middle), Duration::from_millis(1600), spring, true), (Some(middle), false));
         // Calm and reduced motion land at once.
         let mut calm = EdgeRun::resting(0);
         calm.sample(0, Some(wide), Duration::ZERO, None, true);
@@ -1097,6 +1264,54 @@ mod tests {
         unseen.sample(0, Some(wide), Duration::ZERO, spring, true);
         assert_eq!(unseen.sample(2, Some(narrow), Duration::ZERO, spring, false), (Some(narrow), false));
         assert_eq!(unseen.sample(1, Some(middle), Duration::from_millis(10), spring, true), (Some(narrow), true));
+    }
+
+    #[test]
+    fn an_interrupted_edge_keeps_the_speed_it_had_as_the_web_carried_velocity() {
+        use crate::{SpringName, SpringSpec};
+        use gpui_kit::{Bounds, point, px, size};
+        let snappy = SpringSpec::default_for(SpringName::Snappy);
+        let spring = Some((snappy, Duration::from_millis(u64::from(snappy.settle_ms))));
+        let tab = |x: f32| Bounds { origin: point(px(x), px(0.)), size: size(px(80.), px(2.)) };
+        let ms = Duration::from_millis;
+        // The web's numbers: the closed form at rest is the shipped spring, and its velocity is its slope.
+        assert_eq!(snappy.state(0., 4.), (0., 4.));
+        assert!((snappy.settle_seconds(0.) * 1000. - snappy.settle_ms as f32).abs() < 1e-3);
+        let h = 1e-3;
+        let slope = (snappy.state(0.05 + h, 0.).0 - snappy.state(0.05 - h, 0.).0) / (2. * h);
+        assert!((snappy.state(0.05, 0.).1 - slope).abs() < 1e-2, "{slope}");
+        // 40ms into a slide from 0 to 100, a further tab carries the edge on at speed...
+        let mut onward = EdgeRun::resting(0);
+        onward.sample(0, Some(tab(0.)), ms(0), spring, true);
+        onward.sample(1, Some(tab(100.)), ms(0), spring, true);
+        let (at, _) = onward.sample(1, Some(tab(100.)), ms(40), spring, true);
+        onward.sample(2, Some(tab(200.)), ms(40), spring, true);
+        assert!(onward.velocity > 0., "{onward:?}");
+        // ...so 10ms later it is further on than a fresh start from the same box.
+        let mut fresh = EdgeRun::resting(0);
+        fresh.drawn = at;
+        fresh.sample(2, Some(tab(200.)), ms(40), spring, true);
+        let ahead = onward.sample(2, Some(tab(200.)), ms(50), spring, true).0.unwrap().origin.x;
+        let rest = fresh.sample(2, Some(tab(200.)), ms(50), spring, true).0.unwrap().origin.x;
+        assert!(ahead > rest, "{ahead:?} vs {rest:?}");
+        // Turning back carries the same speed, against the new move.
+        let mut back = EdgeRun::resting(0);
+        back.sample(0, Some(tab(0.)), ms(0), spring, true);
+        back.sample(1, Some(tab(100.)), ms(0), spring, true);
+        back.sample(1, Some(tab(100.)), ms(40), spring, true);
+        back.sample(0, Some(tab(0.)), ms(40), spring, true);
+        assert!(back.velocity < 0.);
+        // A settled edge has nothing to carry, and calm carries nothing at all.
+        let mut settled = EdgeRun::resting(0);
+        settled.sample(0, Some(tab(0.)), ms(0), spring, true);
+        settled.sample(1, Some(tab(100.)), ms(0), spring, true);
+        settled.sample(1, Some(tab(100.)), ms(2000), spring, true);
+        settled.sample(2, Some(tab(200.)), ms(2000), spring, true);
+        assert_eq!(settled.velocity, 0.);
+        let mut calm = EdgeRun::resting(0);
+        calm.sample(1, Some(tab(100.)), ms(0), None, true);
+        calm.sample(2, Some(tab(200.)), ms(10), None, true);
+        assert_eq!(calm.velocity, 0.);
     }
 
     #[test]
@@ -1205,6 +1420,17 @@ mod tests {
         assert_eq!(receipts.marked.keys().copied().collect::<Vec<_>>(), ["a"]);
         receipts.update(cells(&[("a", "done"), ("b", "queued")]), start + RECEIPT_MEMORY);
         assert!(receipts.marked.is_empty());
+    }
+
+    #[test]
+    fn the_scroll_shadow_comes_in_over_one_row_and_holds() {
+        assert_eq!(scroll_progress(0., 28.), 0.);
+        assert_eq!(scroll_progress(-4., 28.), 0.);
+        assert_eq!(scroll_progress(14., 28.), 0.5);
+        assert_eq!(scroll_progress(28., 28.), 1.);
+        assert_eq!(scroll_progress(900., 28.), 1.);
+        // Without a row height it is there as soon as anything has scrolled.
+        assert_eq!(scroll_progress(1., 0.), 1.);
     }
 
     #[test]

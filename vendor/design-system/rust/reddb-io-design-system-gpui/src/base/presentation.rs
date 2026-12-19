@@ -2,18 +2,37 @@ use super::{
     Logo,
     typography::{Eyebrow, Heading, Text},
 };
-use crate::{Appearance, Density, TextRole};
+use crate::{Appearance, Density, TextRole, TypeRole as _};
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    div, px,
+    AnyElement, App, BoxShadow, ElementId, InteractiveElement as _, IntoElement, ParentElement,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
-/// 16:9 presentation slide canvas with neutral-density safe title area.
+/// The ground a slide is set on, as the web's `surface`: the page `Background`
+/// (default) or the `Raised` elevation.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SlideSurface {
+    #[default]
+    Background,
+    Raised,
+}
+
+/// A 16:9 presentation slide, as the web's: the frame keeps its aspect at every
+/// width and clips, the content sits in the safe title area inside the
+/// `section-inset` margin, and the slide number sits in the bottom margin.
+///
+/// The web composes a slide on a 60rem canvas and zooms it to the frame, so
+/// type and rhythm shrink with a narrow frame. GPUI sizes are absolute, so here
+/// the content keeps its size and the frame clips what no longer fits.
 #[derive(IntoElement)]
 pub struct SlideFrame {
     appearance: Appearance,
     children: crate::Children,
+    label: Option<SharedString>,
+    number: Option<u32>,
+    total: Option<u32>,
+    surface: SlideSurface,
 }
 
 impl SlideFrame {
@@ -21,7 +40,35 @@ impl SlideFrame {
         Self {
             appearance: appearance.region(Some(Density::Comfortable)),
             children: crate::Children::new(),
+            label: None,
+            number: None,
+            total: None,
+            surface: SlideSurface::Background,
         }
+    }
+
+    /// The slide's accessible name, announced as a group, as the web's `label`.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// The slide's position in its deck, shown in the bottom margin.
+    pub fn number(mut self, number: u32) -> Self {
+        self.number = Some(number);
+        self
+    }
+
+    /// How many slides the deck has, shown after the number ("1 / 7").
+    pub fn total(mut self, total: u32) -> Self {
+        self.total = Some(total);
+        self
+    }
+
+    /// The ground the slide is set on.
+    pub fn surface(mut self, surface: SlideSurface) -> Self {
+        self.surface = surface;
+        self
     }
 }
 
@@ -35,20 +82,85 @@ impl RenderOnce for SlideFrame {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let p = a.palette();
-        div()
+        let inset = a.spatial().section_inset();
+        let raised = self.surface == SlideSurface::Raised;
+        // The web's hairline: `border-muted` on the page ground, the raised edge
+        // and shadow on the raised elevation.
+        let (ground, edge) = if raised {
+            (p.raised.gpui(), p.border.gpui())
+        } else {
+            (p.canvas.gpui(), p.border_muted().gpui())
+        };
+        let glyphs: Option<SharedString> = self.number.map(|number| match self.total {
+            Some(total) => format!("{number} / {total}").into(),
+            None => number.to_string().into(),
+        });
+        let position: Option<SharedString> = self.number.map(|number| match self.total {
+            Some(total) => format!("Slide {number} of {total}").into(),
+            None => format!("Slide {number}").into(),
+        });
+        let frame = div()
+            .relative()
             .w_full()
             .min_w_0()
-            .min_h(px(360.))
-            .p(a.spatial().section_inset())
+            .aspect_ratio(16. / 9.)
+            .overflow_hidden()
             .rounded(a.panel_radius())
             .border_1()
-            .border_color(p.border.gpui())
-            .bg(p.canvas.gpui())
+            .border_color(edge)
+            .bg(ground)
             .text_color(p.ink.gpui())
-            .flex()
-            .flex_col()
-            .gap(a.spatial().layout_gap_md())
-            .children(self.children)
+            .when(raised, |frame| {
+                let shadow = p.scrim.unwrap_or(p.ink).gpui().opacity(0.14);
+                frame.shadow(vec![BoxShadow::new(px(0.), px(2.), shadow).blur_radius(px(8.))])
+            })
+            .child(
+                div()
+                    .size_full()
+                    .min_h_0()
+                    .p(inset)
+                    .flex()
+                    .flex_col()
+                    .gap(a.spatial().layout_gap_md())
+                    .children(self.children),
+            )
+            .when_some(glyphs, |frame, glyphs| {
+                frame.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(inset)
+                        .px(inset)
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .font_family(a.sans_family())
+                        .type_role_tight(a, TextRole::Caption)
+                        .font_features(crate::tabular_figures())
+                        .text_color(p.muted.gpui())
+                        .child(glyphs),
+                )
+            });
+        match self.label {
+            Some(label) => {
+                let name: SharedString = match &position {
+                    Some(position) => format!("{label}, {position}").into(),
+                    None => label,
+                };
+                div()
+                    .id(SharedString::from(format!("slide-{name}")))
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label(name)
+                    .w_full()
+                    .min_w_0()
+                    .child(frame)
+                    .into_any_element()
+            }
+            None => frame.into_any_element(),
+        }
     }
 }
 

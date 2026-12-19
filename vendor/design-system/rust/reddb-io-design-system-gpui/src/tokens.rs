@@ -733,6 +733,44 @@ impl SpringSpec {
     pub fn position(&self, seconds: f32) -> f32 {
         position(f64::from(self.stiffness), f64::from(self.damping), f64::from(seconds)) as f32
     }
+
+    /// Position and velocity, `seconds` after release from 0 toward 1 with
+    /// `velocity` (whole distances per second), as the web `springState`. An
+    /// interrupted movement retargets with the speed it had.
+    pub fn state(&self, seconds: f32, velocity: f32) -> (f32, f32) {
+        let (p, v) = state(f64::from(self.stiffness), f64::from(self.damping), f64::from(seconds), f64::from(velocity));
+        (p as f32, v as f32)
+    }
+
+    /// Seconds until a release with `velocity` stays within the rest band,
+    /// rounded up to 10ms; at rest it is `settle_ms`.
+    pub fn settle_seconds(&self, velocity: f32) -> f32 {
+        let (k, c, v) = (f64::from(self.stiffness), f64::from(self.damping), f64::from(velocity));
+        let mut last: u32 = 0;
+        for ms in 0..=5000 {
+            if (1. - state(k, c, f64::from(ms) / 1000., v).0).abs() > SPRING_REST {
+                last = ms + 1;
+            }
+        }
+        last.div_ceil(10) as f32 / 100.
+    }
+}
+
+fn state(stiffness: f64, damping: f64, t: f64, v0: f64) -> (f64, f64) {
+    let w0 = stiffness.sqrt();
+    let zeta = damping / (2. * w0);
+    if zeta < 1. {
+        let a = zeta * w0;
+        let wd = w0 * (1. - zeta * zeta).sqrt();
+        let b = (a - v0) / wd;
+        let envelope = (-a * t).exp();
+        let (sin, cos) = (wd * t).sin_cos();
+        (1. - envelope * (cos + b * sin), envelope * ((a - b * wd) * cos + (a * b + wd) * sin))
+    } else {
+        let c = w0 - v0;
+        let envelope = (-w0 * t).exp();
+        (1. - envelope * (1. + c * t), envelope * (w0 - c + w0 * c * t))
+    }
 }
 
 fn position(stiffness: f64, damping: f64, t: f64) -> f64 {
@@ -830,6 +868,17 @@ impl MotionSpec {
     }
 }
 
+/// A CSS box shadow as GPUI draws it, from a web `--reddb-shadow-*`: offset,
+/// blur and spread in px, and the colour as `rgba(r, g, b, a)`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub(crate) struct ShadowToken {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) blur: f32,
+    pub(crate) spread: f32,
+    pub(crate) rgba: [f32; 4],
+}
+
 /// Reads a CSS `cubic-bezier(x1, y1, x2, y2)`; any other easing is `None`.
 pub(crate) fn parse_cubic_bezier(value: &str) -> Option<[f32; 4]> {
     let inner = value.trim().strip_prefix("cubic-bezier(")?.strip_suffix(')')?;
@@ -881,6 +930,12 @@ pub(crate) struct Tokens {
     motion_tempo: Option<Densities<f32>>,
     pub(crate) press_easing: Option<[f32; 4]>,
     pub(crate) sheen_easing: Option<[f32; 4]>,
+    /// The web `--reddb-shadow-sm`: the scroll shadow under a sticky header.
+    #[serde(default)]
+    pub(crate) shadow_sm: Option<ShadowToken>,
+    /// The web `--reddb-easing-exit`: the curve a leaving surface takes.
+    #[serde(default)]
+    pub(crate) exit_easing: Option<[f32; 4]>,
     pub(crate) sheen_duration_ms: Option<u32>,
     choice_spacing: Option<Densities<ChoiceSpacing>>,
     loading_icons: Option<Densities<[f32; 3]>>,

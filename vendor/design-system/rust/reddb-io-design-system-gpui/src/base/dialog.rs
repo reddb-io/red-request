@@ -1,16 +1,23 @@
-use super::{navigation::nav_control, overlays::overlay};
+use super::{
+    motion::{exit_progress, exit_run, without_hits},
+    navigation::nav_control,
+    overlays::overlay,
+};
 use crate::{Appearance, ButtonStyle, ControlSize, TextRole};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity,
-    WeakFocusHandle, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
+    WeakFocusHandle, Window, anchored,
     base::{Button, Dialog as KitDialog, DialogBackdrop, DialogPopup},
-    div,
+    deferred, div, point,
     prelude::FluentBuilder as _,
     px,
 };
-use std::{rc::Rc, time::Duration};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 type OpenChange = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 type Actions = Box<dyn FnOnce(DialogPanel, &mut Window, &mut App) -> AnyElement>;
@@ -93,6 +100,14 @@ struct ModalState {
     surface: FocusHandle,
     trigger: FocusHandle,
     previous: Option<WeakFocusHandle>,
+    /// When it last closed. Until its exit runs out, the closed modal still
+    /// draws as it leaves, out of reach of the pointer and the keyboard.
+    closed_at: Option<Instant>,
+    /// Holds the leaving copy, for the keyboard guard to tell where focus is.
+    /// Not a tab stop.
+    leaving: FocusHandle,
+    /// Walks focus out of the leaving copy while it draws.
+    guard: Option<Subscription>,
 }
 
 impl ModalState {
@@ -102,6 +117,8 @@ impl ModalState {
         }
         self.open = open;
         self.generation = self.generation.wrapping_add(1);
+        self.closed_at = (!open).then(|| cx.background_executor().now());
+        self.guard = None;
         if open {
             self.previous = window.focused(cx).map(|focus| focus.downgrade());
             self.surface.focus(window, cx);
@@ -239,15 +256,20 @@ impl Dialog {
                 surface: cx.focus_handle(),
                 trigger: cx.focus_handle(),
                 previous: None,
+                closed_at: None,
+                leaving: cx.focus_handle(),
+                guard: None,
             });
         if let Some(open) = self.open {
             state.update(cx, |state, cx| state.sync(open, window, cx));
         }
         let modal = state.read(cx);
         let open = modal.open;
+        let closed_at = modal.closed_at;
         let trigger_focus = modal.trigger.clone();
         let trap_focus = modal.trap.clone();
         let surface_focus = modal.surface.clone();
+        let leaving_focus = modal.leaving.clone();
         let handle = DialogPanel {
             state: state.downgrade(),
             generation: modal.generation,
@@ -276,9 +298,37 @@ impl Dialog {
                 })
         });
         let mut root = div().id(self.id.clone()).children(trigger);
-        if !open {
-            return root;
-        }
+        // Nothing waits on an exit: focus is back and the page takes input
+        // the moment the modal closes. What is left only draws as it leaves.
+        let exit = if open {
+            None
+        } else {
+            let now = cx.background_executor().now();
+            let left = closed_at.zip(exit_run(appearance)).and_then(|(at, run)| {
+                let elapsed = now.saturating_duration_since(at);
+                (elapsed < run).then(|| exit_progress(appearance, elapsed, run))
+            });
+            match left {
+                Some(progress) => {
+                    window.request_animation_frame();
+                    if state.read(cx).guard.is_none() {
+                        let guard = keyboard_guard(leaving_focus.clone(), window, cx);
+                        state.update(cx, |state, _| state.guard = Some(guard));
+                    }
+                    Some(progress)
+                }
+                None => {
+                    if closed_at.is_some() {
+                        state.update(cx, |state, _| {
+                            state.closed_at = None;
+                            state.guard = None;
+                        });
+                    }
+                    return root;
+                }
+            }
+        };
+        let live = exit.is_none();
 
         let viewport = window.viewport_size();
         let spacing = appearance.spatial();
@@ -298,7 +348,9 @@ impl Dialog {
         let title = appearance.text(TextRole::Heading).min_w_0().child(self.title.clone());
         let close = self.close_label.map(|label| {
             nav_control(
-                Button::new((self.id.clone(), "close")).accessibility_label(label.clone()),
+                Button::new((self.id.clone(), "close"))
+                    .accessibility_label(label.clone())
+                    .tab_stop(live),
                 appearance,
                 label,
                 false,
@@ -327,16 +379,18 @@ impl Dialog {
         let panel = overlay(appearance, cx)
             .id((self.id.clone(), "panel"))
             .test_support()
-            .track_focus(&surface_focus)
-            .tab_group()
-            .on_key_down({
-                let handle = handle.clone();
-                move |event, window, cx| {
-                    if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                        cx.stop_propagation();
-                        handle.dismiss(window, cx);
+            .when(live, |panel| {
+                panel.track_focus(&surface_focus).tab_group().on_key_down({
+                    let handle = handle.clone();
+                    move |event, window, cx| {
+                        if event.keystroke.key == "escape"
+                            && !event.keystroke.modifiers.modified()
+                        {
+                            cx.stop_propagation();
+                            handle.dismiss(window, cx);
+                        }
                     }
-                }
+                })
             })
             .w(width)
             .when(full_height, |panel| panel.h(available_height))
@@ -360,6 +414,53 @@ impl Dialog {
             }))
             .children(self.content)
             .children(actions);
+        let palette = appearance.palette();
+        let scrim = palette.scrim.unwrap_or(palette.ink).gpui();
+        if let Some(gone) = exit {
+            // The web's closed `dialog`: the panel falls 10px as it fades, a
+            // drawer slides back out of its edge, and the scrim clears, all on
+            // the exit curve.
+            let panel = match side {
+                Some(DrawerSide::Right) => panel.relative().left(width * gone),
+                Some(DrawerSide::Left) => panel.relative().left(-width * gone),
+                Some(DrawerSide::Top) => panel.relative().top(px(-240.) * gone),
+                Some(DrawerSide::Bottom) => panel.relative().top(px(240.) * gone),
+                None => panel.relative().top(px(10.) * gone).opacity(1. - gone),
+            };
+            let viewport = window.viewport_size();
+            let host = div()
+                .id((self.id.clone(), "leaving"))
+                .test_support()
+                .track_focus(&leaving_focus)
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(viewport.width)
+                .h(viewport.height)
+                .flex()
+                .items_center()
+                .justify_center()
+                .map(|host| match side {
+                    Some(DrawerSide::Top) => host.items_start(),
+                    Some(DrawerSide::Right) => host.justify_end(),
+                    Some(DrawerSide::Bottom) => host.items_end(),
+                    Some(DrawerSide::Left) => host.justify_start(),
+                    None => host,
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(div().size_full().bg(scrim.opacity(0.6 * (1. - gone)))),
+                )
+                .child(div().child(panel));
+            // Under any modal still open, which draws at 10 or above.
+            return root.child(
+                deferred(anchored().position(point(px(0.), px(0.))).child(without_hits(host)))
+                    .with_priority(9),
+            );
+        }
+        let scrim = scrim.opacity(0.6);
         let slide_ms = appearance.motion_spec().slide_duration_ms;
         let animated_panel: AnyElement = if slide_ms == 0 {
             panel.into_any_element()
@@ -393,8 +494,6 @@ impl Dialog {
                 )
                 .into_any_element()
         };
-        let palette = appearance.palette();
-        let scrim = palette.scrim.unwrap_or(palette.ink).gpui().opacity(0.6);
         let native = KitDialog::new(cx)
             .accessibility_label(self.title)
             .focus_handle(trap_focus)
@@ -426,6 +525,31 @@ impl RenderOnce for Dialog {
     }
 }
 
+/// Keeps the keyboard out of a leaving modal: if Tab or Shift-Tab lands on a
+/// control in the copy still drawing, focus walks on the same way until it is
+/// back in the page. The copy takes no pointer input at all.
+fn keyboard_guard(leaving: FocusHandle, window: &mut Window, cx: &mut App) -> Subscription {
+    let home = window.window_handle();
+    cx.observe_keystrokes(move |event, window, cx| {
+        if window.window_handle() != home || !leaving.contains_focused(window, cx) {
+            return;
+        }
+        let back = event.keystroke.modifiers.shift
+            || event.action.as_ref().is_some_and(|action| action.name().ends_with("TabPrev"));
+        let advance = if back { Window::focus_prev } else { Window::focus_next };
+        let mut visited = Vec::new();
+        while leaving.contains_focused(window, cx) {
+            let focused = window.focused(cx);
+            if visited.contains(&focused) {
+                window.blur(cx);
+                break;
+            }
+            visited.push(focused);
+            advance(window, cx);
+        }
+    })
+}
+
 /// Presents a Dialog as a window-edge panel with the same modal controls and lifecycle.
 #[derive(IntoElement)]
 pub struct Drawer {
@@ -455,5 +579,142 @@ impl Drawer {
 impl RenderOnce for Drawer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         crate::on_plane(crate::Plane::Overlay, self.dialog.render_modal(Some(self.side), window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MotionLevel, Scheme};
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, Entity, HeadlessAppContext, Render, WindowBounds,
+        WindowOptions, open_window, platform, size, test::TestWindowExt as _,
+    };
+    use std::sync::Arc;
+
+    struct Page {
+        appearance: Appearance,
+        under: usize,
+        inside: usize,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let a = &self.appearance;
+            a.canvas()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                .p(px(8.))
+                .gap(px(8.))
+                // A page control as wide and tall as most of the window: the
+                // leaving dialog draws over it.
+                .child(
+                    a.button("under", "Under the dialog", ButtonStyle::Outline, None)
+                        .w(px(600.))
+                        .h(px(360.))
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.under += 1;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Dialog::new(a, "report", "Review report").trigger("Open review").content(
+                        a.button("inside", "Inside the dialog", ButtonStyle::Outline, None)
+                            .on_click(cx.listener(|page, _, _, cx| {
+                                page.inside += 1;
+                                cx.notify();
+                            })),
+                    ),
+                )
+        }
+    }
+
+    fn page(app: &mut HeadlessAppContext, motion: MotionLevel) -> (gpui_kit::AnyWindowHandle, Entity<Page>, Option<Duration>) {
+        app.update(|cx| {
+            let appearance = Appearance::initialize(cx, Scheme::Light);
+            // Installing the Kit reads the host's reduced motion (Windows with
+            // animation effects off reads as reduced). Motion is what is under test.
+            cx.set_reduce_motion(false);
+            let appearance = appearance.for_app(cx).with_motion(motion);
+            let run = exit_run(&appearance);
+            let (handle, view) = open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(640.), px(480.)),
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| Page { appearance, under: 0, inside: 0 }),
+            )
+            .unwrap();
+            (handle, view, run)
+        })
+    }
+
+    #[test]
+    fn a_closing_dialog_draws_as_it_leaves_but_the_page_takes_the_pointer_and_the_keyboard_at_once() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let (handle, view, run) = page(&mut app, MotionLevel::Tactile);
+        let run = run.expect("tactile has an exit");
+        let trigger = (ElementId::from("report"), "trigger");
+        let panel = (ElementId::from("report"), "panel");
+        app.update_window(handle, |_, window, cx| {
+            window.click(trigger.clone(), cx);
+            window.render_frame(cx);
+            window.press("escape", cx);
+            window.render_frame(cx);
+            // Focus is back on the trigger the moment it closes...
+            assert_eq!(window.find(trigger.clone()).focused(), Some(true));
+            // ...while the panel still draws, leaving.
+            assert!(window.try_find(panel.clone()).is_some(), "the panel draws as it leaves");
+            // Tab from the trigger goes on in the page, not into the leaving
+            // panel's controls, which come after it in the tab order.
+            window.press("tab", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("under").focused(), Some(true));
+            window.press("shift-tab", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(trigger.clone()).focused(), Some(true));
+            window.press("tab", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("under").focused(), Some(true));
+            // A press where the leaving panel's control is reaches the page beneath.
+            window.click("inside", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let page = view.read_with(&app, |page, _| (page.under, page.inside));
+        assert_eq!(page, (1, 0), "the press went to the page, not the leaving panel");
+        // Once the exit has run, nothing is left.
+        app.advance_clock(run + Duration::from_millis(40));
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find(panel.clone()).is_none(), "gone after the exit");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn calm_closes_at_once() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let (handle, _, run) = page(&mut app, MotionLevel::Calm);
+        assert_eq!(run, None);
+        app.update_window(handle, |_, window, cx| {
+            window.click((ElementId::from("report"), "trigger"), cx);
+            window.render_frame(cx);
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(window.try_find((ElementId::from("report"), "panel")).is_none());
+        })
+        .unwrap();
     }
 }

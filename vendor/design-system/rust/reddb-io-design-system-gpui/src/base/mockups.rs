@@ -256,33 +256,12 @@ impl RenderOnce for BrowserMockup {
         let a = &self.appearance;
         let s = a.spatial();
         let p = a.palette();
-        div()
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .rounded(a.panel_radius())
-            .border_1()
-            .border_color(p.border.gpui())
-            .bg(p.canvas.gpui())
-            .flex()
-            .flex_col()
+        let muted = p.border_muted().gpui();
+        mockup_frame(a)
             .child(
                 // The web chrome: three dots and an address pill on the sm control height.
-                div()
-                    .min_h(s.control_height_sm())
-                    .px(s.inset_sm())
-                    .border_b_1()
-                    .border_color(p.border.gpui())
-                    .bg(p.sunken.gpui())
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(s.gap_sm())
-                    .child(
-                        div().flex().flex_shrink_0().gap(s.gap_sm()).children(
-                            (0..3).map(|_| div().size(px(8.)).rounded_full().bg(p.border.gpui())),
-                        ),
-                    )
+                mockup_chrome(a)
+                    .child(window_controls(a))
                     .child(
                         div()
                             .flex_1()
@@ -291,30 +270,22 @@ impl RenderOnce for BrowserMockup {
                             .px(s.inset_sm())
                             .rounded(a.radius())
                             .border_1()
-                            .border_color(p.border.gpui())
+                            .border_color(muted)
                             .bg(p.canvas.gpui())
                             .child(Text::new(a, self.url).role(TextRole::Caption).muted(true)),
                     ),
             )
             // The viewport keeps the web's ratio and inset, whatever its content.
-            .child(
-                div()
-                    .w_full()
-                    .relative()
-                    .overflow_hidden()
-                    .aspect_ratio(self.ratio)
-                    .p(s.inset_sm())
-                    .flex()
-                    .flex_col()
-                    .children(self.children),
-            )
+            .child(mockup_viewport(a, self.ratio).children(self.children))
     }
 }
 
-/// Mobile device frame displaying caller content at phone width.
+/// A phone frame around caller content, as the web's: up to the `sm` container
+/// wide and centred, a speaker in the top bezel, and a 9:16 screen.
 #[derive(IntoElement)]
 pub struct PhoneMockup {
     appearance: Appearance,
+    ratio: f32,
     children: crate::Children,
 }
 
@@ -322,8 +293,17 @@ impl PhoneMockup {
     pub fn new(appearance: &Appearance) -> Self {
         Self {
             appearance: appearance.clone(),
+            ratio: 9. / 16.,
             children: crate::Children::new(),
         }
+    }
+
+    /// Width divided by screen height, 9:16 by default, as on the web.
+    pub fn ratio(mut self, ratio: f32) -> Self {
+        if ratio.is_finite() && ratio > 0. {
+            self.ratio = ratio;
+        }
+        self
     }
 }
 
@@ -336,38 +316,49 @@ impl ParentElement for PhoneMockup {
 impl RenderOnce for PhoneMockup {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
+        let s = a.spatial();
         let p = a.palette();
-        div()
-            .w(px(320.))
-            .overflow_hidden()
-            .rounded(px(24.))
-            .border_2()
-            .border_color(p.border.gpui())
-            .bg(p.canvas.gpui())
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .py(a.spatial().gap_sm())
-                    .flex()
-                    .justify_center()
-                    .child(div().w(px(64.)).h(px(6.)).rounded(px(9999.)).bg(p.border.gpui())),
-            )
-            .child(
-                div()
-                    .p(a.spatial().inset_md())
-                    .flex()
-                    .flex_col()
-                    .children(self.children),
-            )
+        let muted = p.border_muted().gpui();
+        // The web's `rounded-2xl`.
+        let radius = px(16.);
+        div().w_full().min_w_0().flex().justify_center().child(
+            div()
+                .w_full()
+                .max_w(a.container(crate::ContainerStep::Sm))
+                .rounded(radius)
+                .border_1()
+                .border_color(muted)
+                .bg(p.canvas.gpui())
+                .shadow_lg()
+                .p(s.inset_sm())
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .h(s.control_height_sm())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(div().w(px(48.)).h(px(4.)).rounded_full().bg(muted)),
+                )
+                .child(
+                    mockup_viewport(a, self.ratio)
+                        .rounded(radius)
+                        .border_1()
+                        .border_color(muted)
+                        .children(self.children),
+                ),
+        )
     }
 }
 
-/// Desktop window frame with titlebar around caller content.
+/// A desktop window around caller content, as the web's: window controls and a
+/// centred title in the chrome over a 16:9 viewport.
 #[derive(IntoElement)]
 pub struct WindowMockup {
     appearance: Appearance,
     title: SharedString,
+    ratio: f32,
     children: crate::Children,
 }
 
@@ -376,8 +367,17 @@ impl WindowMockup {
         Self {
             appearance: appearance.clone(),
             title: title.into(),
+            ratio: 16. / 9.,
             children: crate::Children::new(),
         }
+    }
+
+    /// Width divided by viewport height, 16:9 by default, as on the web.
+    pub fn ratio(mut self, ratio: f32) -> Self {
+        if ratio.is_finite() && ratio > 0. {
+            self.ratio = ratio;
+        }
+        self
     }
 }
 
@@ -390,31 +390,78 @@ impl ParentElement for WindowMockup {
 impl RenderOnce for WindowMockup {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let s = a.spatial();
-        let p = a.palette();
-        div()
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .rounded(a.panel_radius())
-            .border_1()
-            .border_color(p.border.gpui())
-            .bg(p.canvas.gpui())
-            .flex()
-            .flex_col()
+        mockup_frame(a)
             .child(
-                div()
-                    .px(s.inset_sm())
-                    .py(s.gap_sm())
-                    .border_b_1()
-                    .border_color(p.border.gpui())
-                    .bg(p.sunken.gpui())
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(s.gap_sm())
-                    .child(Text::new(a, self.title).role(TextRole::Caption).medium(true)),
+                mockup_chrome(a)
+                    .child(window_controls(a))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .flex()
+                            .justify_center()
+                            .child(Text::new(a, self.title).role(TextRole::Caption).muted(true)),
+                    )
+                    // The web's balance: as wide as the controls, so the title centres on the window.
+                    .child(div().w(px(40.)).flex_shrink_0()),
             )
-            .child(div().p(s.inset_md()).flex().flex_col().children(self.children))
+            .child(mockup_viewport(a, self.ratio).children(self.children))
     }
+}
+
+/// The web's mockup frame: `rounded-lg`, the `border-muted` edge, the page ground
+/// and `shadow-lg`.
+fn mockup_frame(a: &Appearance) -> gpui_kit::Div {
+    let p = a.palette();
+    div()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .rounded(a.panel_radius())
+        .border_1()
+        .border_color(p.border_muted().gpui())
+        .bg(p.canvas.gpui())
+        .shadow_lg()
+        .flex()
+        .flex_col()
+}
+
+/// The web's mockup chrome: the muted fill on the sm control height, ruled off below.
+fn mockup_chrome(a: &Appearance) -> gpui_kit::Div {
+    let s = a.spatial();
+    let muted = a.palette().border_muted().gpui();
+    div()
+        .min_h(s.control_height_sm())
+        .px(s.inset_sm())
+        .border_b_1()
+        .border_color(muted)
+        .bg(muted)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(s.gap_sm())
+}
+
+/// Three 8px window controls in the muted fill.
+fn window_controls(a: &Appearance) -> gpui_kit::Div {
+    let muted = a.palette().border_muted().gpui();
+    div()
+        .flex()
+        .flex_shrink_0()
+        .gap(a.spatial().gap_sm())
+        .children((0..3).map(move |_| div().size(px(8.)).rounded_full().bg(muted)))
+}
+
+/// The web's AspectRatio viewport: full width at `ratio`, clipped, `inset-sm` inside.
+fn mockup_viewport(a: &Appearance, ratio: f32) -> gpui_kit::Div {
+    div()
+        .w_full()
+        .relative()
+        .overflow_hidden()
+        .aspect_ratio(ratio)
+        .p(a.spatial().inset_sm())
+        .bg(a.palette().canvas.gpui())
+        .flex()
+        .flex_col()
 }

@@ -594,6 +594,7 @@ pub struct ListRow {
     disabled: bool,
     inert: bool,
     depth: usize,
+    first: bool,
     count: Option<usize>,
     expanded: Option<bool>,
     leading_width: Option<Pixels>,
@@ -621,6 +622,7 @@ impl ListRow {
             disabled: false,
             inert: false,
             depth: 0,
+            first: false,
             count: None,
             expanded: None,
             leading_width: None,
@@ -674,6 +676,14 @@ impl ListRow {
     /// for a row that is unavailable.
     pub fn inert(mut self, inert: bool) -> Self {
         self.inert = inert;
+        self
+    }
+
+    /// The row leads its list: a `Group` header takes no space above it, as the web's
+    /// `not-first:` header. Later groups stand off the rows above them by gap-lg, so set
+    /// this on the first group when you place groups by hand.
+    pub fn first(mut self, first: bool) -> Self {
+        self.first = first;
         self
     }
 
@@ -771,6 +781,8 @@ impl RenderOnce for ListRow {
             .min_w_0()
             .when(disclosure, |row| row.aria_expanded(open))
             .when(group, |row| row.group(LIST_ROW_GROUP))
+            // The Spec's space above a later group; none when the row leads its list.
+            .when_some(slots.root.resolve_space_before(a).filter(|_| !self.first), |row, space| row.mt(space))
             .when(self.selected, |row| row.bg(p.selected.gpui()))
             .when(self.disabled, |row| row.opacity(0.5));
 

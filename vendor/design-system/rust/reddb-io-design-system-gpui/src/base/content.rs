@@ -112,7 +112,18 @@ impl RenderOnce for Icon {
     }
 }
 
-/// Brand Logo placement respecting unaltered Brand Marks.
+/// The symbol height a Logo takes when the caller does not say, as the web's
+/// `DEFAULT_SYMBOL_PX`: comfortable, not minimal.
+const LOGO_DEFAULT_SYMBOL: Pixels = px(32.);
+/// The floor under the symbol, as the web's `MINIMUM_SYMBOL_PX`. Below it the
+/// wordmark's counters close up.
+const LOGO_MINIMUM_SYMBOL: Pixels = px(16.);
+/// Clearspace on every side, as a share of the symbol's height (the web's
+/// `CLEARSPACE_RATIO`). It is the Brand's margin, so no density stop changes it.
+const LOGO_CLEARSPACE_RATIO: f32 = 0.25;
+
+/// Brand Logo placement respecting unaltered Brand Marks: the horizontal lockup,
+/// its clearspace inside the box, and a `gap-sm` margin outside it, as the web Logo.
 #[derive(IntoElement)]
 pub struct Logo {
     appearance: Appearance,
@@ -123,21 +134,30 @@ impl Logo {
     pub fn new(appearance: &Appearance) -> Self {
         Self {
             appearance: appearance.clone(),
-            height: px(16.),
+            height: LOGO_DEFAULT_SYMBOL,
         }
     }
 
+    /// The symbol's height. Below [LOGO_MINIMUM_SYMBOL] is a dev error, as the web's
+    /// `LogoTooSmallError`; a release build draws the minimum instead.
     pub fn height(mut self, height: Pixels) -> Self {
-        self.height = height;
+        debug_assert!(
+            height >= LOGO_MINIMUM_SYMBOL,
+            "Logo: a {height:?} symbol is below the 16px minimum"
+        );
+        self.height = height.max(LOGO_MINIMUM_SYMBOL);
         self
     }
 }
 
 impl RenderOnce for Logo {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        // The web Logo keeps the same clearance around the Mark.
+        // The box is the Mark plus its clearspace, so nothing can sit inside the
+        // clearspace; the margin is the web's `m-[gap-sm]`.
         div()
-            .p(self.appearance.spatial().gap_sm())
+            .flex_none()
+            .m(self.appearance.spatial().gap_sm())
+            .p(self.height * LOGO_CLEARSPACE_RATIO)
             .child(self.appearance.brand_mark_at(self.height).into_any_element())
     }
 }
@@ -322,13 +342,25 @@ pub(crate) fn status_dot(appearance: &Appearance, tone: Tone) -> impl IntoElemen
 impl RenderOnce for StatusIndicator {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
+        // The mark stands in for the label, so it pairs with it as a glyph does: the
+        // label role's gap. The label is the web's: the label role, regular, in the
+        // foreground ink, wrapping rather than overflowing.
         div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(a.spatial().gap_sm())
+            .min_w_0()
+            .max_w_full()
+            .gap(px(a.label_glyph().gap))
             .child(status_dot(a, self.tone))
-            .child(Text::new(a, self.label).role(TextRole::Caption))
+            .child(
+                a.text(TextRole::Label)
+                    .font_family(a.text_family(TextRole::Label))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(a.palette().ink.gpui())
+                    .min_w_0()
+                    .child(self.label),
+            )
     }
 }
 

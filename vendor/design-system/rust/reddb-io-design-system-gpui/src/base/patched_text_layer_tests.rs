@@ -39,3 +39,47 @@ fn with_the_patch_a_12px_line_puts_its_baseline_where_blink_does() {
         assert_eq!(text.baseline_offset(medium, px(12.), px(16.)), px(12.));
     });
 }
+
+#[test]
+fn with_the_patch_a_line_centred_on_a_half_pixel_lands_on_the_webs_pixel() {
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Pixels, Render, Styled as _, Window,
+        WindowBounds, WindowOptions, base::ElementExt as _, div, open_window, point, size, test::TestWindowExt as _,
+    };
+    use std::{cell::Cell, rc::Rc};
+    struct Row(Rc<Cell<Option<(Bounds<Pixels>, f32)>>>);
+    impl Render for Row {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            // A 20px line in a row one device pixel taller: its offset is half a
+            // device pixel, which Blink snaps down the page and GPUI toward zero.
+            let scale = window.scale_factor();
+            let seen = self.0.clone();
+            div().flex().items_center().h(px(20. + 1. / scale)).child(
+                div().w(px(40.)).h(px(20.)).on_prepaint(move |bounds, _, _| seen.set(Some((bounds, scale)))),
+            )
+        }
+    }
+    let seen = Rc::new(Cell::new(None));
+    let mut app = app();
+    let handle = app.update(|cx| {
+        let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(200.), px(100.)) };
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            focus: false,
+            show: false,
+            ..Default::default()
+        };
+        let row = seen.clone();
+        open_window(options, cx, move |_, cx| cx.new(|_| Row(row))).unwrap().0
+    });
+    app.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+    let (line, scale) = seen.get().expect("the line was laid out");
+    assert_eq!(line.top(), px(1. / scale));
+    // So a patched build (`blink-layout`) adds no inset of its own: it would push the
+    // line, and an icon beside it, a pixel past the web's.
+    app.update(|cx| {
+        let a = crate::Appearance::initialize(cx, crate::Scheme::Light);
+        let line = a.text_line_height(crate::TextRole::Body);
+        assert_eq!(a.centred_line_inset(line + px(1.), crate::TextRole::Body), px(0.));
+    });
+}
