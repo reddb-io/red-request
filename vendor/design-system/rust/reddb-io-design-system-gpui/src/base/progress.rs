@@ -154,16 +154,23 @@ impl RenderOnce for Progress {
                 .w(relative(width))
                 .into_any_element()
         } else {
-            let indicator = indicator.w(relative(1. / 3.));
+            // A third of the track sweeps across on an ease-in-out, as the web's
+            // `reddb-progress-sweep` does. Calm and reduced motion rest it mid-track.
+            let indicator = indicator.absolute().top_0().w(relative(1. / 3.));
             if appearance.motion() == crate::MotionLevel::Calm {
-                indicator.into_any_element()
+                indicator.left(relative(1. / 3.)).into_any_element()
             } else {
+                let cycle = Duration::from_secs_f32(1.6 * appearance.motion_tempo());
                 indicator
                     .with_animation(
-                        "progress-pulse",
-                        Animation::new(Duration::from_secs(2)).repeat(),
+                        "progress-sweep",
+                        Animation::new(cycle).repeat(),
                         |indicator, phase| {
-                            indicator.opacity(1. - 0.35 * (1. - (phase * TAU).cos()) / 2.)
+                            let eased = phase * phase * (3. - 2. * phase);
+                            let edge = (1. - (phase * TAU).cos()) / 2.;
+                            indicator
+                                .left(relative(-1. / 3. + 4. / 3. * eased))
+                                .opacity(0.75 + 0.25 * edge)
                         },
                     )
                     .into_any_element()

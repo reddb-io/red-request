@@ -1,7 +1,5 @@
-use gpui_kit::component::{
-    ActiveTheme as _,
-    resizable::{resize_handle, resize_handle_appearance},
-};
+use gpui_kit::base::ResizeHandleState;
+use gpui_kit::component::{ActiveTheme as _, resizable::resize_handle};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext, Axis, Context, Div, ElementId, Entity, FocusHandle, InteractiveElement,
@@ -13,6 +11,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 struct SplitDrag(ElementId);
+
+/// The divider's thickness, the web's `w-1`/`h-1`. It is a width, which the
+/// Density axis has no role for, so it stays the same at every stop.
+const DIVIDER: Pixels = px(4.);
 
 struct InvisibleDrag;
 
@@ -102,20 +104,29 @@ impl SplitView {
         let step = px(8.);
         let click_focus = self.focus.clone();
         let paint_focus = self.focus.clone();
-        let default_appearance = resize_handle_appearance();
+        // The divider is the web's 4px bar (split-view.variants.ts): the muted fill
+        // at rest, the control edge under the pointer, the accent while it is held,
+        // and the focus colour with keyboard focus. The handle's band starts at the
+        // bar's leading edge, so its paint overhangs the 1px band to cover the bar.
         let handle = resize_handle::<SplitDrag, InvisibleDrag>("drag-handle", self.axis)
             .with_appearance(Rc::new(move |handle, window, cx| {
-                if paint_focus.is_focused(window) {
-                    let line = div().bg(cx.theme().ring).flex_none();
-                    let line = if horizontal {
-                        line.w(px(2.)).h_full()
-                    } else {
-                        line.h(px(2.)).w_full()
-                    };
-                    Some(line.into_any_element())
+                let theme = cx.theme();
+                let fill = if paint_focus.is_focused(window) {
+                    theme.ring
                 } else {
-                    default_appearance(handle, window, cx)
-                }
+                    match handle.state() {
+                        ResizeHandleState::Idle => theme.muted,
+                        ResizeHandleState::Hovered => theme.input,
+                        _ => theme.primary,
+                    }
+                };
+                let bar = div().flex_none().bg(fill);
+                let bar = if horizontal {
+                    bar.w(DIVIDER).h_full()
+                } else {
+                    bar.h(DIVIDER).w_full()
+                };
+                Some(bar.into_any_element())
             }))
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 click_focus.focus(window, cx);
@@ -166,9 +177,9 @@ impl SplitView {
             })
             .map(|divider| {
                 if horizontal {
-                    divider.w(px(1.)).h_full()
+                    divider.w(DIVIDER).h_full()
                 } else {
-                    divider.h(px(1.)).w_full()
+                    divider.h(DIVIDER).w_full()
                 }
             })
             .child(handle);

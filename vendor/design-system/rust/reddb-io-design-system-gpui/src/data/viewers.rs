@@ -3,9 +3,9 @@ use crate::base::{Badge, Button, ButtonVariant, Card, CollectionFeedback, Collec
 use crate::specs::event_log as event_log_spec;
 use crate::{Appearance, ControlSize, TextRole, TypeRole as _};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    div, px, relative,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement as _, IntoElement, ParentElement,
+    RenderOnce, Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -264,7 +264,11 @@ pub struct EventLog {
     retry_label: SharedString,
     loading_rows: usize,
     on_retry: Option<RetryHandler>,
+    selected: Option<SharedString>,
+    on_select: Option<SelectHandler>,
 }
+
+type SelectHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 
 /// Events the web keeps in view at once.
 const EVENT_LOG_VISIBLE_ROWS: f32 = 6.;
@@ -294,7 +298,22 @@ impl EventLog {
             retry_label: "Retry".into(),
             loading_rows: 5,
             on_retry: None,
+            selected: None,
+            on_select: None,
         }
+    }
+
+    /// The selected event, by id: drawn in the shared selection fill, as a selected ListRow.
+    pub fn selected(mut self, id: impl Into<SharedString>) -> Self {
+        self.selected = Some(id.into());
+        self
+    }
+
+    /// Makes each event selectable, for a detail pane: a click, the arrow keys, Home and
+    /// End move the selection and report the event's id; Enter reports the selected one.
+    pub fn on_select(mut self, handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(handler));
+        self
     }
 
     /// The row rhythm: `Xs` on row-2xs, `Sm` on row-xs, `Md` (default) or `Lg` on a control height.
@@ -377,8 +396,81 @@ impl EventLog {
     }
 }
 
+/// Draws one event at its fixed pitch, for the EventLog's uniform list.
+struct EventRows {
+    appearance: Appearance,
+    slots: event_log_spec::Slots,
+    layout: EventLogLayout,
+    source_width: Option<gpui_kit::Pixels>,
+    height: gpui_kit::Pixels,
+    selected: Option<SharedString>,
+    on_select: Option<SelectHandler>,
+    focus: FocusHandle,
+}
+
+impl EventRows {
+    fn row(&self, event: &LogEvent) -> AnyElement {
+        let a = &self.appearance;
+        let p = a.palette();
+        let slots = &self.slots;
+        let base = if self.layout == EventLogLayout::Line {
+            // One unit: the dot, the source tag, the message, then the figures.
+            let mut line = slots.line.apply(div(), a).child(status_dot(a, event.tone.unwrap_or(Tone::Neutral)));
+            if event.source.is_some() || self.source_width.is_some() {
+                let mut tag = slots.tag.apply(div(), a).max_w(relative(0.4)).truncate();
+                if let Some(width) = self.source_width {
+                    tag = tag.w(width);
+                }
+                line = line.child(tag.child(event.source.clone().unwrap_or_default()));
+            }
+            line = line.child(slots.summary.apply(div(), a).truncate().child(event.message.clone()));
+            if let Some(duration) = event.duration.clone() {
+                line = line.child(slots.figure.apply(div(), a).whitespace_nowrap().child(duration));
+            }
+            line.child(slots.figure.apply(div(), a).whitespace_nowrap().child(event.time.clone()))
+        } else {
+            let ink = event
+                .tone
+                .filter(|tone| !matches!(tone, Tone::Neutral))
+                .map_or(p.ink, |tone| feedback::colors(a, tone).foreground);
+            let mut meta = slots.meta.apply(div(), a).child(event.time.clone());
+            if let Some(source) = event.source.clone() {
+                meta = meta.child(div().min_w_0().truncate().child(source));
+            }
+            slots
+                .row
+                .apply(div(), a)
+                .child(meta)
+                .child(slots.message.apply(div(), a).truncate().text_color(ink.gpui()).child(event.message.clone()))
+        };
+        let mut row = base
+            .id(SharedString::from(format!("event-{}", event.id)))
+            .test_support()
+            .flex_none()
+            .h(self.height)
+            .overflow_hidden();
+        if let Some(select) = self.on_select.clone() {
+            // The selection language a selected ListRow speaks: the shared fill and hover.
+            let active = self.selected.as_ref() == Some(&event.id);
+            let (id, focus) = (event.id.clone(), self.focus.clone());
+            row = row
+                .role(Role::Button)
+                .aria_label(event.message.clone())
+                .aria_selected(active)
+                .cursor_pointer()
+                .hover(|style| style.bg(p.hover.gpui()))
+                .when(active, |row| row.bg(p.selected.gpui()))
+                .on_click(move |_, window, cx| {
+                    focus.focus(window, cx);
+                    select(&id, window, cx);
+                });
+        }
+        row.into_any_element()
+    }
+}
+
 impl RenderOnce for EventLog {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let p = a.palette();
         // The Spec owns the header, the title and each event's two lines on
@@ -419,62 +511,74 @@ impl RenderOnce for EventLog {
             );
         }
 
+        // Only the rows in view are drawn, as the web's VirtualList: every event is one
+        // fixed pitch, units of the size's row role.
+        let focus = window
+            .use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle().tab_index(0).tab_stop(true))
+            .read(cx)
+            .clone();
+        let scroll = window
+            .use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| UniformListScrollHandle::new())
+            .read(cx)
+            .clone();
+        let retained = Rc::new(retained);
+        let selected_index = self
+            .selected
+            .as_ref()
+            .and_then(|id| retained.iter().position(|event| &event.id == id));
+        let draw = EventRows {
+            appearance: a.clone(),
+            slots,
+            layout: self.layout,
+            source_width: self.source_width,
+            height: event_height,
+            selected: self.selected.clone(),
+            on_select: self.on_select.clone(),
+            focus: focus.clone(),
+        };
+        let events = retained.clone();
         let mut rows = div()
             .id((self.id.clone(), "events"))
             .w_full()
             .h(event_height * EVENT_LOG_VISIBLE_ROWS)
-            .overflow_y_scroll()
             .rounded(a.radius())
             .border_1()
             .border_color(p.border.gpui())
             .bg(p.canvas.gpui())
+            .overflow_hidden()
             .flex()
-            .flex_col();
-        for event in retained.iter().filter(|_| self.layout == EventLogLayout::Line) {
-            // One unit: the dot, the source tag, the message, then the figures.
-            let mut line = slots
-                .line
-                .apply(div(), a)
-                .id(SharedString::from(format!("event-{}", event.id)))
-                .flex_none()
-                .h(event_height)
-                .overflow_hidden()
-                .child(status_dot(a, event.tone.unwrap_or(Tone::Neutral)));
-            if event.source.is_some() || self.source_width.is_some() {
-                let mut tag = slots.tag.apply(div(), a).max_w(relative(0.4)).truncate();
-                if let Some(width) = self.source_width {
-                    tag = tag.w(width);
-                }
-                line = line.child(tag.child(event.source.clone().unwrap_or_default()));
-            }
-            line = line.child(slots.summary.apply(div(), a).truncate().child(event.message.clone()));
-            if let Some(duration) = event.duration.clone() {
-                line = line.child(slots.figure.apply(div(), a).whitespace_nowrap().child(duration));
-            }
-            rows = rows.child(line.child(slots.figure.apply(div(), a).whitespace_nowrap().child(event.time.clone())));
-        }
-        for event in retained.iter().filter(|_| self.layout == EventLogLayout::Stacked) {
-            let ink = event
-                .tone
-                .filter(|tone| !matches!(tone, Tone::Neutral))
-                .map_or(p.ink, |tone| feedback::colors(a, tone).foreground);
-            let mut meta = slots.meta.apply(div(), a).child(event.time.clone());
-            if let Some(source) = event.source.clone() {
-                meta = meta.child(div().min_w_0().truncate().child(source));
-            }
-            rows = rows.child(
-                slots
-                    .row
-                    .apply(div(), a)
-                    .id(SharedString::from(format!("event-{}", event.id)))
-                    .flex_none()
-                    .h(event_height)
-                    .overflow_hidden()
-                    .child(meta)
-                    .child(
-                        slots.message.apply(div(), a).truncate().text_color(ink.gpui()).child(event.message.clone()),
-                    ),
+            .flex_col()
+            .child(
+                gpui_kit::uniform_list((self.id.clone(), "event-rows"), retained.len(), move |range, _, _| {
+                    range.map(|index| draw.row(&events[index])).collect::<Vec<_>>()
+                })
+                .track_scroll(&scroll)
+                .flex_1()
+                .min_h_0(),
             );
+        if let Some(select) = self.on_select.clone() {
+            let keys = retained.clone();
+            let ring = a.workspace_colors().focus.gpui();
+            rows = rows
+                .track_focus(&focus)
+                .focus_visible(move |style| style.border_color(ring))
+                .on_key_down(move |event, window, cx| {
+                    if event.keystroke.modifiers.modified() || keys.is_empty() {
+                        return;
+                    }
+                    let last = keys.len() - 1;
+                    let target = match event.keystroke.key.as_str() {
+                        "down" => selected_index.map_or(0, |index| (index + 1).min(last)),
+                        "up" => selected_index.map_or(last, |index| index.saturating_sub(1)),
+                        "home" => 0,
+                        "end" => last,
+                        "enter" | "space" => selected_index.unwrap_or(0),
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    scroll.scroll_to_item(target, ScrollStrategy::Nearest);
+                    select(&keys[target].id, window, cx);
+                });
         }
         let mut list = div().w_full().flex().flex_col().gap(a.spatial().gap_sm());
         if discarded > 0 {

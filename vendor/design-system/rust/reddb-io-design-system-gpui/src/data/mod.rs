@@ -21,7 +21,7 @@ pub use charts::{
 };
 pub use json_tree::{JsonTree, JsonTreeError, JsonTreeEvent};
 pub use key_value_table::{KeyValueRow, KeyValueTable, KeyValueTableSize};
-pub use kpi_card::{KpiCard, KpiPolarity};
+pub use kpi_card::{KpiCard, KpiCardLayout, KpiCardSize, KpiPolarity, KpiTick};
 pub use table::{
     DataColumn, DataTable, DataTableEdit, DataTableEvent, DataTableQuery, SortDirection,
     TableActionItem, TableActionTone, TableBulkBarPosition,
@@ -33,7 +33,7 @@ mod metric_strip;
 pub use metric_strip::MetricStrip;
 
 mod breakdown_bar;
-pub use breakdown_bar::{BreakdownBar, BreakdownItem};
+pub use breakdown_bar::{BreakdownBar, BreakdownBarSize, BreakdownItem};
 
 mod dashboard_filters;
 pub use dashboard_filters::DashboardFilters;
@@ -87,7 +87,7 @@ pub use diagrams::{
 };
 pub use explorers::{
     DeveloperPanel, DeveloperRequestInspector, DiffExplorer, EventSeriesExplorer, GraphExplorer,
-    KeyValueExplorer, QueueExplorer, QueueView, RecordDiff, StatsExplorer, StatusBreakdown,
+    KeyValueExplorer, QueueExplorer, QueueView, RecordDiff, StatsExplorer, StatusBreakdown, StatusBreakdownSize,
     VectorExplorer,
 };
 pub use viewers::{

@@ -1,10 +1,15 @@
 use super::{Sparkline, plot::number};
-use crate::{Appearance, Color, TextRole, base::{Tone, feedback}};
+use crate::{Appearance, Color, TextRole, base::{Tone, feedback}, specs::kpi_card as spec};
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, Window, div, relative,
 };
+
+/// A KpiCard's size, each relative to Density: `Xs` and `Sm` are dense tiles on the
+/// small inset and gap (`Xs` sets the figure in the heading role), `Md` (default) is
+/// the card, `Lg` opens to the large inset and gap.
+pub use spec::Size as KpiCardSize;
 
 /// Determines whether an increase or decrease is favorable for this metric.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -15,6 +20,24 @@ pub enum KpiPolarity {
     Neutral,
 }
 
+/// How a KpiCard lays out its reading, as the web's `layout`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KpiCardLayout {
+    /// The full card with the comparison copy under the figure.
+    #[default]
+    Default,
+    /// A wallboard tile: the delta inline beside the label, tight insets.
+    Compact,
+}
+
+/// The direction of a live update, marked by a dot beside the figure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KpiTick {
+    Up,
+    Down,
+    Flat,
+}
+
 /// A labeled KPI reading with optional trend and comparison.
 #[derive(IntoElement)]
 pub struct KpiCard {
@@ -22,14 +45,17 @@ pub struct KpiCard {
     id: ElementId,
     label: SharedString,
     value: SharedString,
-    delta: Option<(f64, SharedString)>,
+    delta: Option<f64>,
+    delta_label: SharedString,
     delta_suffix: SharedString,
     polarity: KpiPolarity,
     description: Option<SharedString>,
     sparkline: Option<Sparkline>,
     action: Option<AnyElement>,
     tone: Tone,
-    compact: bool,
+    layout: KpiCardLayout,
+    size: KpiCardSize,
+    tick: Option<KpiTick>,
     progress: Option<f32>,
 }
 
@@ -47,13 +73,16 @@ impl KpiCard {
             label: label.into(),
             value: value.into(),
             delta: None,
+            delta_label: "versus previous period".into(),
             delta_suffix: "%".into(),
             polarity: KpiPolarity::HigherIsBetter,
             description: None,
             sparkline: None,
             action: None,
             tone: Tone::Neutral,
-            compact: false,
+            layout: KpiCardLayout::Default,
+            size: KpiCardSize::Md,
+            tick: None,
             progress: None,
         }
     }
@@ -64,9 +93,27 @@ impl KpiCard {
         self
     }
 
+    /// Sets the card's inset, rhythm and figure role, relative to Density. Defaults to `Md`.
+    pub fn size(mut self, size: KpiCardSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Chooses the full card or the compact wallboard tile.
+    pub fn layout(mut self, layout: KpiCardLayout) -> Self {
+        self.layout = layout;
+        self
+    }
+
     /// Switches to a compact wallboard/NOC layout with inline delta and tighter insets.
-    pub fn compact(mut self, compact: bool) -> Self {
-        self.compact = compact;
+    pub fn compact(self, compact: bool) -> Self {
+        self.layout(if compact { KpiCardLayout::Compact } else { KpiCardLayout::Default })
+    }
+
+    /// Marks a live update beside the figure: up in the success fill, down in the warning
+    /// fill; `Flat` draws nothing.
+    pub fn tick(mut self, tick: KpiTick) -> Self {
+        self.tick = Some(tick);
         self
     }
 
@@ -78,7 +125,15 @@ impl KpiCard {
 
     /// Adds a signed change and its comparison period. Non-finite changes are omitted.
     pub fn delta(mut self, value: f64, comparison: impl Into<SharedString>) -> Self {
-        self.delta = value.is_finite().then(|| (value, comparison.into()));
+        self.delta = value.is_finite().then_some(value);
+        self.delta_label = comparison.into();
+        self
+    }
+
+    /// The comparison context shown and read after the delta. Defaults to
+    /// `versus previous period`.
+    pub fn delta_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.delta_label = label.into();
         self
     }
 
@@ -117,6 +172,8 @@ impl RenderOnce for KpiCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance.for_app(cx);
         let palette = a.palette();
+        let slots = spec::resolve(spec::Props { size: self.size });
+        let compact = self.layout == KpiCardLayout::Compact;
         let (surface, border, label, value) = if self.tone == Tone::Neutral {
             (palette.raised, palette.border, palette.muted, palette.ink)
         } else {
@@ -124,27 +181,76 @@ impl RenderOnce for KpiCard {
             (colors.surface, colors.border, colors.foreground, colors.foreground)
         };
         let spacing = a.spatial();
-        let gap = a.small_gap();
+        let gap = spacing.gap_sm();
         let name = format!("{}, {}", self.label, self.value);
-        let reading = div()
-            .flex_1()
-            .min_w_0()
+        let change = self.delta.map(|delta| delta_presentation(a, delta, &self.delta_suffix, self.polarity));
+        let delta_text = |(change, meaning, color): &(String, &'static str, Color), delta_label: &SharedString| {
+            div()
+                .id("delta")
+                .test_support()
+                .role(Role::Label)
+                .aria_label(format!("{change}, {meaning}, {delta_label}"))
+                .flex_none()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color.gpui())
+                .child(change.clone())
+        };
+        let label_el = slots.label.apply(div(), a).min_w_0().text_color(label.gpui()).child(
+            div().min_w_0().truncate().child(self.label),
+        );
+        // The figure: the Spec's role, or the heading role in the compact tile, as the web.
+        let mut value_slot = slots.value;
+        if compact {
+            value_slot.type_role = Some(crate::specs::SpecTypeRole::Heading);
+            value_slot.weight = Some(crate::specs::SpecWeight::Bold);
+        }
+        let tick = self.tick.filter(|tick| *tick != KpiTick::Flat).map(|tick| {
+            let fill = feedback::colors(a, if tick == KpiTick::Up { Tone::Success } else { Tone::Warning });
+            div()
+                .flex_none()
+                .size(gpui_kit::px(6.))
+                .rounded_full()
+                .bg(fill.fill.unwrap_or(fill.foreground).gpui())
+        });
+        let figure = div()
             .flex()
-            .flex_col()
+            .min_w_0()
+            .items_baseline()
             .gap(gap)
             .child(
-                a.text(TextRole::Caption)
-                    .truncate()
-                    .text_color(label.gpui())
-                    .child(self.label),
-            )
-            .child(
-                a.text(if self.compact { TextRole::Heading } else { TextRole::Title })
+                value_slot
+                    .apply(div(), a)
                     .id("kpi-value")
                     .test_support()
                     .text_color(value.gpui())
                     .child(self.value),
-            );
+            )
+            .children(tick);
+        let reading = if compact {
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .flex_1()
+                .gap(gap)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(gap)
+                        .child(label_el)
+                        .children(change.as_ref().map(|c| {
+                            a.text(TextRole::Caption)
+                                .font_family(a.mono_family())
+                                .child(delta_text(c, &self.delta_label))
+                        })),
+                )
+                .child(figure)
+        } else {
+            div().flex().flex_col().min_w_0().flex_1().gap(gap).child(label_el).child(figure)
+        };
         let progress_bar = self.progress.map(|pct| {
             div()
                 .w_full()
@@ -159,78 +265,60 @@ impl RenderOnce for KpiCard {
                         .bg(a.series_color(crate::SeriesRole::One).gpui()),
                 )
         });
-        let context = self.delta.map(|(delta, comparison)| {
-            let (change, meaning, color) =
-                delta_presentation(a, delta, &self.delta_suffix, self.polarity);
+        let context = (!compact).then_some(change.as_ref()).flatten().map(|c| {
             div()
                 .flex()
                 .flex_wrap()
                 .items_baseline()
+                .justify_between()
                 .gap(spacing.gap_md())
-                .child(
-                    a.text(TextRole::Caption)
-                        .id("delta")
-                        .test_support()
-                        .role(Role::Label)
-                        .aria_label(format!("{change}, {meaning}"))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(color.gpui())
-                        .child(change),
-                )
+                .child(a.text(a.label_role()).child(delta_text(c, &self.delta_label)))
                 .child(
                     a.text(TextRole::Caption)
                         .text_color(palette.muted.gpui())
-                        .child(comparison),
+                        .child(self.delta_label.clone()),
                 )
         });
-        crate::base::motion::with_hover_lift(
+        let details = (context.is_some() || self.description.is_some()).then(|| {
             div()
-                .id(self.id)
-                .test_support()
-                .role(Role::Group)
-                .aria_label(name)
-                .w_full()
-                .h_full()
-                .min_w_0()
-                .px(a.control_inset())
-                .py(spacing.gap_md())
-                .gap(gap)
-                .border_1()
-                .border_color(border.gpui())
-                .bg(surface.gpui())
-                .rounded(a.panel_radius())
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .items_start()
-                        .gap(spacing.gap_md())
-                        .child(reading)
-                        .children(
-                            self.sparkline
-                                .map(|chart| div().w(relative(0.32)).min_w_0().child(chart)),
-                        ),
-                )
-                .child(
-                    div()
-                        .min_h(a.text_line_height(TextRole::Caption))
-                        .flex()
-                        .flex_col()
-                        .gap(gap)
-                        .children(context)
-                        .children(self.description.map(|description| {
-                            a.text(TextRole::Caption)
-                                .text_color(palette.muted.gpui())
-                                .child(description)
-                        })),
-                )
-                .children(self.action)
-                .children(progress_bar),
-            a,
-            false,
-        )
+                .gap(spacing.gap_md())
+                .children(context)
+                .children(self.description.map(|description| {
+                    a.text(TextRole::Caption)
+                        .text_color(palette.muted.gpui())
+                        .child(description)
+                }))
+        });
+        let mut root = slots.root.apply(div(), a);
+        if compact {
+            root = root.p(spacing.inset_sm()).gap(gap);
+        }
+        root.id(self.id)
+            .test_support()
+            .role(Role::Group)
+            .aria_label(name)
+            .h_full()
+            .flex_col()
+            .border_color(border.gpui())
+            .bg(surface.gpui())
+            .text_color(value.gpui())
+            .child(
+                if compact {
+                    div().flex().flex_col().gap(gap).child(reading).children(
+                        self.sparkline.map(|chart| div().w_full().min_w_0().child(chart)),
+                    )
+                } else {
+                    div().flex().flex_1().items_start().gap(spacing.gap_md()).child(reading).children(
+                        self.sparkline
+                            .map(|chart| div().w(relative(0.32)).min_w_0().self_center().child(chart)),
+                    )
+                },
+            )
+            .children(details)
+            .children(self.action)
+            .children(progress_bar)
     }
 }
 

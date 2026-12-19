@@ -67,6 +67,9 @@ enum ResponseMode {
 struct RequestResult {
     request: Request,
     result: Result<Response>,
+    /// The body as text, built once: the raw view hands the same string to its
+    /// virtualized CodeBlock every frame, so the line index is kept.
+    text: SharedString,
     /// DS JSON inspector for the body; `None` when it is not JSON or too large.
     tree: Option<(
         Entity<reddb_design_system_gpui::data::JsonTree>,
@@ -722,11 +725,16 @@ impl Desktop {
                     .push(DeveloperEvent::http(&sent.method, &result, start.elapsed()));
                 if app.workspace.data.requests.contains_key(&id) {
                     let tree = app.json_tree(id, &result, window, cx);
+                    let text = result
+                        .as_ref()
+                        .map(|response| String::from_utf8_lossy(&response.body).into_owned().into())
+                        .unwrap_or_default();
                     app.responses.insert(
                         id,
                         RequestResult {
                             request: sent,
                             result,
+                            text,
                             tree,
                         },
                     );

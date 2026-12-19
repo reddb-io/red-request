@@ -36,6 +36,10 @@ use super::{
 };
 use crate::tones::{Tones, method_series};
 
+/// The method-tag column: the widest tag, the DS neutral pill around DELETE, measured
+/// at Tiny (46 px). The row's own gap separates it from the title.
+const METHOD_TAG_WIDTH: f32 = 46.;
+
 pub(crate) const HTTP_METHODS: &[&str] =
     &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
@@ -389,7 +393,6 @@ impl Desktop {
         busy: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let t = self.tones();
         let selected = self.current.as_ref().is_some_and(|editor| editor.id == id);
         let live_name = self
             .current
@@ -410,7 +413,7 @@ impl Desktop {
         .variant(ListRowVariant::Nav)
         .selected(selected)
         .inert(busy)
-        .leading_width(px(t.sp.section_gap + t.sp.gap_lg))
+        .leading_width(px(METHOD_TAG_WIDTH))
         .leading(self.method_badge(SharedString::from(format!("method-{id}")), method))
         .on_click(cx.listener(move |app, _, window, cx| app.select(Some(id), window, cx)))
     }

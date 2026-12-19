@@ -263,7 +263,8 @@ fn header_style<T: Styled>(control: T, appearance: &Appearance) -> T {
         .flex()
         .items_center()
         .w_full()
-        .min_h(appearance.spatial().control_height_md())
+        // The web trigger's floor: the sm control height.
+        .min_h(appearance.spatial().control_height_sm())
         .font_family(appearance.sans_family())
         .type_role(appearance, appearance.label_role())
         .text_color(appearance.palette().ink.gpui())

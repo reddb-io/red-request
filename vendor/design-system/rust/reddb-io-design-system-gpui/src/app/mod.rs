@@ -15,7 +15,7 @@ mod workspace_tabs;
 pub use application_workspace::{
     ApplicationWorkspace, WorkspaceDocuments, WorkspaceFrame, cached_view, cached_view_with,
 };
-pub use sidebar::{SidebarPanel, SidebarRail, SidebarRailItem};
+pub use sidebar::{SidebarPanel, SidebarRail, SidebarRailItem, SidebarSurface};
 pub use split_view::SplitView;
 pub use toolbar::{Toolbar, ToolbarItem};
 pub use workspace_tabs::{WorkspaceTab, WorkspaceTabEvent, WorkspaceTabs};

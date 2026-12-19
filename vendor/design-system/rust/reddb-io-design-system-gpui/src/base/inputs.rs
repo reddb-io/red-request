@@ -1555,7 +1555,9 @@ impl RenderOnce for VoiceInput {
         } else {
             ButtonVariant::Secondary
         })
-        .tone(if self.recording { Tone::Danger } else { Tone::Neutral });
+        .tone(if self.recording { Tone::Danger } else { Tone::Neutral })
+        // The web toggle is a Button at `sm`.
+        .size(ControlSize::Sm);
         if let Some(handler) = self.on_toggle {
             toggle = toggle.on_click(move |ev, win, cx| handler(ev, win, cx));
         }

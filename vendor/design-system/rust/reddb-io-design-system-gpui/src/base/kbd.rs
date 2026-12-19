@@ -53,9 +53,12 @@ impl RenderOnce for Kbd {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let appearance = &self.appearance;
         let typography = appearance.system.tokens.typography();
+        // The web key cap: `md` on the xs control height, `sm` on 3xs, so both
+        // follow Density (20px and 16px at Comfortable).
+        let spatial = appearance.spatial();
         let (height, inset) = match self.size {
-            KbdSize::Small => (px(16.), px(4.)),
-            KbdSize::Medium => (px(20.), px(6.)),
+            KbdSize::Small => (spatial.control_height_3xs(), px(4.)),
+            KbdSize::Medium => (spatial.control_height_xs(), px(6.)),
         };
         let text = SharedString::from(KitKbd::format(&self.stroke));
         div()

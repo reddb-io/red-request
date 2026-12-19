@@ -1,4 +1,4 @@
-use crate::{Appearance, TextRole, TypeRole as _};
+use crate::{Appearance, TypeRole as _};
 use gpui_kit as gpui;
 use gpui_kit::{
     App, Bounds, BoxShadow, Element, ElementId, Entity, GlobalElementId, Hitbox,
@@ -328,10 +328,11 @@ impl gpui::RenderOnce for Slider {
         let release = window.listener_for(&self.state, |state, _, _, cx| state.handle_release(cx));
         let release_out =
             window.listener_for(&self.state, |state, _, _, cx| state.handle_release(cx));
+        // The web field: label, track and readout `gap-sm` apart.
         div()
             .flex()
             .flex_col()
-            .gap(appearance.spatial().gap_md())
+            .gap(appearance.spatial().gap_sm())
             .font_family(appearance.sans_family())
             .type_role(appearance, appearance.label_role())
             .text_color(palette.ink.gpui())
@@ -351,7 +352,7 @@ impl gpui::RenderOnce for Slider {
                             .disabled(self.disabled)
                             .flex()
                             .items_center()
-                            .h(appearance.spatial().control_height_md())
+                            .h(appearance.spatial().control_height_sm())
                             .w_full()
                             .child(
                                 SliderIndicator::new(&self.state)
@@ -375,8 +376,9 @@ impl gpui::RenderOnce for Slider {
                     ),
             )
             .child(
+                // The web readout: the label role in muted ink.
                 appearance
-                    .text(TextRole::Caption)
+                    .text(appearance.label_role())
                     .text_color(palette.muted.gpui())
                     .child(value_text),
             )

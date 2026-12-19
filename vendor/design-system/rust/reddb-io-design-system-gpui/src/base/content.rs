@@ -1,10 +1,10 @@
 use super::{EmptyState, LoadingIndicator, Tone, feedback, typography::Text};
 use crate::{Appearance, IconName, TextRole, TypeRole as _, specs::icon as icon_spec};
 use gpui_kit::{
-    AnyElement, App, ElementId, FontWeight, Image as GpuiImage, InteractiveElement as _,
-    IntoElement, ObjectFit, ParentElement, Pixels, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, Window,
-    div, img, px,
+    AnyElement, App, ElementId, FontWeight, HighlightStyle, Image as GpuiImage, InteractiveElement as _,
+    IntoElement, ObjectFit, ParentElement, Pixels, RenderOnce, Role, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, TestSupportExt as _,
+    UnderlineStyle, UniformListScrollHandle, Window, div, img, px,
 };
 use std::sync::Arc;
 
@@ -328,6 +328,7 @@ pub struct Statistic {
     label: SharedString,
     value: SharedString,
     caption: Option<SharedString>,
+    count: Option<(ElementId, f64, std::rc::Rc<dyn Fn(f64) -> SharedString>)>,
 }
 
 impl Statistic {
@@ -341,6 +342,7 @@ impl Statistic {
             label: label.into(),
             value: value.into(),
             caption: None,
+            count: None,
         }
     }
 
@@ -348,11 +350,36 @@ impl Statistic {
         self.caption = Some(caption.into());
         self
     }
+
+    /// Counts toward `target` instead of jumping, keeping its speed when the
+    /// target moves mid-count, as the web `count` does. `format` writes each
+    /// frame's reading; the accessible value stays the final one. Calm and
+    /// reduced motion show the target at once.
+    pub fn count(
+        mut self,
+        id: impl Into<ElementId>,
+        target: f64,
+        format: impl Fn(f64) -> SharedString + 'static,
+    ) -> Self {
+        self.value = format(target);
+        self.count = Some((id.into(), target, std::rc::Rc::new(format)));
+        self
+    }
 }
 
 impl RenderOnce for Statistic {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let a = &self.appearance.for_app(cx);
+        let shown = match &self.count {
+            Some((id, target, format)) => {
+                let reading = super::motion::count_toward(id.clone(), *target, a, window, cx);
+                // Hold the target's decimals so a count toward 12 reads 7, 8, 9.
+                let digits = format!("{target}").split('.').nth(1).map_or(0, |d| d.len().min(4));
+                let scale = 10f64.powi(digits as i32);
+                format((reading * scale).round() / scale)
+            }
+            None => self.value.clone(),
+        };
         let mut col = div()
             .min_w_0()
             .flex()
@@ -363,7 +390,7 @@ impl RenderOnce for Statistic {
                 a.text(TextRole::Title)
                     .font_family(a.sans_family())
                     .text_color(a.palette().ink.gpui())
-                    .child(self.value),
+                    .child(shown),
             );
         if let Some(caption) = self.caption {
             col = col.child(Text::new(a, caption).role(TextRole::Caption).muted(true));
@@ -572,6 +599,66 @@ pub struct CodeBlock {
     code: SharedString,
     language: Option<SharedString>,
     virtualized: bool,
+    line_numbers: bool,
+    query: SharedString,
+    highlight: Option<Vec<std::ops::Range<usize>>>,
+    current_match: Option<usize>,
+}
+
+/// Every match of `query` in `code`, in order and never overlapping, as byte ranges:
+/// a literal search where ASCII letters ignore case, the same as the web's
+/// `codeMatchRanges`. An empty query matches nothing. Use it for a "2 of 5" count.
+pub fn code_matches(code: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let (hay, needle) = (code.to_ascii_lowercase(), query.to_ascii_lowercase());
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = hay[from..].find(&needle) {
+        let start = from + at;
+        found.push(start..start + needle.len());
+        from = start + needle.len();
+    }
+    found
+}
+
+/// One code line with its search marks: every match in the Highlight's mark fill,
+/// the current one also bold over a warning underline, as the web's CodeBlock.
+fn code_line(
+    a: &Appearance,
+    text: &str,
+    line: std::ops::Range<usize>,
+    matches: &[std::ops::Range<usize>],
+    current: Option<usize>,
+) -> StyledText {
+    let mark = feedback::colors(a, Tone::Warning);
+    let marks = matches
+        .iter()
+        .enumerate()
+        .skip_while(|(_, m)| m.end <= line.start)
+        .take_while(|(_, m)| m.start < line.end)
+        .filter_map(|(index, m)| {
+            let range = m.start.max(line.start) - line.start..m.end.min(line.end) - line.start;
+            (!range.is_empty()).then(|| {
+                let mut style = HighlightStyle {
+                    background_color: Some(mark.surface.gpui()),
+                    color: Some(a.palette().ink.gpui()),
+                    ..Default::default()
+                };
+                if current == Some(index) {
+                    style.font_weight = Some(FontWeight::BOLD);
+                    style.underline = Some(UnderlineStyle {
+                        color: Some(mark.foreground.gpui()),
+                        thickness: px(2.),
+                        wavy: false,
+                    });
+                }
+                (range, style)
+            })
+        })
+        .collect::<Vec<_>>();
+    StyledText::new(SharedString::from(text.to_owned())).with_highlights(marks)
 }
 
 /// A virtualized CodeBlock's line index, kept per block and rebuilt only when
@@ -626,7 +713,37 @@ impl CodeBlock {
             code: code.into(),
             language: None,
             virtualized: false,
+            line_numbers: false,
+            query: SharedString::default(),
+            highlight: None,
+            current_match: None,
         }
+    }
+
+    /// Numbers each line in a decorative gutter in the faint ink, as the web's `lineNumbers`.
+    pub fn line_numbers(mut self, line_numbers: bool) -> Self {
+        self.line_numbers = line_numbers;
+        self
+    }
+
+    /// Marks every match of a literal search (ASCII letters ignore case) in the
+    /// Highlight's mark fill. [`code_matches`] gives the same matches for a count.
+    pub fn query(mut self, query: impl Into<SharedString>) -> Self {
+        self.query = query.into();
+        self
+    }
+
+    /// Marks these byte ranges instead of a query's matches, in order and not overlapping.
+    pub fn highlight(mut self, ranges: Vec<std::ops::Range<usize>>) -> Self {
+        self.highlight = Some(ranges);
+        self
+    }
+
+    /// Emphasises the match at this index (bold over a warning underline) and, in a
+    /// virtualized block, scrolls its line into view when it changes.
+    pub fn current_match(mut self, index: usize) -> Self {
+        self.current_match = Some(index);
+        self
     }
 
     pub fn language(mut self, language: impl Into<SharedString>) -> Self {
@@ -651,15 +768,22 @@ impl RenderOnce for CodeBlock {
         let a = &self.appearance;
         let s = a.spatial();
         let p = a.palette();
-        let lines = self.virtualized.then(|| {
-            let state = window.use_keyed_state((self.id.clone(), "lines"), cx, |_, _| CodeLines::default());
-            if !state.read(cx).holds(&self.code) {
-                let index = CodeLines::index(self.code.clone());
-                state.update(cx, |lines, _| *lines = index);
-            }
+        let state = window.use_keyed_state((self.id.clone(), "lines"), cx, |_, _| CodeLines::default());
+        if !state.read(cx).holds(&self.code) {
+            let index = CodeLines::index(self.code.clone());
+            state.update(cx, |lines, _| *lines = index);
+        }
+        let (ranges, longest) = {
             let lines = state.read(cx);
             (lines.ranges.clone(), lines.longest)
-        });
+        };
+        let matches: std::rc::Rc<[std::ops::Range<usize>]> = self
+            .highlight
+            .clone()
+            .unwrap_or_else(|| code_matches(&self.code, &self.query))
+            .into();
+        let current = self.current_match.filter(|index| *index < matches.len());
+        let digits = ranges.len().to_string().len();
         let mut root = div()
             .id(self.id.clone())
             .test_support()
@@ -683,17 +807,47 @@ impl RenderOnce for CodeBlock {
                     .child(Text::new(a, lang).role(TextRole::Caption).muted(true)),
             );
         }
-        let Some((ranges, longest)) = lines else {
-            return root
-                .child(
+        // One line: the faint, right-aligned number (the code family keeps every digit
+        // one advance wide), then the code with its marks.
+        let line_numbers = self.line_numbers;
+        let marks = matches.clone();
+        let draw = move |a: &Appearance, code: &str, ranges: &[std::ops::Range<usize>], index: usize| {
+            let range = ranges[index].clone();
+            let mut row = a
+                .text(TextRole::Code)
+                .flex()
+                .min_h(a.text_line_height(TextRole::Code))
+                .whitespace_nowrap()
+                .text_color(a.palette().ink.gpui());
+            if line_numbers {
+                row = row.child(
                     div()
-                        .p(s.inset_md())
-                        .child(a.text(TextRole::Code).text_color(p.ink.gpui()).child(self.code)),
-                )
-                .into_any_element();
+                        .flex_none()
+                        .pr(a.spatial().gap_md())
+                        .text_color(a.palette().ink_faint().gpui())
+                        .child(format!("{:>digits$}", index + 1)),
+                );
+            }
+            row.child(code_line(a, &code[range.clone()], range, &marks, current))
         };
+        if !self.virtualized {
+            let mut body = div().p(s.inset_md()).flex().flex_col();
+            for index in 0..ranges.len() {
+                body = body.child(draw(a, &self.code, &ranges, index));
+            }
+            return root.child(div().id((self.id, "code-scroll")).w_full().overflow_x_scroll().child(body)).into_any_element();
+        }
         // Every line is exactly one `row_code` row, so the uniform list's pitch is the
         // code line's; it measures the longest line and scrolls sideways past the pane.
+        let scroll = window
+            .use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| (UniformListScrollHandle::new(), None::<usize>));
+        let (handle, shown) = scroll.read(cx).clone();
+        if let Some(index) = current.filter(|index| shown != Some(*index)) {
+            let start = matches[index].start;
+            let line = ranges.partition_point(|range| range.end < start);
+            handle.scroll_to_item(line.min(ranges.len().saturating_sub(1)), ScrollStrategy::Center);
+            scroll.update(cx, |state, _| state.1 = Some(index));
+        }
         let code = self.code;
         let appearance = a.clone();
         root.size_full()
@@ -703,17 +857,10 @@ impl RenderOnce for CodeBlock {
                     gpui_kit::uniform_list((self.id, "code-lines"), ranges.len(), move |visible, _, _| {
                         let line = appearance.spatial().row_code();
                         visible
-                            .map(|index| {
-                                appearance
-                                    .text(TextRole::Code)
-                                    .h(line)
-                                    .line_height(line)
-                                    .whitespace_nowrap()
-                                    .text_color(appearance.palette().ink.gpui())
-                                    .child(SharedString::from(code[ranges[index].clone()].to_owned()))
-                            })
+                            .map(|index| draw(&appearance, &code, &ranges, index).h(line).line_height(line))
                             .collect::<Vec<_>>()
                     })
+                    .track_scroll(&handle)
                     .with_width_from_item(Some(longest))
                     .with_horizontal_sizing_behavior(gpui_kit::ListHorizontalSizingBehavior::Unconstrained)
                     .flex_1()
@@ -823,32 +970,33 @@ impl RenderOnce for Timeline {
         let s = a.spatial();
         let border = a.palette().border.gpui();
         let total = self.items.len();
-        let mut root = div().w_full().min_w_0().flex().flex_col();
+        // The web list: items `gap-md` apart, each a marker beside its content
+        // `gap-sm` apart, the time first on the code role, then the title.
+        let mut root = div().w_full().min_w_0().flex().flex_col().gap(s.gap_md());
         for (idx, item) in self.items.into_iter().enumerate() {
             let marker_color = feedback::colors(a, item.tone).foreground.gpui();
-            let mut rail = div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(div().mt(px(4.)).w(px(8.)).h(px(8.)).rounded(px(9999.)).bg(marker_color));
+            let mut rail = div().flex().flex_col().items_center().child(
+                div()
+                    .mt(px(4.))
+                    .size(px(12.))
+                    .rounded(px(9999.))
+                    .border_2()
+                    .border_color(marker_color)
+                    .bg(a.palette().canvas.gpui()),
+            );
             if idx + 1 < total {
-                rail = rail.child(div().flex_1().w(px(1.)).bg(border));
+                // The connector runs on through the gap to the next marker.
+                rail = rail.child(div().flex_1().w(px(1.)).mb(-s.gap_md()).bg(border));
             }
-            let mut body = div()
-                .flex_1()
-                .min_w_0()
-                .pb(s.layout_gap_sm())
-                .flex()
-                .flex_col()
-                .gap(s.gap_sm())
-                .child(Text::new(a, item.title).medium(true));
+            let mut body = div().flex_1().min_w_0().flex().flex_col().gap(s.gap_sm());
             if let Some(ts) = item.timestamp {
-                body = body.child(Text::new(a, ts).role(TextRole::Caption).muted(true));
+                body = body.child(Text::new(a, ts).role(TextRole::Code).muted(true));
             }
+            body = body.child(Text::new(a, item.title).medium(true));
             if let Some(desc) = item.description {
                 body = body.child(Text::new(a, desc).muted(true));
             }
-            root = root.child(div().flex().flex_row().gap(s.gap_md()).child(rail).child(body));
+            root = root.child(div().flex().flex_row().gap(s.gap_sm()).child(rail).child(body));
         }
         root
     }

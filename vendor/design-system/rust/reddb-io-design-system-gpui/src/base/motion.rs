@@ -1,4 +1,4 @@
-use crate::Appearance;
+use crate::{Appearance, SpringSpec};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, BoxShadow, Div, ElementId, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, StatefulInteractiveElement, Styled, Window,
@@ -117,6 +117,205 @@ pub(super) fn transition_progress(
     }
     transition.set(next);
     next.value
+}
+
+/// A binary position that settles on the motion level's spring, overshooting
+/// at expressive and playful. A reversal starts from the last painted value.
+#[derive(Clone, Copy)]
+struct Settle {
+    target: bool,
+    from: f32,
+    value: f32,
+    start: Duration,
+}
+
+impl Settle {
+    fn resting(target: bool) -> Self {
+        let value = if target { 1. } else { 0. };
+        Self { target, from: value, value, start: Duration::ZERO }
+    }
+
+    /// `run` is the settle time at this Density; the spring's own clock is
+    /// scaled to it so a Tiny region finishes sooner on the same curve.
+    fn sample(&mut self, target: bool, now: Duration, spring: Option<(SpringSpec, Duration)>) -> bool {
+        let Some((spring, run)) = spring.filter(|(_, run)| !run.is_zero()) else {
+            *self = Self::resting(target);
+            return false;
+        };
+        if target != self.target {
+            self.start = now;
+            self.target = target;
+            self.from = self.value;
+        }
+        let end = if target { 1. } else { 0. };
+        if self.from == end {
+            self.value = end;
+            return false;
+        }
+        let t = now.saturating_sub(self.start).as_secs_f32() / run.as_secs_f32();
+        if t >= 1. {
+            self.value = end;
+            return false;
+        }
+        let seconds = t * spring.settle_ms as f32 / 1000.;
+        self.value = self.from + (end - self.from) * spring.position(seconds);
+        true
+    }
+}
+
+/// Like [`transition_progress`], on the motion level's settle spring. The
+/// value may pass 1 or 0 briefly while it overshoots; `None` settles at once.
+pub(super) fn settle_progress(
+    id: ElementId,
+    target: bool,
+    disabled: bool,
+    appearance: &Appearance,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let now = cx.background_executor().now();
+    let state = window.use_keyed_state((id, "settle-progress"), cx, |_, _| {
+        (now, Cell::new(Settle::resting(target)))
+    });
+    let (epoch, settle) = state.read(cx);
+    let mut next = settle.get();
+    let spring = if disabled { None } else { appearance.settle() };
+    if next.sample(target, now.duration_since(*epoch), spring) {
+        window.request_animation_frame();
+    }
+    settle.set(next);
+    next.value
+}
+
+/// A selection edge moving between siblings, as the web Tabs indicator: its
+/// offset from the selected sibling, in sibling sizes, settling to 0 on the
+/// motion level's spring. A move mid-slide starts from where the edge is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Slide {
+    index: usize,
+    from: f32,
+    offset: f32,
+    start: Duration,
+}
+
+impl Slide {
+    fn resting(index: usize) -> Self {
+        Self { index, from: 0., offset: 0., start: Duration::ZERO }
+    }
+
+    fn sample(&mut self, index: usize, now: Duration, spring: Option<(SpringSpec, Duration)>) -> f32 {
+        if index != self.index {
+            self.from = self.offset + self.index as f32 - index as f32;
+            self.index = index;
+            self.start = now;
+        }
+        self.offset = match spring.filter(|(_, run)| !run.is_zero()) {
+            Some((spring, run)) => {
+                let t = now.saturating_sub(self.start).as_secs_f32() / run.as_secs_f32();
+                if t >= 1. {
+                    0.
+                } else {
+                    self.from * (1. - spring.position(t * spring.settle_ms as f32 / 1000.))
+                }
+            }
+            None => 0.,
+        };
+        self.offset
+    }
+}
+
+/// How far, in sibling sizes, a selection edge still sits from sibling
+/// `index`: negative while it arrives from an earlier sibling. Calm and
+/// reduced motion land at once.
+pub(super) fn settle_offset(
+    id: ElementId,
+    index: usize,
+    appearance: &Appearance,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let now = cx.background_executor().now();
+    let state = window.use_keyed_state((id, "settle-offset"), cx, |_, _| {
+        (now, Cell::new(Slide::resting(index)))
+    });
+    let (epoch, slide) = state.read(cx);
+    let mut next = slide.get();
+    let offset = next.sample(index, now.duration_since(*epoch), appearance.settle());
+    if offset != 0. {
+        window.request_animation_frame();
+    }
+    slide.set(next);
+    offset
+}
+
+/// A count toward a target that keeps its speed when the target moves, as
+/// the web `valueTicker` does: the offset follows a cubic Hermite with
+/// x(0) = x0, x'(0) = v0 and x(T) = x'(T) = 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Ticker {
+    target: f64,
+    x0: f64,
+    v0: f64,
+    start: Duration,
+    run: Duration,
+}
+
+impl Ticker {
+    pub(super) fn resting(target: f64) -> Self {
+        Self { target, x0: 0., v0: 0., start: Duration::ZERO, run: Duration::ZERO }
+    }
+
+    /// Value and velocity (units per second) at `now`, and whether it is still moving.
+    pub(super) fn sample(&self, now: Duration) -> (f64, f64, bool) {
+        let total = self.run.as_secs_f64();
+        let t = now.saturating_sub(self.start).as_secs_f64().min(total);
+        if total <= 0. || t >= total {
+            return (self.target, 0., false);
+        }
+        let a = -(3. * self.x0 + 2. * self.v0 * total) / (total * total);
+        let b = (2. * self.x0 + self.v0 * total) / (total * total * total);
+        (
+            self.target + self.x0 + self.v0 * t + a * t * t + b * t * t * t,
+            self.v0 + 2. * a * t + 3. * b * t * t,
+            true,
+        )
+    }
+
+    /// Head for a new target from wherever the count is, keeping its velocity.
+    pub(super) fn retarget(&self, target: f64, now: Duration, run: Duration) -> Self {
+        let (value, velocity, _) = self.sample(now);
+        Self { target, x0: value - target, v0: velocity, start: now, run }
+    }
+}
+
+/// The current reading of a count toward `target`. A leg runs twice the
+/// level's settle time at this Density; calm and reduced motion jump.
+pub(super) fn count_toward(
+    id: ElementId,
+    target: f64,
+    appearance: &Appearance,
+    window: &mut Window,
+    cx: &mut App,
+) -> f64 {
+    let now = cx.background_executor().now();
+    let state = window.use_keyed_state((id, "count-toward"), cx, |_, _| {
+        (now, Cell::new(Ticker::resting(target)))
+    });
+    let (epoch, ticker) = state.read(cx);
+    let time = now.duration_since(*epoch);
+    let mut current = ticker.get();
+    if current.target != target {
+        current = match appearance.settle() {
+            Some((_, run)) => current.retarget(target, time, run * 2),
+            None => Ticker::resting(target),
+        };
+        ticker.set(current);
+    }
+    let (value, _, moving) = current.sample(time);
+    if moving {
+        window.request_animation_frame();
+    }
+    value
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -436,6 +635,35 @@ mod tests {
         assert!((bouncy.position(0.52) - 1.).abs() <= 0.005);
         let gentle = SpringSpec::default_for(SpringName::Gentle);
         assert!((0..100).all(|ms| gentle.position(ms as f32 / 100.) <= 1.));
+    }
+
+    #[test]
+    fn a_count_keeps_its_speed_when_the_target_moves() {
+        let run = Duration::from_millis(600);
+        let leg = Ticker::resting(0.).retarget(100., Duration::ZERO, run);
+        let mid = Duration::from_millis(200);
+        let (value, velocity, moving) = leg.sample(mid);
+        assert!(moving && value > 0. && value < 100. && velocity > 0.);
+        let turned = leg.retarget(40., mid, run);
+        let (again, kept, _) = turned.sample(mid);
+        assert!((again - value).abs() < 1e-9 && (kept - velocity).abs() < 1e-9);
+        assert_eq!(turned.sample(mid + run), (40., 0., false));
+    }
+
+    #[test]
+    fn a_tab_edge_slides_from_the_last_tab_and_settles() {
+        use crate::{SpringName, SpringSpec};
+        let spring = Some((SpringSpec::default_for(SpringName::Bouncy), Duration::from_millis(520)));
+        let mut slide = Slide::resting(0);
+        // From the first tab to the third: the edge starts two tabs back.
+        assert!((slide.sample(2, Duration::ZERO, spring) + 2.).abs() < 1e-6);
+        let mid = slide.sample(2, Duration::from_millis(100), spring);
+        assert!(mid > -2. && mid < 0.);
+        // Turning back mid-slide starts from where the edge is, not from a tab.
+        assert!((slide.sample(1, Duration::from_millis(100), spring) - (mid + 1.)).abs() < 1e-5);
+        assert_eq!(slide.sample(1, Duration::from_millis(620), spring), 0.);
+        // Calm and reduced motion land at once.
+        assert_eq!(Slide::resting(0).sample(3, Duration::ZERO, None), 0.);
     }
 
     #[test]

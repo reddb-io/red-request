@@ -423,7 +423,8 @@ impl CalendarGrid {
         let focus = memory.read(cx).focus.prepare(enabled, preferred, cx);
 
         let appearance = &self.appearance;
-        let side = appearance.spatial().control_height_md();
+        // The web day, weekday and arrow square: the sm control height.
+        let side = appearance.spatial().control_height_sm();
         let inset = appearance.spatial().inset_md();
         let palette = appearance.palette();
         let previous = month
@@ -459,7 +460,7 @@ impl CalendarGrid {
                     .flex_row_dir(cx)
                     .items_center()
                     .justify_between()
-                    .gap(appearance.spatial().gap_md())
+                    .gap(appearance.spatial().gap_sm())
                     .child(if index == 0 {
                         self.navigation(
                             "previous",
@@ -678,7 +679,7 @@ impl CalendarGrid {
                     .flex_col()
                     .min_w_0()
                     .flex_1()
-                    .gap(appearance.spatial().gap_md())
+                    .gap(appearance.spatial().gap_sm())
                     .child(header)
                     .child(
                         div()
@@ -754,7 +755,7 @@ impl CalendarGrid {
         Button::new((self.id.clone(), id))
             .accessibility_label(label.to_owned())
             .disabled(month.is_none())
-            .size(appearance.spatial().control_height_md())
+            .size(appearance.spatial().control_height_sm())
             .rounded(appearance.radius())
             .bg(if self.frame {
                 appearance.palette().canvas.gpui()

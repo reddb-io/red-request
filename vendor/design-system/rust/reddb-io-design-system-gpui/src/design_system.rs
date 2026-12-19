@@ -88,7 +88,7 @@ pub(crate) struct InstalledMarks {
 }
 
 pub struct BrandAssets {
-    fonts: [Cow<'static, [u8]>; 2],
+    fonts: Vec<Cow<'static, [u8]>>,
     marks: [Cow<'static, [u8]>; 2],
     symbols: Option<[Cow<'static, [u8]>; 2]>,
 }
@@ -101,7 +101,7 @@ impl BrandAssets {
         dark_mark: impl Into<Cow<'static, [u8]>>,
     ) -> Self {
         Self {
-            fonts: [sans_font.into(), mono_font.into()],
+            fonts: vec![sans_font.into(), mono_font.into()],
             marks: [light_mark.into(), dark_mark.into()],
             symbols: None,
         }
@@ -119,13 +119,35 @@ impl BrandAssets {
         self
     }
 
+    /// Adds more faces of the two families, such as static weights of a family
+    /// whose variable face the platform cannot instance. A face loaded here
+    /// answers its own weight; the faces passed to [Self::new] answer the rest.
+    pub fn faces(mut self, faces: impl IntoIterator<Item = impl Into<Cow<'static, [u8]>>>) -> Self {
+        self.fonts.extend(faces.into_iter().map(Into::into));
+        self
+    }
+
+    /// The Brand files delivered with the crate.
+    ///
+    /// Both families load as one static face per weight the components set
+    /// (400, 500, 600 and 700), each named exactly as the theme names its family.
+    /// The pinned variable Space Grotesk names itself "Space Grotesk Light", so
+    /// GPUI on Windows never matched it and drew every weight in the fallback face.
     pub fn bundled() -> Self {
         Self::new(
-            include_bytes!("../assets/SpaceGrotesk.ttf").as_slice(),
-            include_bytes!("../assets/JetBrainsMono.ttf").as_slice(),
+            include_bytes!("../assets/fonts/SpaceGrotesk-Regular.ttf").as_slice(),
+            include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf").as_slice(),
             include_bytes!("../assets/reddb-horizontal-color-h32.png").as_slice(),
             include_bytes!("../assets/reddb-horizontal-inverse-h32.png").as_slice(),
         )
+        .faces([
+            include_bytes!("../assets/fonts/SpaceGrotesk-Medium.ttf").as_slice(),
+            include_bytes!("../assets/fonts/SpaceGrotesk-SemiBold.ttf").as_slice(),
+            include_bytes!("../assets/fonts/SpaceGrotesk-Bold.ttf").as_slice(),
+            include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf").as_slice(),
+            include_bytes!("../assets/fonts/JetBrainsMono-SemiBold.ttf").as_slice(),
+            include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf").as_slice(),
+        ])
         .symbol_marks(
             include_bytes!("../assets/reddb-symbol-black-64.png").as_slice(),
             include_bytes!("../assets/reddb-symbol-white-64.png").as_slice(),
@@ -148,7 +170,7 @@ impl BrandAssets {
             })?;
         }
         cx.text_system()
-            .add_fonts(Vec::from(self.fonts))
+            .add_fonts(self.fonts)
             .map_err(|error| DesignSystemError::InvalidBrand {
                 asset: "fonts",
                 detail: error.to_string(),

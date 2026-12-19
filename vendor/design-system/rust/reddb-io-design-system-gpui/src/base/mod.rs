@@ -76,7 +76,7 @@ pub use fieldset::{Fieldset, FieldsetContext};
 pub use gpui_kit::base::{Align, Placement};
 pub use kbd::{Kbd, KbdSize};
 pub use link::{Link, LinkPreview};
-pub use loading_indicator::{LoadingIndicator, LoadingIndicatorSize};
+pub use loading_indicator::{LoadingIndicator, LoadingIndicatorSize, LoadingIndicatorVariant};
 pub use meter::{Meter, MeterLayout};
 pub use navbar::Navbar;
 pub use window_controls::{WindowControlAction, WindowControls, perform_window_action};
@@ -105,7 +105,7 @@ pub use menu::{DropdownMenu, DropdownMenuSize, MenuAction};
 pub use collection_state::{CollectionFeedback, CollectionState, CollectionView};
 pub(crate) use content::status_dot;
 pub use content::{
-    CodeBlock, ContentMask, ContentState, ContentStateKind, Icon, IconColor, IconSize, Image, Indicator, Logo,
+    CodeBlock, code_matches, ContentMask, ContentState, ContentStateKind, Icon, IconColor, IconSize, Image, Indicator, Logo,
     MathExpression, RadialContent, StateIllustration, Statistic, StatusIndicator, Table, TableSize, Timeline,
     TimelineItem,
 };

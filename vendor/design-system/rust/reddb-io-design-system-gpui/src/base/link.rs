@@ -72,12 +72,18 @@ impl Link {
         let caption = self.caption;
         let ink = palette.ink.gpui();
         let role = if caption { TextRole::Caption } else { TextRole::Body };
+        // As on the web, the link keeps its line box and its pointer target reaches the
+        // target floor around it: padding grows the hit area, an equal negative margin
+        // keeps the layout on the line.
+        let target = appearance.spatial().target_min();
+        let bleed = ((target - appearance.text_line_height(role)) / 2.).max(px(0.));
         Button::new(self.id)
             .role(Role::Link)
             .accessibility_label(self.label.clone())
             .disabled(self.disabled)
-            .min_h(appearance.spatial().control_height_md())
-            .min_w(appearance.spatial().control_height_md())
+            .py(bleed)
+            .my(-bleed)
+            .min_w(target)
             .rounded(appearance.radius())
             .font_family(appearance.sans_family())
             .type_role(appearance, role)

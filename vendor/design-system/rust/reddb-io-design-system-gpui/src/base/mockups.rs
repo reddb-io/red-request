@@ -222,6 +222,7 @@ impl RenderOnce for Countdown {
 pub struct BrowserMockup {
     appearance: Appearance,
     url: SharedString,
+    ratio: f32,
     children: crate::Children,
 }
 
@@ -230,8 +231,17 @@ impl BrowserMockup {
         Self {
             appearance: appearance.clone(),
             url: url.into(),
+            ratio: 16. / 9.,
             children: crate::Children::new(),
         }
+    }
+
+    /// Width divided by viewport height, 16:9 by default, as on the web.
+    pub fn ratio(mut self, ratio: f32) -> Self {
+        if ratio.is_finite() && ratio > 0. {
+            self.ratio = ratio;
+        }
+        self
     }
 }
 
@@ -257,19 +267,47 @@ impl RenderOnce for BrowserMockup {
             .flex()
             .flex_col()
             .child(
+                // The web chrome: three dots and an address pill on the sm control height.
                 div()
+                    .min_h(s.control_height_sm())
                     .px(s.inset_sm())
-                    .py(s.gap_sm())
                     .border_b_1()
                     .border_color(p.border.gpui())
                     .bg(p.sunken.gpui())
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(s.gap_md())
-                    .child(Text::new(a, self.url).role(TextRole::Code).muted(true)),
+                    .gap(s.gap_sm())
+                    .child(
+                        div().flex().flex_shrink_0().gap(s.gap_sm()).children(
+                            (0..3).map(|_| div().size(px(8.)).rounded_full().bg(p.border.gpui())),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .px(s.inset_sm())
+                            .rounded(a.radius())
+                            .border_1()
+                            .border_color(p.border.gpui())
+                            .bg(p.canvas.gpui())
+                            .child(Text::new(a, self.url).role(TextRole::Caption).muted(true)),
+                    ),
             )
-            .child(div().p(s.inset_md()).flex().flex_col().children(self.children))
+            // The viewport keeps the web's ratio and inset, whatever its content.
+            .child(
+                div()
+                    .w_full()
+                    .relative()
+                    .overflow_hidden()
+                    .aspect_ratio(self.ratio)
+                    .p(s.inset_sm())
+                    .flex()
+                    .flex_col()
+                    .children(self.children),
+            )
     }
 }
 

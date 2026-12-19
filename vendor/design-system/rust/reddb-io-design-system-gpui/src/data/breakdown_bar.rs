@@ -1,8 +1,11 @@
-use crate::{Appearance, ButtonStyle, SeriesRole, TextRole};
+use crate::{Appearance, SeriesRole, specs::breakdown_bar as spec};
 use gpui_kit::{
     App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString,
     StatefulInteractiveElement, Styled, TestSupportExt, Window, div, relative,
 };
+
+/// A BreakdownBar's size, each relative to Density: the bar's and each group's height and type.
+pub use spec::Size as BreakdownBarSize;
 use std::{collections::HashSet, rc::Rc};
 
 /// A contribution identified independently of its position in the legend.
@@ -37,6 +40,7 @@ pub struct BreakdownBar {
     selected: Option<SharedString>,
     select: Option<Select>,
     format: Rc<dyn Fn(f64) -> String>,
+    size: BreakdownBarSize,
 }
 impl BreakdownBar {
     /// Rejects duplicate IDs and negative or non-finite contributions.
@@ -63,6 +67,7 @@ impl BreakdownBar {
             selected: None,
             select: None,
             format: Rc::new(super::plot::number),
+            size: BreakdownBarSize::Sm,
         })
     }
     pub fn selection(
@@ -74,6 +79,11 @@ impl BreakdownBar {
         self.select = Some(Rc::new(on_select));
         self
     }
+    /// The bar's and each group's height and type, relative to Density. Defaults to `Sm`.
+    pub fn size(mut self, size: BreakdownBarSize) -> Self {
+        self.size = size;
+        self
+    }
     pub fn format(mut self, format: impl Fn(f64) -> String + 'static) -> Self {
         self.format = Rc::new(format);
         self
@@ -82,68 +92,83 @@ impl BreakdownBar {
 impl RenderOnce for BreakdownBar {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.a;
-        let mut bar = div()
-            .flex()
-            .w_full()
-            .h(a.text_line_height(TextRole::Caption))
-            .rounded(a.radius())
-            .overflow_hidden()
-            .bg(a.palette().sunken.gpui());
-        let mut legend = div().flex().flex_wrap().gap(a.spatial().gap_md());
-        let max = self.items.iter().map(|item| item.value).fold(0., f64::max);
-        let sum = if max > 0. {
-            self.items.iter().map(|i| i.value / max).sum::<f64>()
-        } else {
-            0.
-        };
+        let s = a.spatial();
+        let palette = a.palette();
+        let slots = spec::resolve(spec::Props { size: self.size });
+        let total: f64 = self.items.iter().map(|item| item.value).sum();
+        let active = self.selected.filter(|id| self.items.iter().any(|item| &item.id == id));
+        let mut track = slots.track.apply(div(), a).w_full();
+        let mut legend = slots.legend.apply(div(), a).gap_y(s.gap_sm());
         for (i, item) in self.items.into_iter().enumerate() {
             let color = a
-                .series_color(
-                    item.series
-                        .unwrap_or(SeriesRole::CATEGORICAL[i % SeriesRole::CATEGORICAL.len()]),
-                )
+                .series_color(item.series.unwrap_or(SeriesRole::CATEGORICAL[i % SeriesRole::CATEGORICAL.len()]))
                 .gpui();
-            let label = format!("{} · {}", item.label, (self.format)(item.value));
+            let dimmed = active.as_ref().is_some_and(|id| id != &item.id);
             if item.value > 0. {
-                bar = bar.child(
+                track = track.child(
                     div()
-                        .w(relative((item.value / max / sum) as f32))
+                        .w(relative((item.value / total) as f32))
                         .h_full()
-                        .bg(color),
+                        .bg(color)
+                        .opacity(if dimmed { 0.35 } else { 1. })
+                        .border_r_1()
+                        .border_color(palette.canvas.gpui()),
                 );
             }
-            let mut key = div()
-                .flex()
-                .items_center()
-                .gap(a.spatial().gap_md())
-                .child(div().size(a.spatial().gap_md()).rounded_full().bg(color));
+            let pressed = active.as_ref() == Some(&item.id);
+            let mut group = slots
+                .group
+                .apply(div(), a)
+                .id(("group", i))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(format!("{}, {}", item.label, (self.format)(item.value)))
+                .border_b_2()
+                .border_color(if pressed { palette.ink.gpui() } else { gpui_kit::transparent_black() })
+                .child(div().flex_none().size(s.gap_md()).rounded_full().bg(color))
+                .child(item.label.clone())
+                .child(slots.amount.apply(div(), a).child((self.format)(item.value)));
             if let Some(select) = self.select.clone() {
-                let active = self.selected.as_ref() == Some(&item.id);
-                key = key.child(
-                    a.button(
-                        ("group", i),
-                        label,
-                        ButtonStyle::Segment { selected: active },
-                        None,
-                    )
-                    .on_click(move |_, w, cx| select((!active).then(|| item.id.clone()), w, cx)),
-                );
-            } else {
-                key = key.child(a.text(TextRole::Caption).child(label));
+                let id = item.id.clone();
+                group = group
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.hover.gpui()))
+                    .on_click(move |_, w, cx| select((!pressed).then(|| id.clone()), w, cx));
             }
-            legend = legend.child(key);
+            legend = legend.child(group);
         }
-        div()
+        if let (Some(_), Some(select)) = (active.as_ref(), self.select.clone()) {
+            legend = legend.child(
+                slots
+                    .group
+                    .apply(div(), a)
+                    .id("show-all")
+                    .test_support()
+                    .role(Role::Button)
+                    .cursor_pointer()
+                    .underline()
+                    .child("Show all groups")
+                    .on_click(move |_, w, cx| select(None, w, cx)),
+            );
+        }
+        if total == 0. {
+            legend = legend.child(
+                div()
+                    .self_center()
+                    .text_color(palette.muted.gpui())
+                    .child("No contribution in this period."),
+            );
+        }
+        let name = format!("{}: {} total", self.label, (self.format)(total));
+        slots
+            .root
+            .apply(div(), a)
             .id(self.id)
             .test_support()
             .role(Role::Group)
-            .aria_label(self.label.clone())
-            .flex()
+            .aria_label(name)
             .flex_col()
-            .min_w_0()
-            .gap(a.spatial().gap_md())
-            .child(a.text(TextRole::Body).child(self.label))
-            .child(bar)
+            .child(track)
             .child(legend)
     }
 }

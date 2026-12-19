@@ -21,6 +21,8 @@ Com as duas projeções, use `appearance.set_theme(ThemeDirection::Marketing, cx
 
 Execute `reddb_design_system_gpui::run` para carregar o tema, as fontes, as marcas e os recursos estáticos (`reddb_design_system_gpui::Assets`) antes de abrir a primeira janela. Se a aplicação tiver ícones SVG próprios, registre-os compondo `Assets::with_custom(MeusIcones)` em `gpui::application().with_assets(...)`.
 
+As famílias da Brand, Space Grotesk e JetBrains Mono, chegam em `assets/fonts/` como uma face estática por peso (400, 500, 600 e 700), cada uma com o nome de família exato do tema e a licença OFL ao lado. O GPUI no Windows não aplica o eixo de peso de uma fonte variável carregada da memória. Para usar outras faces, passe-as em `BrandAssets::new(...).faces([...])`.
+
 ## Arquitetura de Alta Performance (120fps em Rust/GPUI)
 
 O GPUI executa layout, hit-testing e pintura na **thread principal de UI** (assim como o Zed a 120fps), enquanto I/O, rede e parsing pesado ficam em background (Tokio / `cx.background_executor()`). Para manter o app liso no Windows, macOS e Linux:

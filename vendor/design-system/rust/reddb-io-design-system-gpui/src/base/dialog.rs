@@ -1,5 +1,5 @@
 use super::{navigation::nav_control, overlays::overlay};
-use crate::{Appearance, ButtonStyle, TextRole};
+use crate::{Appearance, ButtonStyle, ControlSize, TextRole};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
@@ -255,8 +255,10 @@ impl Dialog {
             change: self.on_open_change,
         };
         let appearance = &self.appearance.for_app(cx);
+        // The web trigger is a secondary Button at `sm`.
         let trigger = self.trigger.map(|label| {
             appearance
+                .with_control_size(ControlSize::Sm)
                 .button(
                     (self.id.clone(), "trigger"),
                     label,

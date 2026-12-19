@@ -4,12 +4,12 @@ use gpui_kit::{
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
     TestSupportExt as _, Window,
     base::{
-        Button, LogicalStyledExt as _, Pagination as KitPagination, PaginationItem,
-        PaginationState, Tab, Tabs as KitTabs,
+        Button, LayoutDirection, LogicalStyledExt as _, Pagination as KitPagination,
+        PaginationItem, PaginationState, Tab, Tabs as KitTabs,
     },
     div,
     prelude::FluentBuilder,
-    px,
+    px, relative,
 };
 use std::rc::Rc;
 
@@ -242,6 +242,16 @@ impl RenderOnce for Tabs {
             .gpui();
         let framed = self.leading.is_some() || self.actions.is_some();
         let total = self.items.len();
+        // The active edge arrives from the tab it left, on the motion level's
+        // settle spring, as the web indicator slides: offset by the distance in
+        // tabs, measured in the active tab's own size. Calm lands at once.
+        let active_index = self
+            .items
+            .iter()
+            .position(|item| selected.as_ref() == Some(&item.value))
+            .unwrap_or(0);
+        let slide = super::motion::settle_offset(self.id.clone(), active_index, appearance, window, cx);
+        let slide = if horizontal && LayoutDirection::global(cx).is_rtl() { -slide } else { slide };
         let list = KitTabs::new(self.id.clone())
             .axis(self.axis)
             .aria_label(self.label);
@@ -297,13 +307,13 @@ impl RenderOnce for Tabs {
                     .when(horizontal && !quiet, |tab| tab.rounded_b(px(0.)).mb(px(-1.)))
                     .when(active && !quiet, |tab| {
                         let edge = if horizontal {
-                            underline(appearance)
+                            underline(appearance).left(relative(slide)).right(relative(-slide))
                         } else {
                             div()
                                 .absolute()
                                 .inset_e(px(0.), cx)
-                                .top_0()
-                                .bottom_0()
+                                .top(relative(slide))
+                                .bottom(relative(-slide))
                                 .w(px(2.))
                                 .bg(appearance.palette().ink.gpui())
                         };
@@ -432,6 +442,7 @@ impl Pagination {
         selected: bool,
     ) -> Button {
         let state = &self.state;
+        let spatial = self.appearance.spatial();
         let disabled = destination.is_none() || state.is_disabled() || !state.has_on_change();
         let button = Button::new((self.id.clone(), id))
             .disabled(disabled)
@@ -448,7 +459,10 @@ impl Pagination {
             .border_1()
             .border_color(self.appearance.workspace_colors().edge.gpui())
             .when(selected, |button| button.child(underline(&self.appearance)))
-            .min_w(self.appearance.spatial().control_height_md())
+            // The web page control: the sm control height, square at least, on the sm inset.
+            .h(spatial.control_height_sm())
+            .min_w(spatial.control_height_sm())
+            .px(spatial.inset_sm())
     }
 }
 
@@ -487,7 +501,7 @@ impl RenderOnce for Pagination {
             .flex_row_dir(cx)
             .flex_wrap()
             .items_center()
-            .gap(appearance.spatial().gap_md())
+            .gap(appearance.spatial().gap_sm())
             .child(self.button(
                 "previous",
                 self.previous.clone(),

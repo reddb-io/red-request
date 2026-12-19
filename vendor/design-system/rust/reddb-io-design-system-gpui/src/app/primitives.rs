@@ -653,6 +653,9 @@ impl ListRow {
     }
 }
 
+/// Hover group a `Group` row names, so its action rail brightens with the row.
+const LIST_ROW_GROUP: &str = "list-row-group";
+
 impl RenderOnce for ListRow {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
@@ -686,11 +689,18 @@ impl RenderOnce for ListRow {
             .aria_label(self.title)
             .min_w_0()
             .when(disclosure, |row| row.aria_expanded(open))
+            .when(group, |row| row.group(LIST_ROW_GROUP))
             .when(self.selected, |row| row.bg(p.selected.gpui()))
             .when(self.disabled, |row| row.opacity(0.5));
 
         if self.depth > 0 {
             row = row.child(div().flex_none().w(a.spatial().inset_md() * self.depth as f32));
+        }
+        if disclosure {
+            // At the start, before the title, as a tree's twisty: down while expanded,
+            // toward the inline end when not, as the web's rotated chevron.
+            let icon = if open { IconName::ChevronDown } else { IconName::ChevronRight };
+            row = row.child(slots.indicator.apply(div(), a).flex_none().child(icon.render(a.spatial().icon_size_sm())));
         }
         if self.leading.is_some() || self.leading_width.is_some() {
             let rail = slots.leading.apply(div(), a).flex_none().when_some(self.leading_width, |rail, width| rail.w(width));
@@ -703,20 +713,17 @@ impl RenderOnce for ListRow {
         }
         if let Some(action) = self.action {
             // The row arms its click on mouse down while bubbling; stopping it here keeps a
-            // press on the action from ever reaching the row.
+            // press on the action from ever reaching the row. A group header's actions stay
+            // faint until the row is hovered, as the web's.
             row = row.child(
                 slots
                     .action
                     .apply(div(), a)
                     .flex_none()
+                    .when(group, |rail| rail.opacity(0.45).group_hover(LIST_ROW_GROUP, |style| style.opacity(1.)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(action),
             );
-        }
-        if disclosure {
-            // Down while expanded, toward the inline end when not, as the web's rotated chevron.
-            let icon = if open { IconName::ChevronDown } else { IconName::ChevronRight };
-            row = row.child(slots.indicator.apply(div(), a).flex_none().child(icon.render(a.spatial().icon_size_sm())));
         }
         if interactive {
             let (selected, on_click, on_toggle) = (self.selected, self.on_click, self.on_toggle.filter(|_| disclosure));

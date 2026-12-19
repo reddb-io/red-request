@@ -384,6 +384,13 @@ struct SeriesTextColors {
     dark: [Color; 6],
 }
 
+/// The highlight's copy (a DELETE method tag), held to 4.5:1 like the six.
+#[derive(Deserialize)]
+struct SeriesHighlightTextColors {
+    light: Color,
+    dark: Color,
+}
+
 #[derive(Clone, Copy, Deserialize)]
 pub(crate) struct MeasureColors {
     pub muted_surface: Color,
@@ -644,6 +651,8 @@ pub(crate) struct Tokens {
     series_colors: Option<SeriesColors>,
     #[serde(default)]
     series_text_colors: Option<SeriesTextColors>,
+    #[serde(default)]
+    series_highlight_text_colors: Option<SeriesHighlightTextColors>,
     spacing: Densities<Spacing>,
     spatial_roles: Option<Densities<SpatialRoles>>,
     motion: Option<Motions>,
@@ -870,11 +879,14 @@ impl Tokens {
         )
     }
 
-    /// Copy on a categorical role's tint, held to 4.5:1 on it. `None` for
-    /// Highlight and in an export older than the role.
+    /// Copy on a series role's tint, held to 4.5:1 on it over every ground.
+    /// `None` in an export older than the role.
     pub(crate) fn series_text_color(&self, scheme: Scheme, role: SeriesRole) -> Option<Color> {
         if matches!(role, SeriesRole::Highlight) {
-            return None;
+            return self.series_highlight_text_colors.as_ref().map(|colors| match scheme {
+                Scheme::Light => colors.light,
+                Scheme::Dark => colors.dark,
+            });
         }
         self.series_text_colors.as_ref().map(|colors| {
             let palette = match scheme {

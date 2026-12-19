@@ -4,7 +4,7 @@ use gpui::{
     App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
-    transparent_black,
+    px, transparent_black,
 };
 use gpui_kit as gpui;
 
@@ -226,14 +226,14 @@ impl Badge {
         self
     }
 
-    /// Draws the badge in a categorical series colour instead of its tone's,
-    /// for a badge that names a kind (an HTTP method) rather than a status.
     /// Sets the label in the code family, for a token such as an HTTP method.
     pub fn mono(mut self, mono: bool) -> Self {
         self.mono = mono;
         self
     }
 
+    /// Draws the badge in a categorical series colour instead of its tone's,
+    /// for a badge that names a kind (an HTTP method) rather than a status.
     pub fn series(mut self, series: SeriesRole) -> Self {
         self.series = Some(series);
         self
@@ -256,13 +256,20 @@ impl RenderOnce for Badge {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let appearance = &self.appearance;
         let palette = appearance.palette();
-        // Quiet by default at Tiny in the Application Theme: a toned badge keeps
-        // its ink on the shared muted fill, a neutral one is its ink alone.
-        let variant = self.variant.unwrap_or(match (appearance.quiet_defaults(), self.tone) {
-            (false, _) => BadgeVariant::Tinted,
-            (true, Tone::Neutral) => BadgeVariant::Text,
-            (true, _) => BadgeVariant::Neutral,
+        // Quiet by default at Tiny in the Application Theme: a toned or series
+        // badge keeps its ink on the shared muted fill (a method tag reads as a
+        // pill, not as bare colour), a neutral one is its ink alone.
+        let quiet = appearance.quiet_defaults();
+        let variant = self.variant.unwrap_or(match (quiet, self.tone, self.series) {
+            (false, _, _) => BadgeVariant::Tinted,
+            (true, Tone::Neutral, None) => BadgeVariant::Text,
+            (true, _, _) => BadgeVariant::Neutral,
         });
+        // A small mono badge in a quiet region is a tag: two pixels under the
+        // caption role and semibold, as the web's `tag`.
+        let tag = quiet
+            && self.mono
+            && matches!(self.size, BadgeSize::ThreeXs | BadgeSize::TwoXs | BadgeSize::Xs);
         // The quiet fill every `Neutral` badge shares, whatever its tone.
         let muted = colors(appearance, Tone::Neutral).surface.gpui();
         let colors = colors(appearance, self.tone);
@@ -327,7 +334,7 @@ impl RenderOnce for Badge {
             BadgeSize::Md | BadgeSize::Lg | BadgeSize::Xl | BadgeSize::TwoXl => appearance.label_role(),
             BadgeSize::ThreeXs | BadgeSize::TwoXs | BadgeSize::Xs | BadgeSize::Sm => TextRole::Caption,
         };
-        slots
+        let badge = slots
             .root
             .apply(div(), appearance)
             .id(self.id)
@@ -341,8 +348,17 @@ impl RenderOnce for Badge {
             .font_family(if self.mono { appearance.mono_family() } else { appearance.sans_family() })
             .type_role_tight(appearance, role)
             .font_weight(FontWeight::MEDIUM)
-            .whitespace_nowrap()
-            .child(self.label)
+            .whitespace_nowrap();
+        let badge = if tag {
+            let size = appearance.text_size(TextRole::Caption) - px(2.);
+            badge
+                .text_size(size)
+                .line_height(size * appearance.tight_line_height())
+                .font_weight(FontWeight::SEMIBOLD)
+        } else {
+            badge
+        };
+        badge.child(self.label)
     }
 }
 
@@ -376,6 +392,16 @@ mod tests {
                 let outline = contrast(readable(hue, ink, canvas), canvas);
                 assert!(tinted >= TEXT_CONTRAST, "{scheme:?} {role:?} tinted {tinted:.2}");
                 assert!(outline >= TEXT_CONTRAST, "{scheme:?} {role:?} outline {outline:.2}");
+                // A `Text` badge (a method tag in a sidebar) sets the series copy on
+                // whatever pane holds it, not only the canvas: the DELETE tag on
+                // the Highlight measured 4.31:1 on a raised pane before the
+                // Theme's `series-highlight-text`.
+                if let Some(text) = tokens.series_text_color(scheme, role) {
+                    for (ground, colour) in [("canvas", palette.canvas), ("raised", palette.raised), ("sunken", palette.sunken)] {
+                        let bare = contrast(text.gpui(), colour.gpui());
+                        assert!(bare >= TEXT_CONTRAST, "{scheme:?} {role:?} text on {ground} {bare:.2}");
+                    }
+                }
             }
         }
     }

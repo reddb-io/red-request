@@ -67,6 +67,20 @@ pub(crate) fn populate(mut menu: PopupMenu, actions: &[MenuAction]) -> PopupMenu
 pub type DropdownMenuSize = menu_spec::Size;
 
 /// An action menu anchored to a named, keyboard-operable DS button.
+///
+/// Rows follow the web's states: a disabled row fades to half and cannot be
+/// chosen, and a checked row carries its mark at the row's end.
+///
+/// # Known gaps
+///
+/// - An unchecked option (`MenuAction::checked(false)`) reads as a plain action,
+///   where the web's is a `menuitemcheckbox` with `aria-checked="false"`. GPUI Kit
+///   marks a row checkable only through `menu_with_check` /
+///   `menu_element_with_check`, which take an `Action` and leave the row without
+///   the click closure a `MenuAction` carries. Closing it needs a GPUI Kit API that
+///   keeps the closure.
+/// - The check mark is GPUI Kit's `xsmall` icon, a little smaller than the web's,
+///   which follows the row's glyph size.
 #[derive(IntoElement)]
 pub struct DropdownMenu {
     a: Appearance,

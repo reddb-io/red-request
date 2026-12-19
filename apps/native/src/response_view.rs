@@ -7,15 +7,13 @@ use crate::{ResponseMode, ResponseTab};
 use reddb_design_system_gpui::{
     ControlSize, IconName, SeriesRole, TextRole,
     base::{
-        Badge, BadgeVariant, ButtonVariant, Disclosure, DisclosureVariant, EmptyState,
-        EmptyStateSize, StatusIndicator, TabItem, Tabs, TabsVariant, ToggleGroup,
+        Badge, BadgeSize, BadgeVariant, ButtonVariant, CodeBlock, Disclosure, DisclosureVariant,
+        EmptyState, EmptyStateSize, StatusIndicator, TabItem, Tabs, TabsVariant, ToggleGroup,
         ToggleGroupVariant, ToggleOption, Tone,
     },
     data::{HexViewer, JsonTree, KeyValueRow, KeyValueTable},
     gpui::{prelude::FluentBuilder as _, *},
 };
-
-const DISPLAY_LIMIT: usize = 1_000;
 
 impl Desktop {
     pub(super) fn response_panel(&self, cx: &mut Context<Self>) -> Div {
@@ -67,7 +65,9 @@ impl Desktop {
             };
             status = status
                 .child(
+                    // Sm keeps the status a reading: at 3xs–xs a quiet mono badge is a tag.
                     Badge::new(a, "response-status", response.status.to_string())
+                        .size(BadgeSize::Sm)
                         .variant(BadgeVariant::Text)
                         .mono(true)
                         .tone(tone),
@@ -140,9 +140,12 @@ impl Desktop {
             (ResponseTab::Request, _) => div()
                 .size_full()
                 .child(self.request_summary(&result.request)),
-            (ResponseTab::Body, Ok(response)) => {
-                self.response_body(response, result.tree.as_ref().map(|(tree, _)| tree), cx)
-            }
+            (ResponseTab::Body, Ok(response)) => self.response_body(
+                response,
+                &result.text,
+                result.tree.as_ref().map(|(tree, _)| tree),
+                cx,
+            ),
             (ResponseTab::Insights, Ok(response)) => self.response_insights(response),
             (ResponseTab::Tls, Ok(response)) => self.response_tls(response),
             (ResponseTab::Timings, Ok(response)) => self.response_timings(response),
@@ -250,6 +253,7 @@ impl Desktop {
     fn response_body(
         &self,
         response: &Response,
+        text: &SharedString,
         tree: Option<&Entity<JsonTree>>,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -361,7 +365,7 @@ impl Desktop {
         let body = match (mode, tree) {
             (ResponseMode::Tree, Some(tree)) => div().flex_1().min_h_0().child(tree.clone()),
             (ResponseMode::Hex, _) => self.hex_body(&response.body),
-            _ => self.raw_body(&response.body, cx),
+            _ => self.raw_body(text, cx),
         };
         area.child(body).when(response.truncated, |area| {
             area.child(self.quiet("Response exceeds the 4 MiB capture limit"))
@@ -408,43 +412,15 @@ impl Desktop {
         self.report(result, cx);
     }
 
-    fn raw_body(&self, bytes: &[u8], cx: &Context<Self>) -> Div {
-        let t = self.tones();
-        let text = String::from_utf8_lossy(bytes);
-        let needle = self.response_search.read(cx).value().to_lowercase();
-        let mut matches = text
-            .lines()
-            .enumerate()
-            .filter(|(_, line)| needle.is_empty() || line.to_lowercase().contains(&needle))
-            .peekable();
-        if matches.peek().is_none() {
-            return self.quiet("No matching lines");
-        }
-        let mut rows = div().id("response-raw-lines").size_full().overflow_scroll();
-        rows = rows.children(matches.by_ref().take(DISPLAY_LIMIT).map(|(index, line)| {
-            div()
-                .h(px(t.sp.row_code))
-                .flex()
-                .flex_none()
-                .gap(px(t.sp.gap_lg))
-                .pr(px(t.sp.inset_sm))
-                .child(
-                    self.code_text((index + 1).to_string())
-                        .min_w(px(t.sp.layout_gap_lg * 2.))
-                        .text_right()
-                        .flex_none()
-                        .text_color(t.faint),
-                )
-                .child(
-                    self.code_text(line.chars().take(8192).collect::<String>())
-                        .flex_none()
-                        .whitespace_nowrap(),
-                )
-        }));
-        if matches.next().is_some() {
-            rows = rows.child(self.quiet("Showing the first 1,000 matching lines"));
-        }
-        div().flex_1().min_h_0().child(rows)
+    /// The body as the DS CodeBlock: line numbers, search marks, and only the
+    /// lines in view drawn, so a large body scrolls without a cap.
+    fn raw_body(&self, text: &SharedString, cx: &Context<Self>) -> Div {
+        div().flex_1().min_h_0().flex().flex_col().child(
+            CodeBlock::new(&self.skin, "response-raw", text.clone())
+                .line_numbers(true)
+                .query(self.response_search.read(cx).value())
+                .virtualized(true),
+        )
     }
 
     /// Text in the DS Code role: mono, 12 px at Tiny.

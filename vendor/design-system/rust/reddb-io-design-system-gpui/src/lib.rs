@@ -58,6 +58,8 @@ const BUNDLED_ICONS: &[(&str, &[u8])] = &[
     ("reddb/icons/funnel-x.svg", include_bytes!("../assets/icons/funnel-x.svg")),
     ("reddb/icons/home.svg", include_bytes!("../assets/icons/home.svg")),
     ("reddb/icons/loader.svg", include_bytes!("../assets/icons/loader.svg")),
+    ("reddb/icons/reddb-field.svg", include_bytes!("../assets/icons/reddb-field.svg")),
+    ("reddb/icons/reddb-field-outline.svg", include_bytes!("../assets/icons/reddb-field-outline.svg")),
     ("reddb/icons/maximize.svg", include_bytes!("../assets/icons/maximize.svg")),
     ("reddb/icons/menu.svg", include_bytes!("../assets/icons/menu.svg")),
     ("reddb/icons/mic.svg", include_bytes!("../assets/icons/mic.svg")),
@@ -704,8 +706,8 @@ impl Appearance {
         self.system.tokens.series_color(self.scheme(), role)
     }
 
-    /// Copy on a categorical role's tint (a tinted Badge), from the Theme's
-    /// `series-<n>-text`. `None` for Highlight or an export without the role.
+    /// Copy on a series role's tint (a tinted Badge), from the Theme's
+    /// `series-<n>-text` or `series-highlight-text`. `None` for an export without the role.
     #[inline]
     pub fn series_text_color(&self, role: SeriesRole) -> Option<Color> {
         self.system.tokens.series_text_color(self.scheme(), role)

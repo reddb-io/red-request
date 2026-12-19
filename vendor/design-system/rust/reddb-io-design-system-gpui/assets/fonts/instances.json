@@ -1,0 +1,22 @@
+{
+  "Space Grotesk": {
+    "source": "vendor/brand/fonts/space-grotesk/SpaceGrotesk[wght].ttf",
+    "sha256": "94f4af82871f6de575a33981e6609ebba43d9201c0a8b6275f4d6647ea527a3b",
+    "faces": {
+      "400": "SpaceGrotesk-Regular.ttf",
+      "500": "SpaceGrotesk-Medium.ttf",
+      "600": "SpaceGrotesk-SemiBold.ttf",
+      "700": "SpaceGrotesk-Bold.ttf"
+    }
+  },
+  "JetBrains Mono": {
+    "source": "vendor/brand/fonts/jetbrains-mono/JetBrainsMono[wght].ttf",
+    "sha256": "662a196d58f1183bf2d77428b6d5283fe3f45161ab021bea4036bc98e5cac016",
+    "faces": {
+      "400": "JetBrainsMono-Regular.ttf",
+      "500": "JetBrainsMono-Medium.ttf",
+      "600": "JetBrainsMono-SemiBold.ttf",
+      "700": "JetBrainsMono-Bold.ttf"
+    }
+  }
+}

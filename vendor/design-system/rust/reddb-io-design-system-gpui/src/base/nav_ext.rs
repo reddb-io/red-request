@@ -1,8 +1,8 @@
-use crate::{Appearance, TextRole};
+use crate::{Appearance, TextRole, TypeRole as _};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, transparent_black,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, transparent_black,
 };
 use std::rc::Rc;
 
@@ -233,6 +233,7 @@ impl RenderOnce for SkipLink {
 #[derive(IntoElement)]
 pub struct Swap {
     id: ElementId,
+    appearance: Option<Appearance>,
     active: bool,
     off_face: AnyElement,
     on_face: AnyElement,
@@ -248,6 +249,7 @@ impl Swap {
     ) -> Self {
         Self {
             id: id.into(),
+            appearance: None,
             active,
             off_face: off_face.into_any_element(),
             on_face: on_face.into_any_element(),
@@ -262,6 +264,14 @@ impl Swap {
         self.on_toggle = Some(Rc::new(handler));
         self
     }
+
+    /// Draws the ToggleButton cell the web Swap wears: the inherited control
+    /// height and inset, the control edge and the label role. Without it the
+    /// faces sit bare, for a caller that frames them itself.
+    pub fn appearance(mut self, appearance: &Appearance) -> Self {
+        self.appearance = Some(appearance.clone());
+        self
+    }
 }
 
 impl RenderOnce for Swap {
@@ -273,6 +283,20 @@ impl RenderOnce for Swap {
             .flex()
             .items_center()
             .justify_center()
+            .when_some(self.appearance, |el, a| {
+                el.h(a.control_height(None))
+                    .flex_shrink_0()
+                    .px(a.control_inset())
+                    .gap(a.spatial().gap_md())
+                    .rounded(a.radius())
+                    .border_1()
+                    .border_color(a.workspace_colors().edge.gpui())
+                    .bg(a.palette().canvas.gpui())
+                    .font_family(a.sans_family())
+                    .type_role_tight(&a, a.label_role())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(a.palette().ink.gpui())
+            })
             .child(if self.active { self.on_face } else { self.off_face });
         if let Some(handler) = self.on_toggle {
             el = el.on_click(move |ev, win, cx| handler(ev, win, cx));

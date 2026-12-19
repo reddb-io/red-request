@@ -1,5 +1,5 @@
 use crate::base::roving::RovingFocus;
-use crate::{Appearance, Density, TextRole};
+use crate::{Appearance, Density, TextRole, ThemeDirection};
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::{Icon, Sizable as _, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -426,8 +426,18 @@ impl SidebarRail {
 }
 
 /// Context panel with a header, controls, a bounded body and an optional footer.
+/// The ground a [SidebarPanel] sits on, the web's `surface`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SidebarSurface {
+    /// A working pane on the page, beside the editor.
+    Base,
+    /// Chrome, on the sunken step with the rail.
+    Sunken,
+}
+
 pub struct SidebarPanel {
     pub(super) id: ElementId,
+    surface: Option<SidebarSurface>,
     pub(super) label: SharedString,
     header: Option<AnyElement>,
     pub(super) controls: Option<AnyElement>,
@@ -450,7 +460,16 @@ impl SidebarPanel {
             body: body.into_any_element(),
             footer: None,
             virtualized: false,
+            surface: None,
         }
+    }
+
+    /// The panel's ground. Unset, it is [SidebarSurface::Base] in the
+    /// Application Theme, where only the rail is chrome, and
+    /// [SidebarSurface::Sunken] elsewhere.
+    pub fn surface(mut self, surface: SidebarSurface) -> Self {
+        self.surface = Some(surface);
+        self
     }
 
     /// Marks the body as self-scrolling (e.g. `uniform_list` or `list`) so the
@@ -519,7 +538,14 @@ impl SidebarPanel {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(a.palette().sunken.gpui())
+            .bg(match self.surface.unwrap_or(if a.theme() == ThemeDirection::Application {
+                SidebarSurface::Base
+            } else {
+                SidebarSurface::Sunken
+            }) {
+                SidebarSurface::Base => a.palette().canvas.gpui(),
+                SidebarSurface::Sunken => a.palette().sunken.gpui(),
+            })
             .children(self.header)
             .children(self.controls)
             .child(body)

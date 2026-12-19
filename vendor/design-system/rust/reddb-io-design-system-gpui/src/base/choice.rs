@@ -46,7 +46,9 @@ impl ChoiceStyle {
         let roles = appearance.workspace_colors();
         let typography = appearance.system.tokens.typography();
         Self {
-            target: px(sizes.target),
+            // The web control square: the sm control height (22px at Tiny), not the
+            // 24px pointer floor, which the web keeps for the hit area alone.
+            target: appearance.spatial().control_height_sm(),
             glyph: px(sizes.glyph),
             gap: px(sizes.gap),
             track: px(sizes.switch_track),
@@ -198,6 +200,20 @@ impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let appearance = self.appearance.for_app(cx);
         let style = ChoiceStyle::new(&appearance);
+        // The check draws itself from its short leg to its long one: reveal
+        // it left to right over the settle time. Clearing it is immediate.
+        let draw_ms = appearance
+            .settle()
+            .filter(|_| !self.disabled)
+            .map_or(0, |(_, run)| run.as_millis() as u32);
+        let drawn = super::motion::transition_progress(
+            ElementId::from((self.id.clone(), "check-draw")),
+            self.state == CheckboxState::Checked,
+            draw_ms,
+            &appearance,
+            window,
+            cx,
+        );
         let (control, motion) = super::motion::selection_motion(
             NativeCheckbox::new(self.id.clone()),
             self.id,
@@ -214,7 +230,20 @@ impl RenderOnce for Checkbox {
             )
             .rounded(style.radius)
             .when(self.state == CheckboxState::Checked, |indicator| {
-                indicator.child(IconName::check(style.glyph * 0.85).text_color(style.on_primary))
+                let check = style.glyph * 0.85;
+                indicator.child(
+                    div().w(check).flex().child(
+                        div()
+                            .w(check * drawn)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .w(check)
+                                    .flex_shrink_0()
+                                    .child(IconName::check(check).text_color(style.on_primary)),
+                            ),
+                    ),
+                )
             })
             .when(self.state == CheckboxState::Indeterminate, |indicator| {
                 indicator.child(div().w(style.glyph / 2.).h(px(2.)).bg(style.on_primary))
@@ -285,17 +314,18 @@ impl RenderOnce for Switch {
         let pad = ((style.track - style.thumb) / 2. - px(1.)).max(px(0.));
         let track_width = style.track * 1.75;
         let travel = (track_width - style.thumb - pad * 2. - px(2.)).max(px(0.));
-        let press_ms = appearance.motion_spec().press_duration_ms;
         let checked = self.checked;
         let thumb_base = div().size(style.thumb).rounded_full().bg(if checked {
             style.on_primary
         } else {
             style.muted
         });
-        let position = super::motion::transition_progress(
+        // The thumb settles on the motion level's spring, overshooting a
+        // little at expressive and playful; calm and reduced motion jump.
+        let position = super::motion::settle_progress(
             self.id.clone(),
             checked,
-            if self.disabled { 0 } else { press_ms },
+            self.disabled,
             &appearance,
             window,
             cx,
@@ -308,7 +338,14 @@ impl RenderOnce for Switch {
             window,
             cx,
         );
-        let thumb = thumb_base.relative().left(travel * position);
+        // While held, the thumb stretches toward where it will go: eight times
+        // the press compression (a fifth wider at tactile, none when calm),
+        // kept inside the track by giving up as much travel at the far end.
+        let stretch = style.thumb * ((1. - motion.scale) * 8.);
+        let thumb = thumb_base
+            .relative()
+            .w(style.thumb + stretch)
+            .left((travel - stretch) * position);
         let track = div()
             .flex()
             .items_center()
@@ -518,11 +555,13 @@ impl RenderOnce for RadioGroup {
                     )
             })
             .collect::<Vec<_>>();
+        // The web fieldset: the legend `layout-gap-sm` above the list, options `gap-sm` apart.
+        let spatial = self.appearance.spatial();
         NativeRadioGroup::new(self.id)
             .aria_label(self.legend.clone())
             .flex()
             .flex_col()
-            .gap(style.gap)
+            .gap(spatial.layout_gap_sm())
             .on_key_down(move |event, window, cx| {
                 let axis = match event.keystroke.key.as_str() {
                     "left" | "right" => Axis::Horizontal,
@@ -537,10 +576,10 @@ impl RenderOnce for RadioGroup {
             })
             .child(
                 self.appearance
-                    .text(TextRole::Body)
+                    .text(self.appearance.label_role())
                     .text_color(style.ink)
                     .child(self.legend),
             )
-            .children(rows)
+            .child(div().flex().flex_col().gap(spatial.gap_sm()).children(rows))
     }
 }
