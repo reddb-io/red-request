@@ -213,6 +213,9 @@ impl RenderOnce for Input {
             .root
             .apply_styled(input, a)
             .py_0()
+            // The web's pixel for the line when the field and the line differ by
+            // an odd number of pixels, as Select's value (`centred_line_inset`).
+            .pt(a.centred_line_inset(height, a.field_role()))
             .type_role(a, a.field_role())
             // The Code role's family, at the field's own size, as the web's `font-code`.
             .font_family(if self.mono == Some(true) { a.mono_family() } else { a.sans_family() })
@@ -271,7 +274,8 @@ impl Textarea {
             id: id.into(),
             state: state.clone(),
             label: label.into(),
-            rows: 4,
+            // A native <textarea> without `rows` shows two, which is the web's.
+            rows: 2,
             invalid: false,
         }
     }
@@ -291,7 +295,9 @@ impl RenderOnce for Textarea {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let line_h = a.text_line_height(TextRole::Body);
-        let height = line_h * (self.rows as f32) + a.spatial().inset_sm() * 2.;
+        // Border-box, as the web's: the rows, the block inset each side and the
+        // field's 1px edge each side, so the last row is not clipped by the edge.
+        let height = line_h * (self.rows as f32) + a.spatial().inset_sm() * 2. + px(2.);
         let border = if self.invalid {
             a.palette().danger
         } else {

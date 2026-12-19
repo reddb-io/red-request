@@ -194,7 +194,8 @@ mod tests {
     #[test]
     fn synced_content_has_accessible_names_and_scrolls_in_every_appearance() {
         let text = gpui::platform::current_platform(true).text_system();
-        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(reddb_design_system_gpui::Assets));
+        let mut app =
+            HeadlessAppContext::with_asset_source(text, Arc::new(reddb_design_system_gpui::Assets));
         let (handle, view) = app.update(|cx| {
             let appearance = Appearance::initialize(cx, Scheme::Light);
             open_window(
@@ -250,7 +251,11 @@ mod tests {
                     let shortcut = window.find("shortcut");
                     assert_eq!(shortcut.role(), Some(Role::Label));
                     assert_eq!(shortcut.label(), Some("Control+K"));
-                    assert_eq!(shortcut.bounds().size.height, px(20.));
+                    // The web key cap: `md` sits on the xs control height (#1115).
+                    assert_eq!(
+                        shortcut.bounds().size.height,
+                        view.read(cx).appearance.spatial().control_height_xs()
+                    );
                     let sync = window.find("sync");
                     assert_eq!(sync.label(), Some("Sincronizando"));
                     let expected = match density {

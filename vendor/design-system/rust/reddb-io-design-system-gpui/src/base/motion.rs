@@ -1,8 +1,8 @@
 use crate::{Appearance, MotionSpec, SpringSpec};
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, BoxShadow, Div, ElementId, InteractiveElement,
+    Animation, AnimationExt as _, AnyElement, App, BoxShadow, Bounds, Div, ElementId, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, StatefulInteractiveElement, Styled, Window,
-    div, linear_color_stop, linear_gradient, px, relative, white,
+    div, linear_color_stop, linear_gradient, point, px, relative, size, white,
 };
 use std::{
     cell::Cell,
@@ -374,65 +374,87 @@ pub(crate) fn receipt_frame(appearance: &Appearance, elapsed: Duration) -> Optio
     Some((1. - progress).clamp(0., 1.))
 }
 
-/// A selection edge moving between siblings, as the web Tabs indicator: its
-/// offset from the selected sibling, in sibling sizes, settling to 0 on the
-/// motion level's spring. A move mid-slide starts from where the edge is.
+/// A selection edge moving between siblings, as the web Tabs indicator: the
+/// box it last drew, carried to the selected sibling's box by translate and
+/// scale on the motion level's settle spring, overshooting where the spring
+/// does. A move mid-slide starts from the box drawn at that moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Slide {
+struct EdgeRun {
     index: usize,
-    from: f32,
-    offset: f32,
+    from: Option<Bounds<Pixels>>,
+    drawn: Option<Bounds<Pixels>>,
     start: Duration,
 }
 
-impl Slide {
+impl EdgeRun {
     fn resting(index: usize) -> Self {
-        Self { index, from: 0., offset: 0., start: Duration::ZERO }
+        Self { index, from: None, drawn: None, start: Duration::ZERO }
     }
 
-    fn sample(&mut self, index: usize, now: Duration, spring: Option<(SpringSpec, Duration)>) -> f32 {
+    /// The box to draw for sibling `index`, whose own box is `to`, and whether it still moves.
+    fn sample(
+        &mut self,
+        index: usize,
+        to: Option<Bounds<Pixels>>,
+        now: Duration,
+        spring: Option<(SpringSpec, Duration)>,
+    ) -> (Option<Bounds<Pixels>>, bool) {
         if index != self.index {
-            self.from = self.offset + self.index as f32 - index as f32;
+            self.from = self.drawn;
             self.index = index;
             self.start = now;
         }
-        self.offset = match spring.filter(|(_, run)| !run.is_zero()) {
+        // How much of the way back to the box it left the edge still sits: 1 at the change, 0 at rest.
+        let remaining = match spring.filter(|(_, run)| !run.is_zero()) {
             Some((spring, run)) => {
                 let t = now.saturating_sub(self.start).as_secs_f32() / run.as_secs_f32();
-                if t >= 1. {
-                    0.
-                } else {
-                    self.from * (1. - spring.position(t * spring.settle_ms as f32 / 1000.))
-                }
+                if t >= 1. { 0. } else { 1. - spring.position(t * spring.settle_ms as f32 / 1000.) }
             }
             None => 0.,
         };
-        self.offset
+        let drawn = match (self.from, to) {
+            (Some(from), Some(to)) if remaining != 0. => Some(Bounds {
+                origin: point(
+                    to.origin.x + (from.origin.x - to.origin.x) * remaining,
+                    to.origin.y + (from.origin.y - to.origin.y) * remaining,
+                ),
+                size: size(
+                    to.size.width + (from.size.width - to.size.width) * remaining,
+                    to.size.height + (from.size.height - to.size.height) * remaining,
+                ),
+            }),
+            _ => to,
+        };
+        if drawn.is_some() {
+            self.drawn = drawn;
+        }
+        (drawn, remaining != 0. && self.from.is_some() && to.is_some())
     }
 }
 
-/// How far, in sibling sizes, a selection edge still sits from sibling
-/// `index`: negative while it arrives from an earlier sibling. Calm and
-/// reduced motion land at once.
-pub(super) fn settle_offset(
+/// The box a selection edge draws for sibling `index`, whose own box is `to`
+/// (as measured last frame): the box it left while it settles, then `to`.
+/// Calm and reduced motion land at once.
+pub(super) fn settle_edge(
     id: ElementId,
     index: usize,
+    to: Option<Bounds<Pixels>>,
     appearance: &Appearance,
     window: &mut Window,
     cx: &mut App,
-) -> f32 {
+) -> Option<Bounds<Pixels>> {
     let now = cx.background_executor().now();
-    let state = window.use_keyed_state((id, "settle-offset"), cx, |_, _| {
-        (now, Cell::new(Slide::resting(index)))
+    let state = window.use_keyed_state((id, "settle-edge"), cx, |_, _| {
+        (now, Cell::new(EdgeRun::resting(index)))
     });
-    let (epoch, slide) = state.read(cx);
-    let mut next = slide.get();
-    let offset = next.sample(index, now.duration_since(*epoch), appearance.settle());
-    if offset != 0. {
+    let (epoch, run) = state.read(cx);
+    let mut next = run.get();
+    let (drawn, moving) = next.sample(index, to, now.duration_since(*epoch), appearance.settle());
+    if moving {
         window.request_animation_frame();
     }
-    slide.set(next);
-    offset
+    run.set(next);
+    drawn
 }
 
 /// A count toward a target that keeps its speed when the target moves, as
@@ -891,19 +913,29 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_edge_slides_from_the_last_tab_and_settles() {
+    fn a_tab_edge_carries_the_box_it_left_to_the_new_tab_and_settles() {
         use crate::{SpringName, SpringSpec};
+        use gpui_kit::{Bounds, point, px, size};
         let spring = Some((SpringSpec::default_for(SpringName::Bouncy), Duration::from_millis(520)));
-        let mut slide = Slide::resting(0);
-        // From the first tab to the third: the edge starts two tabs back.
-        assert!((slide.sample(2, Duration::ZERO, spring) + 2.).abs() < 1e-6);
-        let mid = slide.sample(2, Duration::from_millis(100), spring);
-        assert!(mid > -2. && mid < 0.);
-        // Turning back mid-slide starts from where the edge is, not from a tab.
-        assert!((slide.sample(1, Duration::from_millis(100), spring) - (mid + 1.)).abs() < 1e-5);
-        assert_eq!(slide.sample(1, Duration::from_millis(620), spring), 0.);
+        let tab = |x: f32, w: f32| Bounds { origin: point(px(x), px(0.)), size: size(px(w), px(32.)) };
+        // A wide first tab and a narrow third one: the edge keeps the box it left, as the web's
+        // translate and scale do, rather than counting tabs in the new tab's width.
+        let (wide, narrow, middle) = (tab(0., 120.), tab(200., 40.), tab(120., 80.));
+        let mut run = EdgeRun::resting(0);
+        assert_eq!(run.sample(0, Some(wide), Duration::ZERO, spring), (Some(wide), false));
+        let (start, moving) = run.sample(2, Some(narrow), Duration::ZERO, spring);
+        assert_eq!((start, moving), (Some(wide), true));
+        let (mid, _) = run.sample(2, Some(narrow), Duration::from_millis(100), spring);
+        let mid = mid.unwrap();
+        assert!(mid.origin.x > px(0.) && mid.origin.x < px(200.));
+        assert!(mid.size.width < px(120.) && mid.size.width > px(40.));
+        // Turning back mid-slide starts from the box drawn at that moment.
+        assert_eq!(run.sample(1, Some(middle), Duration::from_millis(100), spring).0, Some(mid));
+        assert_eq!(run.sample(1, Some(middle), Duration::from_millis(620), spring), (Some(middle), false));
         // Calm and reduced motion land at once.
-        assert_eq!(Slide::resting(0).sample(3, Duration::ZERO, None), 0.);
+        let mut calm = EdgeRun::resting(0);
+        calm.sample(0, Some(wide), Duration::ZERO, None);
+        assert_eq!(calm.sample(2, Some(narrow), Duration::ZERO, None), (Some(narrow), false));
     }
 
     #[test]

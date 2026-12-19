@@ -136,7 +136,8 @@ mod tests {
     #[test]
     fn synced_links_preview_and_navigate_in_every_appearance() {
         let text = gpui::platform::current_platform(true).text_system();
-        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(reddb_design_system_gpui::Assets));
+        let mut app =
+            HeadlessAppContext::with_asset_source(text, Arc::new(reddb_design_system_gpui::Assets));
         let (handle, view) = app.update(|cx| {
             let appearance = Appearance::initialize(cx, Scheme::Light);
             open_window(
@@ -177,9 +178,10 @@ mod tests {
                         let docs = target(&frame, "docs");
                         assert_eq!(docs.role, Some(Role::Link));
                         assert_eq!(docs.label.as_deref(), Some("Documentação"));
+                        // A link keeps its line box; its target reaches the floor around it (#1115).
                         assert_eq!(
                             docs.height,
-                            view.read(cx).appearance.spatial().control_height_md().as_f32()
+                            view.read(cx).appearance.spatial().target_min().as_f32()
                         );
                         assert!(!target(&frame, "guide").can_click);
                         let locked = target(&frame, "locked");

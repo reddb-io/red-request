@@ -663,16 +663,18 @@ mod tests {
             let appearance = Appearance::initialize(cx, Scheme::Light);
             for density in Density::ALL {
                 let a = appearance.region(Some(density));
+                // Tiny reads one type step smaller, to its 11px floor: 12px reads 11, 14px reads 12.
+                let (small, body) = if density == Density::Tiny { (px(11.), px(12.)) } else { (px(12.), px(14.)) };
                 let filters = a.filter_controls();
                 assert_eq!(filters.control_height(None), a.spatial().control_height_sm());
-                assert_eq!(filters.text_size(filters.field_role()), px(12.));
-                assert_eq!(filters.text_size(filters.label_role()), px(12.));
+                assert_eq!(filters.text_size(filters.field_role()), small);
+                assert_eq!(filters.text_size(filters.label_role()), small);
                 assert_eq!(filters.label_glyph().size, a.caption_glyph().size);
                 assert_eq!(filters.label_glyph().gap, a.caption_glyph().gap);
                 let form = filters.form_controls();
-                assert_eq!(form.text_size(form.label_role()), px(14.));
+                assert_eq!(form.text_size(form.label_role()), body);
                 assert_eq!(filters.form_controls().control_height(None), a.spatial().control_height_md());
-                assert_eq!(a.text_size(a.field_role()), px(14.));
+                assert_eq!(a.text_size(a.field_role()), body);
                 for (size, expected) in [
                     (button::Size::Sm, a.caption_glyph()),
                     (button::Size::Md, a.label_glyph()),

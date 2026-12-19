@@ -6,8 +6,8 @@ use reddb_design_system_gpui::{
         SparklineVariant, TimeSeries, TimeSeriesDataset, TimeSeriesPoint,
     },
     gpui::{
-        AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
-        WindowBounds, WindowOptions, div, open_window, px, size,
+        AppContext as _, Context, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
+        Window, WindowBounds, WindowOptions, div, open_window, px, size,
     },
 };
 
@@ -291,7 +291,12 @@ mod tests {
                     window.render_frame(cx);
                     let a = &view.read(cx).appearance;
                     let reference = a.region(Some(Density::Comfortable));
-                    // Density changes spatial tokens only.
+                    // Density changes spatial tokens, and Tiny reads type one step
+                    // smaller, to its 11px floor; the line keeps each role's ratio.
+                    let step = |size: Pixels| match density {
+                        Density::Tiny => px((f32::from(size) * 0.875).round().max(11.)),
+                        _ => size,
+                    };
                     assert_eq!(a.density(), density);
                     if density != Density::Comfortable {
                         assert_ne!(
@@ -310,8 +315,9 @@ mod tests {
                         TextRole::Caption,
                         TextRole::Code,
                     ] {
-                        assert_eq!(a.text_size(role), reference.text_size(role));
-                        assert_eq!(a.text_line_height(role), reference.text_line_height(role));
+                        assert_eq!(a.text_size(role), step(reference.text_size(role)));
+                        let ratio = |a: &Appearance| a.text_line_height(role) / a.text_size(role);
+                        assert!((ratio(a) - ratio(&reference)).abs() < 1e-4);
                         assert_eq!(legacy.text_size(role), a.text_size(role));
                         assert_eq!(legacy.text_line_height(role), a.text_line_height(role));
                     }
@@ -326,13 +332,28 @@ mod tests {
                     let sparkline = window.find("requests-trend").bounds();
                     assert_eq!(sparkline.size.height, a.spatial().control_height_md());
                     let right_inset = cards[0].right() - sparkline.right();
-                    assert!((right_inset - a.control_inset() - px(1.)).as_f32().abs() <= 1.);
+                    // The card's Spec inset, `Md`, inside its 1px border (#1106).
+                    assert!(
+                        (right_inset - a.spatial().inset_md() - px(1.))
+                            .as_f32()
+                            .abs()
+                            <= 1.
+                    );
                     assert_eq!(
                         window.find_by_label("Norte, No sample").role(),
                         Some(Role::Group)
                     );
-                    assert!(window.try_find_by_label("↓ -8.1%, Improvement").is_some());
-                    assert!(window.try_find_by_label("↑ +0.08 pp, Regression").is_some());
+                    // A delta reads its change, its meaning and what it compares against.
+                    assert!(
+                        window
+                            .try_find_by_label("↓ -8.1%, Improvement, vs. período anterior")
+                            .is_some()
+                    );
+                    assert!(
+                        window
+                            .try_find_by_label("↑ +0.08 pp, Regression, vs. período anterior")
+                            .is_some()
+                    );
                     let bar_color = a.series_color(SeriesRole::Three).gpui();
                     assert_ne!(bar_color, a.palette().ink.gpui());
                     let scale = window.scale_factor();

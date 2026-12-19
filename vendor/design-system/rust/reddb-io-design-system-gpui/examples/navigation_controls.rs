@@ -175,7 +175,8 @@ mod tests {
     #[test]
     fn synced_navigation_paints_and_responds_in_each_scheme_and_density() {
         let text = gpui::platform::current_platform(true).text_system();
-        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(reddb_design_system_gpui::Assets));
+        let mut app =
+            HeadlessAppContext::with_asset_source(text, Arc::new(reddb_design_system_gpui::Assets));
         let (handle, view) = app.update(|cx| {
             let appearance = Appearance::initialize(cx, Scheme::Light);
             open_window(
@@ -205,7 +206,10 @@ mod tests {
                         cx.notify();
                     });
                     let appearance = &view.read(cx).appearance;
-                    let row = appearance.spatial().control_height_md();
+                    // Tabs, pages and preference rows sit on the web's sm control height (#1115).
+                    let row = appearance.spatial().control_height_sm();
+                    // At Tiny in Application the active tab is quiet and draws no ink rule (#1075).
+                    let ink_rules = if appearance.quiet_defaults() { 1 } else { 2 };
                     let selected_fill = appearance.palette().selected.gpui();
                     let ink = appearance.palette().ink.gpui();
                     let mut agent = Automation::new(window, "navigation").allow_clicks([
@@ -257,7 +261,7 @@ mod tests {
                                         < 0.5
                             })
                             .count()
-                            >= 2
+                            >= ink_rules
                     );
                     agent
                         .act(Action::Click(reports.target), window, cx)

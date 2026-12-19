@@ -175,7 +175,8 @@ mod tests {
     #[test]
     fn synced_calendars_support_keyboard_range_and_picker_in_every_appearance() {
         let text = gpui::platform::current_platform(true).text_system();
-        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(reddb_design_system_gpui::Assets));
+        let mut app =
+            HeadlessAppContext::with_asset_source(text, Arc::new(reddb_design_system_gpui::Assets));
         let (handle, view) = app.update(|cx| {
             let appearance = Appearance::initialize(cx, Scheme::Light);
             open_window(
@@ -209,7 +210,8 @@ mod tests {
                     if window.find(control("range", "month")).label() == Some("dezembro de 2026") {
                         window.click(control("range", "previous"), cx);
                     }
-                    let row = view.read(cx).appearance.spatial().control_height_md();
+                    // A day is the web's square, the sm control height, at every Density.
+                    let row = view.read(cx).appearance.spatial().control_height_sm();
                     let accent = view.read(cx).appearance.palette().primary.gpui();
                     let mut agent = Automation::new(window, "schedule").allow_clicks([
                         control("single", "2026-11-18"),

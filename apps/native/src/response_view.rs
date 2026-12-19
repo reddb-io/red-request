@@ -8,8 +8,8 @@ use reddb_design_system_gpui::{
     ControlSize, IconName, SeriesRole, TextRole,
     base::{
         Badge, ButtonVariant, CodeBlock, Disclosure, DisclosureVariant, EmptyState, EmptyStateSize,
-        StatusIndicator, TabItem, Tabs, TabsSize, TabsVariant, Text as DsText, ToggleGroup,
-        ToggleGroupVariant, ToggleOption, Tone,
+        NumberTicker, NumberTickerFamily, NumberTickerFormat, StatusIndicator, TabItem, Tabs,
+        TabsSize, TabsVariant, Text as DsText, ToggleGroup, ToggleGroupVariant, ToggleOption, Tone,
     },
     data::{HexViewer, JsonTree, KeyValueRow, KeyValueTable},
     gpui::{prelude::FluentBuilder as _, *},
@@ -72,8 +72,26 @@ impl Desktop {
                         .tone(tone)
                         .font_weight(FontWeight::BOLD),
                 )
-                .child(self.quiet(format_duration(response.elapsed)))
-                .child(self.quiet(format_size(response.body.len())))
+                // DS readings in the line's sans with tabular figures: static at
+                // calm motion, as Tauri's line, counting at Tactile.
+                .child(
+                    self.reading(
+                        NumberTicker::new(
+                            a,
+                            "response-time",
+                            response.elapsed.as_secs_f64() * 1000.,
+                        )
+                        .format(NumberTickerFormat::Duration)
+                        .family(NumberTickerFamily::Inherit),
+                    ),
+                )
+                .child(
+                    self.reading(
+                        NumberTicker::new(a, "response-size", response.body.len() as f64)
+                            .format(NumberTickerFormat::Bytes)
+                            .family(NumberTickerFamily::Inherit),
+                    ),
+                )
                 .child(div().flex_1())
                 .child(self.command("copy-response", "Copy").on_click(cx.listener(
                     move |app, _, _, cx| {

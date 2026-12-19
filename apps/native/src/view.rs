@@ -6,7 +6,7 @@ mod response_view;
 use red_request_native::model::{BodyKind, HttpField, path_parameters};
 use reddb_design_system_gpui::{
     Appearance, ButtonStyle, ControlSize, IconName as DsIcon, TextRole,
-    app::{ListRow, ListRowVariant, SidebarPanel, SidebarRailItem, SplitView},
+    app::{ListRow, ListRowSize, ListRowVariant, SidebarPanel, SidebarRailItem, SplitView},
     base::{
         Badge, Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow, IconButton,
         Input as DsInput, InputGroup, InputGroupSize, Navbar, SelectEmphasis, TabItem, Tabs,
@@ -125,6 +125,15 @@ impl Desktop {
             .text(TextRole::Caption)
             .text_color(t.muted)
             .child(text.into())
+    }
+
+    /// A quiet reading: any element (a NumberTicker) in the caption size and muted ink.
+    pub(super) fn reading(&self, content: impl IntoElement) -> Div {
+        let t = self.tones();
+        self.skin
+            .text(TextRole::Caption)
+            .text_color(t.muted)
+            .child(content)
     }
 
     /// An explanatory hint: the caption in the DS hint ink, which the plane picks
@@ -274,13 +283,14 @@ impl Desktop {
                         })),
                 )
         });
-        // The panel body carries the side inset (inset-sm) and the heading its gap
-        // below; the list adds a small lead and the rhythm at the end.
+        // The panel body carries the side inset (inset-sm); the list leads with
+        // inset-md below the heading, Tauri's 38 from eyebrow to first group.
         let mut list = div()
-            .pt(px(t.sp.gap_sm))
+            .pt(px(t.sp.inset_md))
             .pb(px(t.sp.gap_lg))
             .flex()
             .flex_col();
+        let mut list_is_empty = true;
         for (&collection, name) in &self.workspace.data.collections {
             let collapsed = self.collapsed.contains(&collection);
             let count = self
@@ -291,39 +301,50 @@ impl Desktop {
                 .filter(|request| request.collection == Some(collection))
                 .count();
             let owner = cx.entity().downgrade();
+            // Each later group opens with gap-lg above it, Tauri's break between collections.
+            let first_group = list_is_empty;
+            list_is_empty = false;
             list = list.child(
-                ListRow::new(
-                    &self.skin,
-                    SharedString::from(format!("collection-{collection}")),
-                    name.clone(),
-                )
-                .variant(ListRowVariant::Group)
-                .count(count)
-                .expanded(!collapsed)
-                .on_toggle(move |open, _, cx| {
-                    let _ = owner.update(cx, |app, cx| {
-                        if *open {
-                            app.collapsed.remove(&collection);
-                        } else {
-                            app.collapsed.insert(collection);
-                        }
-                        cx.notify();
-                    });
-                })
-                .action(
-                    self.icon_button(
-                        SharedString::from(format!("new-in-{collection}")),
-                        "New request here",
-                        Icon::default().path(ADD_ICON),
-                        false,
-                    )
-                    .tooltip("New request here")
-                    .disabled(locked)
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.collapsed.remove(&collection);
-                        app.add_request(Some(collection), window, cx);
-                    })),
-                ),
+                div()
+                    .when(!first_group, |group| group.pt(px(t.sp.gap_lg)))
+                    .child(
+                        ListRow::new(
+                            &self.skin,
+                            SharedString::from(format!("collection-{collection}")),
+                            name.clone(),
+                        )
+                        .variant(ListRowVariant::Group)
+                        // Sm: Tauri's group line, 18 from the label to the first row.
+                        .size(ListRowSize::Sm)
+                        .count(count)
+                        .expanded(!collapsed)
+                        .on_toggle(move |open, _, cx| {
+                            let _ = owner.update(cx, |app, cx| {
+                                if *open {
+                                    app.collapsed.remove(&collection);
+                                } else {
+                                    app.collapsed.insert(collection);
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .action(
+                            self.icon_button(
+                                SharedString::from(format!("new-in-{collection}")),
+                                "New request here",
+                                Icon::default().path(ADD_ICON),
+                                false,
+                            )
+                            .tooltip("New request here")
+                            .disabled(locked)
+                            .on_click(cx.listener(
+                                move |app, _, window, cx| {
+                                    app.collapsed.remove(&collection);
+                                    app.add_request(Some(collection), window, cx);
+                                },
+                            )),
+                        ),
+                    ),
             );
             if !collapsed {
                 for (&id, request) in &self.workspace.data.requests {

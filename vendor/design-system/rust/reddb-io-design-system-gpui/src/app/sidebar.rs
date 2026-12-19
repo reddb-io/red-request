@@ -20,6 +20,15 @@ enum Face {
     Initials(SharedString),
 }
 
+impl Face {
+    fn map_icon(self, f: impl FnOnce(Icon) -> Icon) -> Self {
+        match self {
+            Self::Icon(icon) => Self::Icon(f(icon)),
+            initials => initials,
+        }
+    }
+}
+
 /// One destination in the application rail.
 pub struct SidebarRailItem {
     id: usize,
@@ -338,7 +347,11 @@ impl SidebarRail {
                     })
                     .when(item.disabled, |item| item.opacity(0.5))
                     .when_some(item.expanded, |el, expanded| el.aria_expanded(expanded))
-                    .child(match item.face {
+                    .child(match item.face.map_icon(|icon| {
+                        // The Spec's `currentGlyph`: `tint` draws the current icon in the
+                        // brand ink, a non-text mark. Initials are copy and keep the tile's ink.
+                        if active { spec.current_glyph.apply_styled(icon, a) } else { icon }
+                    }) {
                         // Tiny draws the icon alone, half as tall as its square tile.
                         Face::Icon(icon) if collapsed || (a.density() == Density::Tiny && !plain) => {
                             icon.with_size(s.icon_size_lg()).into_any_element()
@@ -643,15 +656,13 @@ impl SidebarPanel {
         let title_hidden = self.title_hidden;
         let eyebrow = self.eyebrow;
         // The browser lays the lead's lines out on fractional heights (an 11px
-        // eyebrow is 16.5px tall) and paints what follows on the nearest pixel, a
+        // eyebrow set snug is 13.75px tall) and paints what follows on the nearest pixel, a
         // half rounding up, where GPUI lands a pixel higher. Each line takes the
         // browser's whole pixel, so the lines and the rows below land where the
         // web draws them; the glyphs keep their own line, as the browser sets them.
-        let whole_line = |role: TextRole| px(f32::from(a.text_line_height(role)).round());
-        let title_line = whole_line(match title.type_role {
-            Some(crate::specs::SpecTypeRole::Heading) => TextRole::Heading,
-            _ => a.label_role(),
-        });
+        // The title and eyebrow set snug (the Spec's `leading`), as one block.
+        let whole_line = |line: Option<Pixels>| px(f32::from(line.unwrap_or_default()).round());
+        let title_line = whole_line(title.resolve_line_height(a));
         let actions = self.actions.map(|actions| {
             div().ml_auto().flex().flex_shrink_0().items_center().gap(a.spatial().gap_sm()).child(actions)
         });
@@ -668,7 +679,10 @@ impl SidebarPanel {
                         .children(eyebrow.map(|eyebrow| {
                             spec.eyebrow
                                 .apply(div(), a)
-                                .h(whole_line(TextRole::Eyebrow))
+                                .h(whole_line(spec.eyebrow.resolve_line_height(a)))
+                                // A fractional snug line (13.75px at Tiny) sets its glyph a pixel
+                                // higher in the browser than GPUI's: the glyph takes the whole pixel below.
+                                .line_height(px(f32::from(spec.eyebrow.resolve_line_height(a).unwrap_or_default()).floor()))
                                 .truncate()
                                 .child(eyebrow.to_uppercase())
                         }))

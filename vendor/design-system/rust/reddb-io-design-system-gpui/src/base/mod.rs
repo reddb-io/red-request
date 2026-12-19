@@ -46,7 +46,7 @@ mod snackbar;
 mod stack;
 mod steps;
 #[cfg(test)]
-mod text_layer_tests;
+mod patched_text_layer_tests;
 mod toggle;
 mod typography;
 
@@ -101,7 +101,7 @@ pub use control_group::ControlGroup;
 
 mod input_group;
 mod number_ticker;
-pub use number_ticker::{NumberTicker, NumberTickerFormat, format_ticker_value};
+pub use number_ticker::{NumberTicker, NumberTickerFamily, NumberTickerFormat, format_ticker_value};
 pub use input_group::{InputGroup, InputGroupSize};
 
 pub(crate) mod menu;

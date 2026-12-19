@@ -837,11 +837,8 @@ impl RenderOnce for CodeBlock {
         if self.toolbar {
             // The source last copied: the label reads "Copied" until the code changes, as the web's.
             let copied = window.use_keyed_state((self.id.clone(), "copied"), cx, |_, _| None::<SharedString>);
-            let label = if copied.read(cx).as_ref() == Some(&self.code) {
-                self.copied_label.clone()
-            } else {
-                self.copy_label.clone()
-            };
+            let done = copied.read(cx).as_ref() == Some(&self.code);
+            let label = if done { self.copied_label.clone() } else { self.copy_label.clone() };
             let source = self.code.clone();
             root = root.child(
                 slots
@@ -855,6 +852,8 @@ impl RenderOnce for CodeBlock {
                         Button::new(a, (self.id.clone(), "copy"), label)
                             .variant(ButtonVariant::Secondary)
                             .size(ControlSize::Sm)
+                            // Copied: the Button's check pops in and draws itself, as every copy confirms.
+                            .done(done)
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(source.to_string()));
                                 copied.update(cx, |copied, cx| {

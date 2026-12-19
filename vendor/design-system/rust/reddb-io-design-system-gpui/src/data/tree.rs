@@ -1,7 +1,7 @@
 use crate::{Appearance, TextRole, specs::tree_view as spec};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    App, Context, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
     TestSupportExt, UniformListScrollHandle, Window, div, relative, uniform_list,
 };
@@ -318,9 +318,13 @@ impl Render for TreeView {
                         rows,
                         cx.processor(move |view, range: std::ops::Range<usize>, _, cx| {
                             let a = &view.appearance;
-                            let gap = a.spatial().gap_md();
                             let p = a.palette();
                             let slots = spec::resolve(spec::Props { size: view.size });
+                            // A body line centred on a half pixel lands where Chrome draws it.
+                            let inset = slots
+                                .row
+                                .resolve_min_height(a)
+                                .map(|height| a.centred_line_inset(height, TextRole::Body));
                             range
                                 .map(|index| {
                                     let row = &view.visible[index];
@@ -342,7 +346,9 @@ impl Render for TreeView {
                                             node.aria_expanded(expanded)
                                         })
                                         .when(active, |node| {
-                                            node.aria_active_descendant().bg(p.selected.gpui())
+                                            node.aria_active_descendant()
+                                                .bg(p.selected.gpui())
+                                                .font_weight(FontWeight::MEDIUM)
                                         })
                                         .when(active && focused, |node| {
                                             node.border_l_2()
@@ -353,16 +359,22 @@ impl Render for TreeView {
                                         .overflow_hidden()
                                         .w_full()
                                         .pl(a.spatial().inset_sm() + a.spatial().inset_md() * row.level as f32)
-                                        .child(div().w(gap * 2.).flex_none().child(
-                                            match expanded {
-                                                Some(true) => "▾",
-                                                Some(false) => "▸",
-                                                None => " ",
-                                            },
-                                        ))
+                                        .when_some(inset, |node, inset| node.pt(inset))
+                                        // The web's twisty: one em of the row's type, in muted ink.
                                         .child(
-                                            a.text(TextRole::Caption)
-                                                .font_family(a.mono_family())
+                                            div()
+                                                .w(a.text_size(TextRole::Body))
+                                                .flex_none()
+                                                .text_color(p.muted.gpui())
+                                                .child(match expanded {
+                                                    Some(true) => "▾",
+                                                    Some(false) => "▸",
+                                                    None => "",
+                                                }),
+                                        )
+                                        // The label reads in the row's body role, as on the web.
+                                        .child(
+                                            div()
                                                 .min_w_0()
                                                 .flex_1()
                                                 .truncate()

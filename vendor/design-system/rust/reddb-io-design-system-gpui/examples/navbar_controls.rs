@@ -1,4 +1,5 @@
 use reddb_design_system_gpui::{
+    TextRole,
     automation::Runner,
     base::{Appearance, ButtonStyle, Density, Link, Navbar, Scheme},
     gpui::{
@@ -133,7 +134,8 @@ mod tests {
     #[test]
     fn synced_desktop_mastheads_share_their_height_and_theme_with_or_without_the_mark() {
         let text = gpui::platform::current_platform(true).text_system();
-        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(reddb_design_system_gpui::Assets));
+        let mut app =
+            HeadlessAppContext::with_asset_source(text, Arc::new(reddb_design_system_gpui::Assets));
         let (handle, view) = app.update(|cx| {
             let appearance = Appearance::initialize(cx, Scheme::Light);
             open_window(
@@ -174,10 +176,15 @@ mod tests {
                         products.bounds().size.height,
                         window.find("tools").bounds().size.height
                     );
-                    let target_height = view.read(cx).appearance.spatial().control_height_md().max(px(30.));
+                    // The home is the 30px mark box inside a Link, whose target reaches the
+                    // floor by the same bleed above and below its body line (#1115).
+                    let a = &view.read(cx).appearance;
+                    let bleed = ((a.spatial().target_min() - a.text_line_height(TextRole::Body))
+                        / 2.)
+                        .max(px(0.));
                     assert_eq!(
                         window.find(home.clone()).bounds().size.height,
-                        target_height
+                        px(30.) + bleed * 2.
                     );
                     assert_eq!(window.find(home.clone()).role(), Some(Role::Link));
                     assert_eq!(window.find(identity.clone()).label(), Some("RedDB"));

@@ -5,7 +5,7 @@ use gpui::{
     FontWeight, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, Role,
     SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, TestSupportExt as _,
     Window,
-    base::ElementExt as _,
+    base::{ElementExt as _, LogicalStyledExt as _},
     component::{
         IndexPath, Sizable as _, Size,
         searchable_list::{SearchableListDelegate, SearchableListItem},
@@ -24,6 +24,20 @@ use std::{
 
 /// An empty glyph for the kit's caret slot: the trigger draws its own.
 const NO_CARET: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>"#;
+
+/// The gap the kit's trigger row puts between its value and its icon (`gap_1`).
+const KIT_TRIGGER_GAP: f32 = 4.;
+
+/// The room the kit's icon slot keeps for the caret drawn over it, as its
+/// minimum width and its start margin. The kit forces a custom icon to 12px,
+/// so a trigger that sizes to its value (an InputGroup addon) would otherwise
+/// end 8px short and the caret would sit on the value. The web lays the
+/// trigger out as value, the label's glyph gap, and the caret at the label's
+/// glyph size; the slot and the kit's own gap add up to the same.
+fn caret_slot(appearance: &Appearance) -> (f32, f32) {
+    let glyph = appearance.label_glyph();
+    (glyph.size, (glyph.gap - KIT_TRIGGER_GAP).max(0.))
+}
 
 /// A choice with a stable value and a visible label.
 #[derive(Clone)]
@@ -508,7 +522,13 @@ impl RenderOnce for SelectionField {
             .id(self.field.id.clone())
             // The kit sizes its own chevron by the popup step (14px at Tiny) and
             // in its own glyph; the Design System's caret is drawn over it below.
-            .icon(gpui::component::Icon::default().data(NO_CARET))
+            .icon({
+                let (width, margin) = caret_slot(appearance);
+                gpui::component::Icon::default()
+                    .data(NO_CARET)
+                    .min_w(px(width))
+                    .ms(px(margin), cx)
+            })
             .accessibility_label(self.field.control_label())
             .when_some(self.placeholder, |control, value| {
                 control.placeholder(value)
@@ -559,6 +579,8 @@ impl RenderOnce for SelectionField {
         let focus = (!self.disabled).then(|| self.selection.native.focus_handle(cx));
         let inline = self.inline;
         let frame = div()
+                .id("select-trigger")
+                .test_support()
                 .relative()
                 .h(height)
                 .when(can_clear, |el| {
@@ -587,6 +609,141 @@ impl RenderOnce for SelectionField {
             frame.into_any_element()
         } else {
             self.field.control(focus, frame)
+        }
+    }
+}
+
+#[cfg(test)]
+mod caret_slot_tests {
+    use super::{KIT_TRIGGER_GAP, Select, SelectOption, caret_slot};
+    use crate::{
+        Appearance, Density, Scheme, TextRole, TypeRole as _,
+        base::{Input, InputGroup},
+    };
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, Entity, FontWeight, HeadlessAppContext,
+        InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
+        TestSupportExt as _, Window, WindowBounds, WindowOptions, component::input::InputState,
+        div, open_window, platform, point, px, size, test::TestWindowExt as _,
+    };
+    use std::sync::Arc;
+
+    /// The value, the gap and the caret take the web trigger's room at every
+    /// stop: the label's glyph gap, then the caret at the label's glyph size.
+    #[test]
+    fn reserves_the_web_gap_and_caret() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        app.update(|cx| {
+            let appearance = Appearance::initialize(cx, Scheme::Dark);
+            for density in Density::ALL {
+                let a = appearance.region(Some(density));
+                let glyph = a.label_glyph();
+                let (width, margin) = caret_slot(&a);
+                assert_eq!(width, glyph.size, "{density:?}");
+                assert_eq!(KIT_TRIGGER_GAP + margin, glyph.gap, "{density:?}");
+            }
+        });
+    }
+
+    struct Request {
+        appearance: Appearance,
+        method: Select,
+        url: Entity<InputState>,
+    }
+
+    impl Render for Request {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let a = &self.appearance;
+            a.canvas()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(
+                    div().id("group").test_support().w(px(480.)).child(
+                        InputGroup::new(a, "request", "Request")
+                            .addon(self.method.render(a, "method", "Method"))
+                            .field(Input::new(a, "url", &self.url, "URL")),
+                    ),
+                )
+                // The value alone, in the trigger's role and weight.
+                .child(
+                    div().flex().child(
+                        div()
+                            .id("value")
+                            .test_support()
+                            .font_family(a.sans_family())
+                            .type_role(a, TextRole::Label)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("GET"),
+                    ),
+                )
+        }
+    }
+
+    /// A trigger that sizes to its value (an InputGroup addon, as Red Request's
+    /// method) is as wide as the web's: its edges and inline insets, the value,
+    /// the label's glyph gap and the caret. Before the slot it was 8px short and
+    /// the caret sat on the value.
+    #[test]
+    fn an_addon_trigger_keeps_the_web_room_between_value_and_caret() {
+        for density in [Density::Tiny, Density::Comfortable] {
+            let text = platform::current_platform(true).text_system();
+            let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+            let (handle, a) = app.update(|cx| {
+                let appearance = Appearance::initialize(cx, Scheme::Dark).region(Some(density));
+                let a = appearance.clone();
+                let handle = open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds {
+                            origin: point(px(0.), px(0.)),
+                            size: size(px(600.), px(200.)),
+                        })),
+                        focus: false,
+                        show: false,
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        cx.new(|cx| {
+                            let methods = [
+                                SelectOption::new("GET", "GET"),
+                                SelectOption::new("POST", "POST"),
+                            ];
+                            let method = Select::new(&appearance, methods, window, cx);
+                            method.selection().set_value(Some("GET"), window, cx);
+                            let url = cx.new(|cx| InputState::new(window, cx));
+                            Request {
+                                appearance,
+                                method,
+                                url,
+                            }
+                        })
+                    },
+                )
+                .unwrap()
+                .0;
+                (handle, a)
+            });
+            app.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let value = window.find("value").bounds();
+                let trigger = window.within("group").find("select-trigger").bounds();
+                // The web trigger beside its value (InputGroup example, measured):
+                // a 1px edge and the Select's inline inset (12px Tiny, 16px
+                // Comfortable) on each side, the label's glyph gap and the caret.
+                let inset = if density == Density::Tiny { 12. } else { 16. };
+                let glyph = a.label_glyph();
+                let expected =
+                    f32::from(value.size.width) + 2. * (1. + inset) + glyph.gap + glyph.size;
+                let actual = f32::from(trigger.size.width);
+                assert!(
+                    (actual - expected).abs() < 1.,
+                    "{density:?}: trigger {actual} vs web {expected} ({value:?})"
+                );
+            })
+            .unwrap();
         }
     }
 }

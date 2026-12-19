@@ -144,15 +144,15 @@ fn main() -> std::process::ExitCode {
 mod tests {
     use super::*;
     use reddb_design_system_gpui::gpui::{
-        self, BorderStyle, Bounds, HeadlessAppContext, point,
-        test::TestWindowExt as _,
+        self, BorderStyle, Bounds, HeadlessAppContext, point, test::TestWindowExt as _,
     };
     use std::sync::Arc;
 
     #[test]
     fn disclosure_and_empty_state_offer_recovery_in_every_appearance() {
         let text = gpui::platform::current_platform(true).text_system();
-        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(reddb_design_system_gpui::Assets));
+        let mut app =
+            HeadlessAppContext::with_asset_source(text, Arc::new(reddb_design_system_gpui::Assets));
         let (handle, view) = app.update(|cx| {
             // Measure the settled layout and colours, independent of the entry animation.
             let appearance = Appearance::initialize(cx, Scheme::Light)
@@ -191,9 +191,11 @@ mod tests {
                     let global = trigger_id("unavailable");
                     assert_eq!(window.find(trigger.clone()).expanded(), Some(false));
                     assert_eq!(window.find(global).disabled(), Some(true));
+                    // The web trigger: the sm control height, never under the pointer floor (#1170).
+                    let spatial = view.read(cx).appearance.spatial();
                     assert_eq!(
                         window.find(trigger.clone()).bounds().size.height,
-                        view.read(cx).appearance.spatial().control_height_md()
+                        spatial.control_height_sm().max(spatial.target_min())
                     );
                     assert!(window.try_find("empty-results").is_none());
                     window.click(trigger.clone(), cx);

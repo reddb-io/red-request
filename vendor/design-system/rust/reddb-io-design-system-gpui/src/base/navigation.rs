@@ -1,17 +1,17 @@
 use crate::{Appearance, TextRole, TypeRole as _, specs::tabs as tabs_spec};
 use gpui_kit::{
-    AnyElement, App, Axis, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, Axis, Bounds, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
-    TestSupportExt as _, Window,
+    Pixels, TestSupportExt as _, Window,
     base::{
-        Button, LayoutDirection, LogicalStyledExt as _, Pagination as KitPagination,
+        Button, LogicalStyledExt as _, Pagination as KitPagination,
         PaginationItem, PaginationState, Tab, Tabs as KitTabs,
     },
-    div,
+    canvas, div,
     prelude::FluentBuilder,
-    px, relative,
+    px,
 };
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 type Change<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 
@@ -252,15 +252,27 @@ impl RenderOnce for Tabs {
         let framed = self.leading.is_some() || self.actions.is_some();
         let total = self.items.len();
         // The active edge arrives from the tab it left, on the motion level's
-        // settle spring, as the web indicator slides: offset by the distance in
-        // tabs, measured in the active tab's own size. Calm lands at once.
+        // settle spring, as the web indicator slides: the box it left carried to
+        // the active tab's box by translate and scale, from each tab's box as laid
+        // out last frame. Calm lands at once.
         let active_index = self
             .items
             .iter()
             .position(|item| selected.as_ref() == Some(&item.value))
             .unwrap_or(0);
-        let slide = super::motion::settle_offset(self.id.clone(), active_index, appearance, window, cx);
-        let slide = if horizontal && LayoutDirection::global(cx).is_rtl() { -slide } else { slide };
+        let boxes = window
+            .use_keyed_state((self.id.clone(), "tab-boxes"), cx, |_, _| {
+                Rc::new(RefCell::new(Vec::<Option<Bounds<Pixels>>>::new()))
+            })
+            .read(cx)
+            .clone();
+        let to = boxes.borrow().get(active_index).copied().flatten();
+        let edge_box = super::motion::settle_edge(self.id.clone(), active_index, to, appearance, window, cx);
+        // The drawn box, as insets from the active tab's own: left, top, right, bottom.
+        let insets = to.zip(edge_box).map(|(to, at)| {
+            let (left, top) = (at.origin.x - to.origin.x, at.origin.y - to.origin.y);
+            (left, top, to.size.width - left - at.size.width, to.size.height - top - at.size.height)
+        });
         let list = KitTabs::new(self.id.clone())
             .axis(self.axis)
             .aria_label(self.label);
@@ -307,21 +319,40 @@ impl RenderOnce for Tabs {
                 tab, id.clone(), appearance, disabled, window, cx,
             );
             let tab = nav_control_surface(tab, appearance, item.label.clone(), active, disabled, Some(motion), quiet, accent, None);
+            let measure = {
+                let boxes = boxes.clone();
+                canvas(
+                    move |rect, _, _| {
+                        let mut boxes = boxes.borrow_mut();
+                        if boxes.len() <= index {
+                            boxes.resize(index + 1, None);
+                        }
+                        boxes[index] = Some(rect);
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full()
+            };
             list = list.child(
                 slots
                     .trigger
                     .apply_styled(tab, appearance)
                     .h(trigger_height)
                     .when(horizontal && !quiet, |tab| tab.rounded_b(px(0.)).mb(px(-1.)))
+                    .child(measure)
                     .when(active && !quiet, |tab| {
                         let edge = if horizontal {
-                            underline(appearance).left(relative(slide)).right(relative(-slide))
+                            underline(appearance).when_some(insets, |edge, (left, _, right, _)| {
+                                edge.left(left).right(right)
+                            })
                         } else {
                             div()
                                 .absolute()
                                 .inset_e(px(0.), cx)
-                                .top(relative(slide))
-                                .bottom(relative(-slide))
+                                .top_0()
+                                .bottom_0()
+                                .when_some(insets, |edge, (_, top, _, bottom)| edge.top(top).bottom(bottom))
                                 .w(px(2.))
                                 .bg(appearance.palette().ink.gpui())
                         };

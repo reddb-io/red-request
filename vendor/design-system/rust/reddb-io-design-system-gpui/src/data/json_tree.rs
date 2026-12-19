@@ -1,10 +1,8 @@
 use super::{TreeNode, TreeView, TreeViewSize};
-use crate::{Appearance, TextRole};
+use crate::Appearance;
 use gpui_kit::{
     App, AppContext, Context, ElementId, Entity, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement,
-    Role, SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window,
-    div,
+    ParentElement, SharedString, Styled, Subscription, Window, div,
 };
 use serde_json::Value;
 use std::{collections::BTreeSet, error::Error, fmt, sync::Arc};
@@ -41,10 +39,11 @@ pub enum JsonTreeEvent {
     ExpandedChange(Vec<SharedString>),
 }
 
-/// A read-only JSON inspector built on the shared keyboard TreeView.
+/// A read-only JSON inspector built on the shared keyboard TreeView, drawn as the
+/// web draws it: an object's or array's entries are the top-level rows, a value
+/// reads `key: value` on its row, and the tree starts collapsed.
 pub struct JsonTree {
     id: ElementId,
-    appearance: Appearance,
     tree: Entity<TreeView>,
     pointers: Vec<SharedString>,
     paths: Vec<SharedString>,
@@ -64,15 +63,14 @@ impl JsonTree {
         cx: &mut App,
     ) -> Result<Entity<Self>, JsonTreeError> {
         let mut pointers = Vec::new();
-        let root = build_node("$".into(), String::new(), value, 0, &mut pointers)?;
+        let roots = build_roots(value, &mut pointers)?;
         let paths = pointers.iter().map(|pointer| dotted_path(pointer)).collect();
         let id = id.into();
         let tree_id = ElementId::NamedChild(Arc::new(id.clone()), "nodes".into());
         Ok(cx.new(|cx| {
             let tree = cx.new(|cx| {
-                TreeView::new(tree_id, label, "", appearance.clone(), vec![root], cx)
+                TreeView::new(tree_id, label, "", appearance.clone(), roots, cx)
                     .size(TreeViewSize::TwoXs)
-                    .initially_expand([0])
             });
             let observer = cx.observe(&tree, |this: &mut Self, tree, cx| {
                 let (selected, expanded) = {
@@ -93,18 +91,17 @@ impl JsonTree {
             });
             Self {
                 id,
-                appearance,
                 tree,
                 pointers,
                 paths,
                 selected: None,
-                expanded: BTreeSet::from([0]),
+                expanded: BTreeSet::new(),
                 _observer: observer,
             }
         }))
     }
 
-    /// The selected JSON Pointer. The root is the empty pointer.
+    /// The selected JSON Pointer. A scalar root is the empty pointer.
     pub fn selected_pointer(&self, cx: &App) -> Option<&str> {
         Some(self.pointers.get(self.tree.read(cx).selected()?)?.as_str())
     }
@@ -114,59 +111,49 @@ impl JsonTree {
         Some(self.paths.get(self.tree.read(cx).selected()?)?.as_str())
     }
 
-    /// The dotted paths of the nodes held open, as Web `expanded` lists them. The
-    /// root object or array is always open on the web, so it is not listed.
+    /// The dotted paths of the nodes held open, as Web `expanded` lists them.
     pub fn expanded(&self) -> Vec<SharedString> {
         self.expanded
             .iter()
-            .filter(|&&id| id != 0)
             .filter_map(|&id| self.paths.get(id).cloned())
             .collect()
     }
 }
 
 impl gpui_kit::Render for JsonTree {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let a = &self.appearance;
-        let pointer = self
-            .selected_pointer(cx)
-            .filter(|path| !path.is_empty())
-            .unwrap_or("$");
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .id(self.id.clone())
             .size_full()
             .min_h_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(self.tree.clone()),
-            )
-            .child(
-                div()
-                    .id("json-pointer")
-                    .test_support()
-                    .role(Role::Status)
-                    .aria_label(pointer.to_owned())
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(a.palette().border.gpui())
-                    .p(a.spatial().gap_md())
-                    .child(
-                        a.text(TextRole::Caption)
-                            .font_family(a.mono_family())
-                            .truncate()
-                            .child(pointer.to_owned()),
-                    ),
-            )
+            .overflow_hidden()
+            .child(self.tree.clone())
     }
 }
 
+/// The tree's top-level rows, as the web's `buildJsonTree` makes them: an object's
+/// or array's entries, or one `$` row for a scalar.
+fn build_roots(value: &Value, pointers: &mut Vec<SharedString>) -> Result<Vec<TreeNode>, JsonTreeError> {
+    match value {
+        Value::Object(entries) => entries
+            .iter()
+            .map(|(key, value)| build_node(key.clone().into(), child_pointer("", key), value, 1, pointers))
+            .collect(),
+        Value::Array(entries) => entries
+            .iter()
+            .enumerate()
+            .map(|(index, value)| build_node(index.to_string().into(), format!("/{index}"), value, 1, pointers))
+            .collect(),
+        _ => Ok(vec![build_node("$".into(), String::new(), value, 0, pointers)?]),
+    }
+}
+
+fn child_pointer(parent: &str, key: &str) -> String {
+    format!("{parent}/{}", key.replace('~', "~0").replace('/', "~1"))
+}
+
 fn build_node(
-    label: SharedString,
+    key: SharedString,
     pointer: String,
     value: &Value,
     depth: usize,
@@ -180,42 +167,27 @@ fn build_node(
         return Err(JsonTreeError::NodeLimit);
     }
     pointers.push(pointer.clone().into());
-    let node = TreeNode::new(id, label);
     Ok(match value {
         Value::Object(entries) => {
             let children = entries
                 .iter()
                 .map(|(key, value)| {
-                    let key_pointer = key.replace('~', "~0").replace('/', "~1");
-                    build_node(
-                        key.clone().into(),
-                        format!("{pointer}/{key_pointer}"),
-                        value,
-                        depth + 1,
-                        pointers,
-                    )
+                    build_node(key.clone().into(), child_pointer(&pointer, key), value, depth + 1, pointers)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            node.detail(format!("{{{}}}", entries.len()))
-                .children(children)
+            TreeNode::new(id, key).children(children)
         }
         Value::Array(entries) => {
             let children = entries
                 .iter()
                 .enumerate()
                 .map(|(index, value)| {
-                    build_node(
-                        index.to_string().into(),
-                        format!("{pointer}/{index}"),
-                        value,
-                        depth + 1,
-                        pointers,
-                    )
+                    build_node(index.to_string().into(), format!("{pointer}/{index}"), value, depth + 1, pointers)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            node.detail(format!("[{}]", entries.len()))
-                .children(children)
+            TreeNode::new(id, key).children(children)
         }
+        // A value reads on its row as the web writes it: `key: <JSON>`.
         Value::String(text) => {
             let mut chars = text.chars();
             let preview: String = chars.by_ref().take(PREVIEW_CHARS).collect();
@@ -223,9 +195,9 @@ fn build_node(
             if chars.next().is_some() {
                 display.insert(display.len() - 1, '…');
             }
-            node.detail(display)
+            TreeNode::new(id, format!("{key}: {display}"))
         }
-        _ => node.detail(value.to_string()),
+        _ => TreeNode::new(id, format!("{key}: {value}")),
     })
 }
 
@@ -248,20 +220,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pointer_escapes_object_keys_and_retains_array_indices() {
+    fn rows_read_as_the_web_writes_them_and_keep_their_pointers() {
         let value = serde_json::json!({ "a/~.b": [true, null] });
         let mut pointers = Vec::new();
-        let root = build_node("$".into(), String::new(), &value, 0, &mut pointers).unwrap();
-        assert_eq!(root.children[0].children[1].detail.as_deref(), Some("null"));
+        let roots = build_roots(&value, &mut pointers).unwrap();
+        // The object's entries are the top-level rows; a value reads `key: value`.
+        assert_eq!(roots[0].label.as_ref(), "a/~.b");
+        assert_eq!(roots[0].children[1].label.as_ref(), "1: null");
         assert_eq!(
             pointers
                 .iter()
                 .map(SharedString::as_str)
                 .collect::<Vec<_>>(),
-            ["", "/a~1~0.b", "/a~1~0.b/0", "/a~1~0.b/1"]
+            ["/a~1~0.b", "/a~1~0.b/0", "/a~1~0.b/1"]
         );
-        // Events name nodes the way the web does: dotted, unescaped, `$` for the root.
+        // Events name nodes the way the web does: dotted, unescaped, `$` for a scalar root.
         assert_eq!(dotted_path("/a~1~0.b/1").as_ref(), "a/~.b.1");
+        let scalar = build_roots(&serde_json::json!(3), &mut Vec::new()).unwrap();
+        assert_eq!(scalar[0].label.as_ref(), "$: 3");
         assert_eq!(dotted_path("").as_ref(), "$");
     }
 }

@@ -1,5 +1,10 @@
 //! Pins the patched GPUI text layer (`patches/README.md`) to what Blink draws,
 //! with the crate's own Space Grotesk faces and the platform's text system.
+//!
+//! These hold only on the patched layer, which a build opts into from its root
+//! manifest: native/gpui's own, and a synced crate's through the Producer's
+//! `appendGpuiTestManifest` (scripts/producer/src/gpui-test-manifest.ts). On
+//! the unpatched layer the baseline is GPUI's unrounded one, and they fail.
 
 use gpui_kit::{Font, FontWeight, HeadlessAppContext, font, platform, px};
 use std::sync::Arc;
@@ -22,7 +27,7 @@ fn app() -> HeadlessAppContext {
 }
 
 #[test]
-fn a_12px_line_puts_its_baseline_where_blink_does() {
+fn with_the_patch_a_12px_line_puts_its_baseline_where_blink_does() {
     let mut app = app();
     app.update(|cx| {
         let text = cx.text_system();

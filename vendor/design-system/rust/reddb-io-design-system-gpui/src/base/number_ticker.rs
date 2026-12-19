@@ -19,6 +19,16 @@ pub enum NumberTickerFormat {
     Bytes,
 }
 
+/// Which family a [`NumberTicker`] sets its figures in, like Web `family`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum NumberTickerFamily {
+    /// The code family.
+    #[default]
+    Code,
+    /// The surrounding text's family, as in a sans response line ("3 ms · 813 B").
+    Inherit,
+}
+
 const BYTE_UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
 
 /// Writes a NumberTicker's number, the same on every frame of a count and as the web's
@@ -64,8 +74,9 @@ pub fn format_ticker_value(value: f64, format: NumberTickerFormat) -> SharedStri
     }
 }
 
-/// A number inside a line of text — a row count, a response time, a size — set in the
-/// code family with tabular figures, so it keeps its width while it counts. Each new
+/// A number inside a line of text — a row count, a response time, a size — set with
+/// tabular figures (the font's `tnum`), in the code family or the surrounding text's,
+/// so it keeps its width while it counts. Each new
 /// value is counted toward from the one on screen on the settle spring, keeping its
 /// speed when the value moves mid-count; calm and reduced motion show it at once.
 /// Assistive technology reads the final value. It takes the size and ink of the line
@@ -76,17 +87,31 @@ pub struct NumberTicker {
     id: ElementId,
     value: f64,
     format: NumberTickerFormat,
+    family: NumberTickerFamily,
 }
 
 impl NumberTicker {
     /// `id` keeps the count across frames: give each reading its own.
     pub fn new(appearance: &Appearance, id: impl Into<ElementId>, value: f64) -> Self {
-        Self { appearance: appearance.clone(), id: id.into(), value, format: NumberTickerFormat::Count }
+        Self {
+            appearance: appearance.clone(),
+            id: id.into(),
+            value,
+            format: NumberTickerFormat::Count,
+            family: NumberTickerFamily::Code,
+        }
     }
 
     /// How the number is written. Defaults to [`NumberTickerFormat::Count`].
     pub fn format(mut self, format: NumberTickerFormat) -> Self {
         self.format = format;
+        self
+    }
+
+    /// Which family the figures are set in. Defaults to [`NumberTickerFamily::Code`]; both
+    /// keep tabular figures.
+    pub fn family(mut self, family: NumberTickerFamily) -> Self {
+        self.family = family;
         self
     }
 }
@@ -96,7 +121,13 @@ impl RenderOnce for NumberTicker {
         // The host's reduced motion is read now, so the count jumps where it should.
         let a = &self.appearance.for_app(cx);
         let shown = super::motion::count_toward(self.id.clone(), self.value, a, window, cx);
-        let spec = crate::specs::number_ticker::resolve(crate::specs::number_ticker::Props {});
+        use crate::specs::number_ticker::{Family, Props, resolve};
+        let spec = resolve(Props {
+            family: match self.family {
+                NumberTickerFamily::Code => Family::Code,
+                NumberTickerFamily::Inherit => Family::Inherit,
+            },
+        });
         spec.root
             .apply(div(), a)
             .flex_none()
@@ -135,7 +166,7 @@ mod tests {
 
 #[cfg(test)]
 mod layout_tests {
-    use super::{NumberTicker, NumberTickerFormat};
+    use super::{NumberTicker, NumberTickerFamily, NumberTickerFormat};
     use crate::{Appearance, Scheme};
     use gpui_kit::{
         AppContext as _, Bounds, Context, HeadlessAppContext, IntoElement, ParentElement as _, Render,
@@ -154,6 +185,9 @@ mod layout_tests {
         ("ms-4", 407.0, NumberTickerFormat::Duration),
     ];
 
+    // The same readings in the surrounding sans: ids paired with SAME_LENGTH's.
+    const IN_SANS: [&str; 6] = ["sans-count-1", "sans-count-8", "sans-count-4", "sans-ms-1", "sans-ms-8", "sans-ms-4"];
+
     struct Frame {
         appearance: Appearance,
     }
@@ -161,9 +195,17 @@ mod layout_tests {
     impl Render for Frame {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let a = &self.appearance;
-            a.canvas().size_full().flex().flex_col().items_start().children(
-                SAME_LENGTH.map(|(id, value, format)| div().child(NumberTicker::new(a, id, value).format(format))),
-            )
+            a.canvas()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                .children(SAME_LENGTH.map(|(id, value, format)| div().child(NumberTicker::new(a, id, value).format(format))))
+                .children(SAME_LENGTH.iter().zip(IN_SANS).map(|((_, value, format), id)| {
+                    div().font_family(a.sans_family()).child(
+                        NumberTicker::new(a, id, *value).format(*format).family(NumberTickerFamily::Inherit),
+                    )
+                }))
         }
     }
 
@@ -196,7 +238,28 @@ mod layout_tests {
             assert_eq!(width("count-1"), width("count-4"));
             assert_eq!(width("ms-1"), width("ms-8"));
             assert_eq!(width("ms-1"), width("ms-4"));
+            // Inherited into sans, the font's tabular figures keep one width per length too.
+            assert_eq!(width("sans-count-1"), width("sans-count-8"));
+            assert_eq!(width("sans-count-1"), width("sans-count-4"));
+            assert_eq!(width("sans-ms-1"), width("sans-ms-8"));
+            assert_eq!(width("sans-ms-1"), width("sans-ms-4"));
         })
         .unwrap();
+    }
+
+    // The headless text system measures every family alike, so the family is held at
+    // the Spec: Code sets the code family, Inherit leaves the surrounding one, and both
+    // keep tabular figures.
+    #[test]
+    fn inherit_leaves_the_family_and_keeps_tabular_figures() {
+        use crate::specs::number_ticker::{Family, Props, resolve};
+        use crate::specs::{SpecFamily, SpecNumeric};
+        let code = resolve(Props { family: Family::Code }).root;
+        let inherit = resolve(Props { family: Family::Inherit }).root;
+        assert_eq!(code.family, Some(SpecFamily::Code));
+        assert_eq!(inherit.family, None);
+        assert_eq!(code.numeric, Some(SpecNumeric::Tabular));
+        assert_eq!(inherit.numeric, Some(SpecNumeric::Tabular));
+        assert_eq!(NumberTickerFamily::default(), NumberTickerFamily::Code);
     }
 }

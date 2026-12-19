@@ -368,8 +368,8 @@ impl Table {
         let numbered = self.numbered;
         let number_width = px(NUMBER_WIDTH);
         let column_count = self.columns.len() + usize::from(numbered);
-        // The Spec's divider-faint colour: the web's muted rule (ink at 8%) at 60%.
-        let faint = palette.border_muted().gpui().opacity(0.6);
+        // The web's muted rule (ink at 8%): already translucent, so it takes no opacity on top.
+        let rule = palette.border_muted().gpui();
         let grid_lines = self.dividers == TableDividers::Grid;
         let navigation = navigation.map(Rc::new);
         let grid = navigation.clone();
@@ -420,7 +420,7 @@ impl Table {
                     }
                 })
                 .when(grid_lines && index + 1 < column_count, |cell| {
-                    cell.border_r_1().border_color(faint)
+                    cell.border_r_1().border_color(rule)
                 })
                 .when(tips && !end && index >= usize::from(numbered), |cell| {
                     let tip = label.clone();
