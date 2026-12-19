@@ -86,10 +86,15 @@ pub(super) enum Marks {
     Traces {
         traces: Vec<Trace>,
         area_baseline: Option<f32>,
+        /// The fill's opacity under the line, when `area_baseline` is set.
+        area_opacity: f32,
         curve: ChartCurve,
     },
     Bars {
-        contiguous: bool,
+        /// Each column's share of its slot: 1 makes the columns touch.
+        width: f32,
+        /// Insets the columns 2px from the drawing's edges, like the traces.
+        inset: bool,
         values: Vec<Option<f32>>,
         baseline: f32,
         color: Hsla,
@@ -125,6 +130,7 @@ pub(super) fn drawing(
                 Marks::Traces {
                     traces,
                     area_baseline,
+                    area_opacity,
                     curve,
                 } => {
                     let plot = bounds.inset(
@@ -145,6 +151,7 @@ pub(super) fn drawing(
                                 points,
                                 area_baseline.map(|y| project(plot, 0., y).y),
                                 trace.color,
+                                area_opacity,
                                 trace.shape.unwrap_or(curve),
                                 trace.dashed,
                             );
@@ -152,13 +159,23 @@ pub(super) fn drawing(
                     }
                 }
                 Marks::Bars {
-                    contiguous,
+                    width,
+                    inset,
                     values,
                     baseline,
                     color,
                 } => {
+                    let bounds = if inset {
+                        bounds.inset(
+                            px(2.)
+                                .min(bounds.size.width / 2.)
+                                .min(bounds.size.height / 2.),
+                        )
+                    } else {
+                        bounds
+                    };
                     let slot = bounds.size.width / values.len().max(1) as f32;
-                    let width = if contiguous { slot } else { slot * 0.65 };
+                    let width = slot * width;
                     let zero = project(bounds, 0., baseline).y;
                     if grid && baseline > 0. && baseline < 1. {
                         window.paint_quad(fill(
@@ -204,6 +221,7 @@ fn paint_trace(
     mut points: impl Iterator<Item = Point<Pixels>>,
     baseline: Option<Pixels>,
     color: Hsla,
+    area_opacity: f32,
     curve: ChartCurve,
     dashed: bool,
 ) {
@@ -256,7 +274,7 @@ fn paint_trace(
         area.line_to(point(last.x, y));
         area.close();
         if let Ok(path) = area.build() {
-            window.paint_path(path, color.opacity(0.18));
+            window.paint_path(path, color.opacity(area_opacity));
         }
     }
     if let Ok(path) = line.build() {

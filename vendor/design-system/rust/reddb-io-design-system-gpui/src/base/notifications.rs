@@ -1,7 +1,7 @@
 use super::{Button, ButtonVariant, SnackbarPosition, Tone, feedback, typography::Text};
-use crate::{Appearance, ControlSize, TextRole};
+use crate::{Appearance, ControlSize, TextRole, specs::notification as notification_spec};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, px,
 };
@@ -66,64 +66,57 @@ impl RenderOnce for Notification {
 impl Notification {
     fn render_on_plane(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance.for_app(cx);
-        let s = a.spatial();
+        // One card, as the web's: the Spec owns its geometry and type roles,
+        // Alert's `md` frame, and the tone colours it as Alert does. A neutral
+        // card is ink on the muted surface with a transparent edge.
+        let slots = notification_spec::resolve(notification_spec::Props {});
         let c = feedback::colors(a, self.tone);
-        // Alert's colours, as the web Notification is an Alert: a neutral one
-        // is ink on the muted surface with a transparent edge.
-        let bg = c.surface;
-        let border = if matches!(self.tone, Tone::Neutral) {
-            gpui_kit::transparent_black()
-        } else {
-            c.border.gpui()
-        };
+        let neutral = matches!(self.tone, Tone::Neutral);
+        let ink = c.foreground.gpui();
+        // A description takes the tone's foreground on a toned card, never
+        // neutral grey on a coloured ground, and `ink-muted` on the neutral one.
+        let quiet = if neutral { a.palette().muted.gpui() } else { ink };
 
-        let mut copy = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(s.gap_sm())
-            .child(
-                a.text(TextRole::Body)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(c.foreground.gpui())
-                    .child(self.title.clone()),
-            );
-        if let Some(desc) = self.description {
-            copy = copy.child(Text::new(a, desc).role(TextRole::Caption).muted(true));
-        }
-
-        let mut row = div()
-            .id(self.id.clone())
+        // The copy is the announcement; the dismiss control sits beside it,
+        // outside, so it is never announced.
+        let mut copy = slots
+            .copy
+            .apply(div(), a)
+            .id((self.id.clone(), "announcement"))
             .test_support()
             .role(if matches!(self.tone, Tone::Danger) {
                 Role::Alert
             } else {
                 Role::Status
             })
-            .aria_label(self.title)
-            .w_full()
-            .min_w_0()
-            .p(s.inset_md())
-            .rounded(a.panel_radius())
-            .border_1()
-            .border_color(border)
-            .bg(bg.gpui())
-            .flex()
-            .flex_row()
-            .items_start()
-            .gap(s.gap_md())
+            .aria_label(self.title.clone())
+            .child(slots.title.apply_text(div(), a).text_color(ink).child(self.title));
+        if let Some(desc) = self.description {
+            copy = copy.child(slots.description.apply_text(div(), a).text_color(quiet).child(desc));
+        }
+
+        let mut card = slots
+            .root
+            .apply(div(), a)
+            .id(self.id.clone())
+            .test_support()
+            // At most the `sm` container wide, as the web's `max-w-sm`.
+            .max_w(a.container(crate::ContainerStep::Sm))
+            .bg(c.surface.gpui())
+            .border_color(if neutral { gpui_kit::transparent_black() } else { c.border.gpui() })
             .child(copy);
 
         if let Some(dismiss) = self.on_dismiss {
-            row = row.child(
-                Button::new(a, (self.id.clone(), "dismiss"), "Dismiss")
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .on_click(move |ev, win, cx| dismiss(ev, win, cx)),
+            card = card.child(
+                slots.dismiss.apply(div(), a).child(
+                    Button::new(a, (self.id.clone(), "dismiss"), "Dismiss")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .on_click(move |ev, win, cx| dismiss(ev, win, cx)),
+                ),
             );
         }
-        super::motion::slide_reveal(row, (self.id, "enter"), a, px(0.), px(10.))
+        super::motion::slide_reveal(card, (self.id, "enter"), a, px(0.), px(10.))
     }
 }
 
@@ -308,5 +301,27 @@ impl AlertDialog {
                     .child(cancel_btn)
                     .child(confirm_btn),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::specs::{SpecAlign, SpecGap, SpecPadding, SpecRadius, SpecTypeRole, notification as notification_spec};
+
+    /// One card on Alert's `md` frame, as the web's: `inset-md` across, `inset-sm`
+    /// down, radius `md`, the dismiss control top-aligned beside the copy, and a
+    /// caption-size description under a body title.
+    #[test]
+    fn a_notification_is_one_card_on_alerts_md_frame() {
+        let slots = notification_spec::resolve(notification_spec::Props {});
+        assert_eq!(slots.root.padding_x, Some(SpecPadding::Md));
+        assert_eq!(slots.root.padding_y, Some(SpecPadding::Sm));
+        assert_eq!(slots.root.radius, Some(SpecRadius::Md));
+        assert_eq!(slots.root.align, Some(SpecAlign::Start));
+        assert_eq!(slots.root.gap, Some(SpecGap::Md));
+        assert_eq!(slots.copy.grow, Some(true));
+        assert_eq!(slots.dismiss.shrink, Some(false));
+        assert_eq!(slots.title.type_role, Some(SpecTypeRole::Body));
+        assert_eq!(slots.description.type_role, Some(SpecTypeRole::Caption));
     }
 }

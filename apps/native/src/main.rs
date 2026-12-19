@@ -1016,6 +1016,13 @@ fn method_options(custom: Option<&str>) -> Vec<SelectOption> {
         .iter()
         .copied()
         .chain(custom)
-        .map(|method| SelectOption::new(method.to_owned(), method.to_owned()))
+        .map(|method| {
+            let option = SelectOption::new(method.to_owned(), method.to_owned());
+            // The DS tints the value and rows with the method-pill mapping.
+            match tones::method_series(method) {
+                Some(series) => option.series(series),
+                None => option,
+            }
+        })
         .collect()
 }

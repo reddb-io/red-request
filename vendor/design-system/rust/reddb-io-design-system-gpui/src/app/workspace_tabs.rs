@@ -3,7 +3,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Pixels, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    TestSupportExt, Window, div, px, transparent_black,
+    TestSupportExt, Window, div, px,
 };
 use std::{collections::HashMap, rc::Rc};
 
@@ -39,21 +39,60 @@ pub enum WorkspaceTabEvent {
 }
 
 /// Controlled document tabs with keyboard navigation and a separate close target.
+///
+/// The strip is the web's document tab row: each tab is its label between
+/// `inset_sm` on every side over a 2px rail, so the row is a body line plus
+/// those insets ([`Self::height`]). The accessible copy defaults to the web's
+/// English; set [`Self::close_label`], [`Self::dirty_label`] and
+/// [`Self::busy_label`] for another language.
 pub struct WorkspaceTabs {
     id: ElementId,
     label: SharedString,
+    close_label: SharedString,
+    dirty_label: SharedString,
+    busy_label: SharedString,
     focus: HashMap<usize, FocusHandle>,
     scroll: ScrollHandle,
 }
+
+/// The selection rail under each tab, the web's `border-b-2`.
+const RAIL: f32 = 2.;
 
 impl WorkspaceTabs {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
+            close_label: "Close".into(),
+            dirty_label: "Unsaved changes".into(),
+            busy_label: "Running".into(),
             focus: HashMap::new(),
             scroll: ScrollHandle::new(),
         }
+    }
+
+    /// The close target's accessible name, before the document's label: `Close Draft`.
+    pub fn close_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.close_label = label.into();
+        self
+    }
+
+    /// How a document with unsaved changes is described: `Unsaved changes`.
+    pub fn dirty_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.dirty_label = label.into();
+        self
+    }
+
+    /// The word for a running document, shown beside its label and read with it: `Running`.
+    pub fn busy_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.busy_label = label.into();
+        self
+    }
+
+    /// The web's tab row height: a body line between `inset_sm` above and
+    /// below, over the 2px rail. The host's rule under the row is not in it.
+    pub fn height(a: &Appearance) -> Pixels {
+        a.text_line_height(TextRole::Body) + a.spatial().inset_sm() * 2. + px(RAIL)
     }
 
     /// Restores focus to an existing document after the owner removes a tab.
@@ -93,7 +132,10 @@ impl WorkspaceTabs {
             .or_else(|| enabled.first().map(|(_, id, _)| *id));
         let on_event = Rc::new(on_event);
         let p = a.palette();
+        let s = a.spatial();
         let focus_color = a.workspace_colors().focus.gpui();
+        // The web's `rounded-t-sm`.
+        let corner = px(2.);
         let rows = items
             .iter()
             .enumerate()
@@ -101,27 +143,43 @@ impl WorkspaceTabs {
                 let id = item.id;
                 let label = item.label.clone();
                 let active = selected == Some(id);
-                let mut description = String::new();
-                if item.dirty {
-                    description.push_str("Alterações pendentes");
-                }
-                if item.busy {
-                    if item.dirty {
-                        description.push_str(" · ");
-                    }
-                    description.push_str("Em execução");
-                }
+                // Read as the web's: the busy word joins the name, and the
+                // status line describes the tab.
+                let name: SharedString = if item.busy {
+                    format!("{label}, {}", self.busy_label).into()
+                } else {
+                    label.clone()
+                };
+                let description = [
+                    item.dirty.then(|| self.dirty_label.clone()),
+                    item.busy.then(|| self.busy_label.clone()),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(", ");
+                // What the eye reads beside the label: a dot for unsaved
+                // changes and the busy word.
+                let status = match (item.dirty, item.busy) {
+                    (true, true) => Some(format!("• {}", self.busy_label)),
+                    (true, false) => Some("•".to_string()),
+                    (false, true) => Some(self.busy_label.to_string()),
+                    (false, false) => None,
+                };
                 let select = on_event.clone();
                 let close = on_event.clone();
                 let keys = on_event.clone();
                 let enabled = enabled.clone();
                 let scroll = self.scroll.clone();
                 let closable = item.closable && !item.disabled;
+                // The trigger: the label and its status between `inset_sm` on
+                // every side, the web's `max-w` of eight controls and `min-w`
+                // of a touch target.
                 let tab = div()
                     .id(("workspace-tab", id))
                     .test_support()
                     .role(Role::Tab)
-                    .aria_label(label.clone())
+                    .aria_label(name)
                     .aria_selected(active)
                     .aria_position_in_set(index + 1)
                     .aria_size_of_set(items.len())
@@ -129,26 +187,35 @@ impl WorkspaceTabs {
                     .when(!description.is_empty(), |tab| {
                         tab.aria_description(description)
                     })
-                    .when(item.disabled, |tab| tab.opacity(0.55))
-                    .min_w_0()
+                    .min_w(s.target_min())
+                    .max_w(s.control_height_md() * 8.)
                     .h_full()
                     .flex()
                     .items_center()
-                    .pl(a.spatial().inset_md())
-                    .pr(a.spatial().gap_md())
+                    .gap(s.gap_sm())
+                    .p(s.inset_sm())
+                    .rounded_tl(corner)
+                    .when(!closable, |tab| tab.rounded_tr(corner))
+                    .when(!active && !item.disabled, |tab| {
+                        tab.hover(|style| style.bg(p.hover.gpui()))
+                    })
                     .focus_visible(|style| style.bg(focus_color.opacity(0.16)))
                     .child(
-                        a.text(TextRole::Caption)
-                            .font_family(a.mono_family())
-                            .font_weight(if active {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .max_w(px(220.))
+                        a.text(TextRole::Body)
+                            .text_color(p.ink.gpui())
+                            .when(active, |label| label.font_weight(FontWeight::MEDIUM))
+                            .min_w_0()
                             .truncate()
                             .child(label.clone()),
                     )
+                    .when_some(status, |tab, status| {
+                        tab.child(
+                            a.text(TextRole::Caption)
+                                .text_color(p.muted.gpui())
+                                .flex_none()
+                                .child(status),
+                        )
+                    })
                     .when_some(self.focus.get(&id), |tab, focus| {
                         let click_focus = focus.clone();
                         let tactile = a.motion_spec().press_scale < 0.999;
@@ -185,51 +252,63 @@ impl WorkspaceTabs {
                                 keys(WorkspaceTabEvent::Select(*id), window, cx);
                             })
                     });
+                // One tab and its close cell share the selected fill, the
+                // divider on their end and the rail under them. The rail is
+                // its own bar: GPUI has one border colour for every side.
                 div()
+                    .relative()
                     .flex()
                     .flex_none()
-                    .items_center()
                     .h_full()
+                    .pb(px(RAIL))
                     .border_r_1()
                     .border_color(p.border.gpui())
-                    .border_b_2()
-                    .border_color(if active {
-                        p.ink.gpui()
-                    } else {
-                        transparent_black()
-                    })
+                    .rounded_tl(corner)
+                    .when(!closable, |item| item.rounded_tr(corner))
                     .when(active, |item| item.bg(p.selected.gpui()))
+                    .when(item.disabled, |item| item.opacity(0.5))
                     .child(tab)
-                    .when(item.dirty, |item| {
-                        item.child(a.text(TextRole::Caption).child("•"))
-                    })
-                    .when(item.busy, |item| {
-                        item.child(a.text(TextRole::Caption).child("…"))
-                    })
                     .when(closable, |tab| {
+                        // The web's close cell: a ghost `sm` Button, a control
+                        // tall and at least a touch target wide.
                         tab.child(
-                            div()
-                                .id(("workspace-close", id))
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label(format!("Fechar {label}"))
-                                .focusable()
-                                .tab_stop(false)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(a.spatial().control_height_md())
-                                .rounded(a.radius())
-                                .cursor_pointer()
-                                .hover(|style| style.bg(p.hover.gpui()))
-                                .on_click(move |_, window, cx| {
-                                    close(WorkspaceTabEvent::Close(id), window, cx)
-                                })
-                                .child(
-                                    a.text(TextRole::Body).text_color(p.muted.gpui()).child("×"),
-                                ),
+                            div().flex().items_center().child(
+                                div()
+                                    .id(("workspace-close", id))
+                                    .test_support()
+                                    .role(Role::Button)
+                                    .aria_label(format!("{} {label}", self.close_label))
+                                    .focusable()
+                                    .tab_stop(false)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .h(s.control_height_sm())
+                                    .w(s.control_height_sm().max(s.target_min()))
+                                    .rounded(a.radius())
+                                    .cursor_pointer()
+                                    .text_color(p.muted.gpui())
+                                    .hover(|style| style.bg(p.hover.gpui()).text_color(p.ink.gpui()))
+                                    .on_click(move |_, window, cx| {
+                                        close(WorkspaceTabEvent::Close(id), window, cx)
+                                    })
+                                    .child(
+                                        a.text(TextRole::Caption)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("×"),
+                                    ),
+                            ),
                         )
                     })
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(RAIL))
+                            .when(active, |rail| rail.bg(p.ink.gpui())),
+                    )
             })
             .collect::<Vec<_>>();
         div()
@@ -246,5 +325,76 @@ impl WorkspaceTabs {
             .overflow_x_scroll()
             .children(rows)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Scheme;
+    use gpui_kit::{AppContext as _, Context, HeadlessAppContext, Render, WindowOptions, open_window, platform};
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use std::sync::Arc;
+
+    /// Two strips of one unsaved, running "Draft": the defaults, and a host's own copy.
+    struct Strips {
+        appearance: Appearance,
+        english: WorkspaceTabs,
+        host: WorkspaceTabs,
+    }
+
+    impl Render for Strips {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let a = self.appearance.clone();
+            let mut draft = WorkspaceTab::new(1, "Draft");
+            draft.dirty = true;
+            draft.busy = true;
+            let items = [draft];
+            let height = WorkspaceTabs::height(&a);
+            div()
+                .flex()
+                .flex_col()
+                .child(self.english.render(&a, &items, Some(1), height, |_, _, _| {}, cx))
+                .child(self.host.render(&a, &items, Some(1), height, |_, _, _| {}, cx))
+        }
+    }
+
+    /// A tab reads as the web's in English unless the host names it, and the
+    /// row is the web's: a body line between `inset_sm`s over the rail.
+    #[test]
+    fn a_tab_reads_the_webs_english_unless_the_host_names_it() {
+        let mut app = HeadlessAppContext::with_asset_source(
+            platform::current_platform(true).text_system(),
+            Arc::new(crate::Assets),
+        );
+        let (handle, height) = app.update(|cx| {
+            let a = Appearance::initialize(cx, Scheme::Dark);
+            let height = WorkspaceTabs::height(&a);
+            let window = open_window(
+                WindowOptions { show: false, focus: false, ..Default::default() },
+                cx,
+                |_, cx| {
+                    cx.new(|_| Strips {
+                        appearance: a,
+                        english: WorkspaceTabs::new("english", "Documents"),
+                        host: WorkspaceTabs::new("host", "Documentos")
+                            .close_label("Fechar")
+                            .busy_label("Em execução"),
+                    })
+                },
+            )
+            .unwrap();
+            (window.0, height)
+        });
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find_by_label("Close Draft").is_some());
+            assert!(window.try_find_by_label("Fechar Draft").is_some());
+            assert!(window.try_find_by_label("Draft, Em execução").is_some());
+            let tab = window.find_by_label("Draft, Running").bounds();
+            // The trigger stands on the rail, as the web's on its `border-b-2`.
+            assert_eq!(tab.size.height + px(RAIL), height);
+        })
+        .unwrap();
     }
 }

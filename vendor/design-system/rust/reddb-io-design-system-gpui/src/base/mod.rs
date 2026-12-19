@@ -26,6 +26,7 @@ mod link;
 mod loading_indicator;
 mod meter;
 mod mockups;
+pub(crate) mod focus;
 pub(crate) mod motion;
 mod nav_ext;
 mod navbar;
@@ -128,3 +129,4 @@ pub use presentation::{
     TwoColumnSlide,
 };
 pub use typography::{Eyebrow, Heading, Label, Measure, Prose, SectionHeading, Text, TextInk, TextTone};
+pub(crate) use typography::prose_measure;

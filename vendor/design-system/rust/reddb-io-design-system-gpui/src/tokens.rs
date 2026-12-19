@@ -479,6 +479,9 @@ struct MeasurePalettes {
 /// as the web's container queries do.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ContainerStep {
+    ThreeXs,
+    TwoXs,
+    Xs,
     Sm,
     Md,
     Lg,
@@ -495,6 +498,9 @@ impl ContainerStep {
     /// The token's rem value at 16px to the rem, for an export from before containers.
     fn fallback(self) -> f32 {
         16. * match self {
+            Self::ThreeXs => 16.,
+            Self::TwoXs => 18.,
+            Self::Xs => 20.,
             Self::Sm => 24.,
             Self::Md => 28.,
             Self::Lg => 32.,
@@ -511,6 +517,13 @@ impl ContainerStep {
 
 #[derive(Clone, Copy, Deserialize)]
 struct Containers {
+    // The narrow steps came after the rest: an export without them keeps their rem value.
+    #[serde(default, rename = "3xs")]
+    three_xs: Option<f32>,
+    #[serde(default, rename = "2xs")]
+    two_xs: Option<f32>,
+    #[serde(default)]
+    xs: Option<f32>,
     sm: f32,
     md: f32,
     lg: f32,
@@ -532,6 +545,9 @@ struct Containers {
 impl Containers {
     fn get(&self, step: ContainerStep) -> f32 {
         match step {
+            ContainerStep::ThreeXs => self.three_xs.unwrap_or_else(|| step.fallback()),
+            ContainerStep::TwoXs => self.two_xs.unwrap_or_else(|| step.fallback()),
+            ContainerStep::Xs => self.xs.unwrap_or_else(|| step.fallback()),
             ContainerStep::Sm => self.sm,
             ContainerStep::Md => self.md,
             ContainerStep::Lg => self.lg,
@@ -856,6 +872,8 @@ pub(crate) struct Tokens {
     series_text_colors: Option<SeriesTextColors>,
     #[serde(default)]
     series_highlight_text_colors: Option<SeriesHighlightTextColors>,
+    #[serde(default)]
+    accent_copy_colors: Option<SeriesHighlightTextColors>,
     spacing: Densities<Spacing>,
     spatial_roles: Option<Densities<SpatialRoles>>,
     motion: Option<Motions>,
@@ -1103,6 +1121,19 @@ impl Tokens {
             };
             palette[role as usize]
         })
+    }
+
+    /// The quiet Tabs strip's active label and Text's highlight tone: the house red
+    /// held on every ground. An export older than the role falls back to the
+    /// highlight's series text.
+    pub(crate) fn accent_copy_color(&self, scheme: Scheme) -> Option<Color> {
+        self.accent_copy_colors
+            .as_ref()
+            .map(|colors| match scheme {
+                Scheme::Light => colors.light,
+                Scheme::Dark => colors.dark,
+            })
+            .or_else(|| self.series_text_color(scheme, SeriesRole::Highlight))
     }
 
     pub fn spacing(&self, density: Density) -> Spacing {

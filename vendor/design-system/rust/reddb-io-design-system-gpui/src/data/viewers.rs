@@ -703,14 +703,16 @@ impl RenderOnce for EventLog {
     }
 }
 
-/// Binary hex + ASCII gutter inspector displaying 16-byte aligned rows, the
-/// same as the web's HexViewer: the offset, hex and ASCII columns keep their
-/// intrinsic widths and the rows scroll sideways in a narrow pane, so the
-/// ASCII gutter never gives way to the hex column.
+/// Binary hex + ASCII inspector, the web's HexViewer: an Offset, Hex and
+/// ASCII header over rows of `bytes_per_row` bytes in a bordered, transparent
+/// panel. The columns keep their intrinsic widths and the rows scroll sideways
+/// in a narrow pane, so the ASCII gutter never gives way to the hex column.
 #[derive(IntoElement)]
 pub struct HexViewer {
     appearance: Appearance,
     bytes: Arc<[u8]>,
+    bytes_per_row: usize,
+    label: SharedString,
     virtualized: bool,
 }
 
@@ -721,8 +723,23 @@ impl HexViewer {
         Self {
             appearance: appearance.clone(),
             bytes: bytes.into(),
+            bytes_per_row: 16,
+            label: "Hex viewer".into(),
             virtualized: false,
         }
+    }
+
+    /// How many bytes each row shows, the web's `bytesPerRow`. Defaults to 16.
+    /// Zero, which the web rejects, is taken as 1.
+    pub fn bytes_per_row(mut self, bytes_per_row: usize) -> Self {
+        self.bytes_per_row = bytes_per_row.max(1);
+        self
+    }
+
+    /// The byte table's accessible name. Defaults to "Hex viewer".
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = label.into();
+        self
     }
 
     /// Draws only the rows in view, for a large body. The viewer then fills its
@@ -734,81 +751,193 @@ impl HexViewer {
     }
 }
 
-/// One 16-byte row: offset, hex bytes and the ASCII gutter, each at its
-/// intrinsic width on one `row_code` line, as the web's max-content grid.
-fn hex_row(a: &Appearance, bytes: &[u8], row_idx: usize) -> gpui_kit::Div {
-    let chunk = &bytes[row_idx * 16..bytes.len().min(row_idx * 16 + 16)];
-    let offset = format!("{:08x}", row_idx * 16);
-    let hex_part: String = chunk
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    // A short last row keeps the full column widths, as the web pads them.
-    let hex_part = format!("{hex_part:<47}");
-    let ascii_part: String = chunk
-        .iter()
-        .map(|&b| if matches!(b, 0x20..=0x7e) { b as char } else { '.' })
-        .collect();
-    let ascii_part = format!("{ascii_part:<16}");
-    let line = a.spatial().row_code();
-    let column = |text: String, muted: bool| {
-        Text::new(a, text)
-            .role(TextRole::Code)
-            .muted(muted)
-            .flex_none()
-            .whitespace_nowrap()
-            .line_height(line)
-    };
+/// The web's `leading-relaxed`, `--reddb-line-height-relaxed`, on the code role's
+/// whole pixel as the web rounds it: 20px at Tiny's 12px.
+fn relaxed_line(a: &Appearance) -> gpui_kit::Pixels {
+    Appearance::whole_line(a.text_size(TextRole::Code), 1.65)
+}
+
+/// The column widths, in characters, as the web's `formatHex` pads them: the
+/// offset at least 8 hex digits, the hex column `bytes_per_row * 3 - 1` and the
+/// ASCII gutter `bytes_per_row`.
+#[derive(Clone, Copy)]
+struct HexColumns {
+    per_row: usize,
+    offset: usize,
+    /// The code face's advance, CSS's `ch`. A column is that many advances wide,
+    /// a fraction of a pixel as in the browser, where a text run alone would
+    /// take a whole pixel and push the next column right.
+    ch: Option<gpui_kit::Pixels>,
+}
+
+impl HexColumns {
+    fn new(a: &Appearance, window: &Window, len: usize, per_row: usize) -> Self {
+        let last = format!("{:x}", len.saturating_sub(1));
+        let text = window.text_system();
+        let face = text.resolve_font(&gpui_kit::font(a.text_family(TextRole::Code)));
+        let ch = text.advance(face, a.text_size(TextRole::Code), '0').ok().map(|advance| advance.width);
+        Self { per_row, offset: last.len().max(8), ch }
+    }
+
+    fn hex(self) -> usize {
+        self.per_row * 3 - 1
+    }
+
+    fn width(self, chars: usize) -> Option<gpui_kit::Pixels> {
+        self.ch.map(|ch| ch * chars as f32)
+    }
+}
+
+/// One line of the web's max-content grid: the three columns `gap_lg` apart,
+/// inset `inset_md` each side.
+fn hex_line(a: &Appearance) -> gpui_kit::Div {
     div()
         .flex_none()
-        .h(line)
         .flex()
         .flex_row()
         .items_center()
         .gap(a.spatial().gap_lg())
-        .child(column(offset, true))
-        .child(column(hex_part, false))
-        .child(column(ascii_part, true))
+        .px(a.spatial().inset_md())
+}
+
+/// One column's text, `width` advances wide.
+fn hex_cell(a: &Appearance, columns: HexColumns, text: String, width: usize, muted: bool, line: gpui_kit::Pixels) -> gpui_kit::Div {
+    div().flex_none().when_some(columns.width(width), |cell, w| cell.w(w)).child(
+        Text::new(a, format!("{text:<width$}"))
+            .role(TextRole::Code)
+            .muted(muted)
+            .whitespace_nowrap()
+            .line_height(line),
+    )
+}
+
+/// The column headings, medium and muted on the code role's relaxed line, over
+/// a `border-muted` rule.
+fn hex_header(a: &Appearance, columns: HexColumns) -> impl IntoElement {
+    let line = relaxed_line(a);
+    let heading = |id: &'static str, text: &str, width: usize| {
+        let cell = Text::new(a, format!("{text:<width$}"))
+            .role(TextRole::Code)
+            .muted(true)
+            .medium(true)
+            .whitespace_nowrap()
+            .line_height(line);
+        div()
+            .id(id)
+            .role(Role::ColumnHeader)
+            .flex_none()
+            .h(line)
+            .when_some(columns.width(width), |c, w| c.w(w))
+            .child(cell)
+    };
+    hex_line(a)
+        .id("hex-header")
+        .role(Role::Row)
+        .py(a.spatial().inset_sm())
+        .border_b_1()
+        .border_color(a.palette().border_muted().gpui())
+        .child(heading("offset", "Offset", columns.offset))
+        .child(heading("hex", "Hex", columns.hex()))
+        .child(heading("ascii", "ASCII", columns.per_row))
+}
+
+/// One row: offset, hex bytes and the ASCII gutter on one `row_code` line, the
+/// hover fill across the whole row as the web's `hover:bg-state-hover`.
+fn hex_row(a: &Appearance, bytes: &[u8], columns: HexColumns, row_idx: usize) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let start = row_idx * columns.per_row;
+    let chunk = &bytes[start..bytes.len().min(start + columns.per_row)];
+    let offset = format!("{start:0width$x}", width = columns.offset);
+    // A short last row keeps the full column widths, as the web pads them.
+    let hex_part = chunk.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+    let ascii_part: String = chunk
+        .iter()
+        .map(|&b| if matches!(b, 0x20..=0x7e) { b as char } else { '.' })
+        .collect();
+    let line = a.spatial().row_code();
+    let hover = a.palette().hover.gpui();
+    hex_line(a)
+        .id(("hex-row", row_idx))
+        .role(Role::Row)
+        .h(line)
+        .hover(move |style| style.bg(hover))
+        .child(hex_cell(a, columns, offset, columns.offset, true, line))
+        .child(hex_cell(a, columns, hex_part, columns.hex(), false, line))
+        .child(hex_cell(a, columns, ascii_part, columns.per_row, true, line))
 }
 
 impl RenderOnce for HexViewer {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let rows = self.bytes.len().div_ceil(16);
+        let columns = HexColumns::new(a, window, self.bytes.len(), self.bytes_per_row);
+        let rows = self.bytes.len().div_ceil(columns.per_row);
+        // The web's panel: `rounded-lg border border-muted`, no fill, the
+        // header then a body inset `inset_sm` above and below.
+        let root = div()
+            .id("hex-viewer")
+            .test_support()
+            .role(Role::Table)
+            .aria_label(self.label.clone())
+            .rounded(a.panel_radius())
+            .border_1()
+            .border_color(a.palette().border_muted().gpui())
+            .text_color(a.palette().ink.gpui());
+        if rows == 0 {
+            let line = relaxed_line(a);
+            return root
+                .w_full()
+                .child(hex_header(a, columns))
+                .child(
+                    div().py(a.spatial().inset_sm()).child(
+                        div()
+                            .id("hex-empty")
+                            .role(Role::Row)
+                            .px(a.spatial().inset_md())
+                            .py(a.spatial().inset_sm())
+                            .child(Text::new(a, "No bytes.").role(TextRole::Code).muted(true).line_height(line)),
+                    ),
+                )
+                .into_any_element();
+        }
         if self.virtualized {
             // Every row is exactly one `row_code` line, so the uniform list's
             // pitch is the code line's; the list measures the widest row and
-            // scrolls sideways when the pane is narrower. The frame is the
-            // web's bordered panel rather than a Card, which cannot fill a pane.
+            // scrolls sideways when the pane is narrower. The header stays put.
             let bytes = self.bytes.clone();
             let appearance = a.clone();
-            return div()
+            return root
                 .size_full()
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .rounded(a.panel_radius())
-                .border_1()
-                .border_color(a.palette().border.gpui())
-                .p(a.spatial().inset_md())
+                .overflow_hidden()
+                .child(hex_header(a, columns))
                 .child(
                     gpui_kit::uniform_list("hex-rows", rows, move |range, _, _| {
-                        range.map(|index| hex_row(&appearance, &bytes, index)).collect::<Vec<_>>()
+                        range.map(|index| hex_row(&appearance, &bytes, columns, index)).collect::<Vec<_>>()
                     })
                     .with_horizontal_sizing_behavior(gpui_kit::ListHorizontalSizingBehavior::Unconstrained)
+                    .py(a.spatial().inset_sm())
                     .flex_1()
                     .min_h_0(),
                 )
                 .into_any_element();
         }
-        let mut col = div().flex().flex_col();
-        for row_idx in 0..rows {
-            col = col.child(hex_row(a, &self.bytes, row_idx));
-        }
-        Card::new(a)
-            .child(div().id("hex-rows").w_full().overflow_x_scroll().child(col))
-            .into_any_element()
+        // The web's `min-w-max` table: as wide as the panel or its widest row,
+        // so the header rule and the hover fill run the whole width.
+        let table = div()
+            .flex_none()
+            .min_w(relative(1.))
+            .flex()
+            .flex_col()
+            .child(hex_header(a, columns))
+            .child(
+                div()
+                    .py(a.spatial().inset_sm())
+                    .flex()
+                    .flex_col()
+                    .children((0..rows).map(|index| hex_row(a, &self.bytes, columns, index))),
+            );
+        root.w_full().flex().overflow_x_scroll().child(table).into_any_element()
     }
 }
 

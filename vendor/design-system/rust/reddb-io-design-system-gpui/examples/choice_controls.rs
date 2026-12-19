@@ -127,7 +127,8 @@ mod tests {
             let delivery = ElementId::from("delivery");
             for scheme in Scheme::ALL {
                 for (density, target, glyph, track) in [
-                    (Density::Tiny, 24., 12., 20.),
+                    // The control square is the sm control height, 22px at Tiny, as the web's.
+                    (Density::Tiny, 22., 12., 20.),
                     (Density::Compact, 24., 16., 22.),
                     (Density::Comfortable, 24., 16., 24.),
                     (Density::Spacious, 32., 20., 32.),

@@ -362,6 +362,7 @@ impl TimeSeries {
                         traces,
                         curve: self.curve,
                         area_baseline: None,
+                        area_opacity: 0.,
                     },
                 )
                 .h_full(),

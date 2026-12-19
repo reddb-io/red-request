@@ -3,12 +3,12 @@ use crate::specs::{self, SpecJustify, SpecNumeric, SpecSlot};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, FocusHandle, FontFeatures, FontWeight, InteractiveElement,
+    AnyElement, App, Div, ElementId, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Pixels, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement, Styled, TestSupportExt, TextRun, UniformListScrollHandle, Window,
     div, font, px, relative, uniform_list,
 };
-use std::{error::Error, fmt, rc::Rc, sync::Arc};
+use std::{error::Error, fmt, rc::Rc};
 
 type CellContent = Box<dyn Fn(&Appearance) -> AnyElement>;
 
@@ -305,7 +305,7 @@ impl Table {
             let mut face = font(family.clone());
             face.weight = weight;
             if tabular {
-                face.features = FontFeatures(Arc::new(vec![("tnum".into(), 1), ("lnum".into(), 1)]));
+                face.features = crate::tabular_figures();
             }
             let run = TextRun { len: text.len(), font: face, ..Default::default() };
             let line = window.text_system().shape_line(SharedString::from(text.to_owned()), size, &[run], None);

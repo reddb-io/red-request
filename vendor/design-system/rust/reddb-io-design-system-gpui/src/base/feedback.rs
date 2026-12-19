@@ -369,6 +369,18 @@ mod tests {
     use super::{SERIES_TINT, TEXT_CONTRAST, contrast, mix, readable};
     use crate::{Scheme, SeriesRole, design_system::DesignSystemBundle};
 
+    /// A `text` badge has no inline inset and no edge at any size, so its first
+    /// glyph starts where its neighbours' text does, as the web's.
+    #[test]
+    fn a_text_badge_has_no_inset_and_no_edge() {
+        use crate::specs::{SpecBorder, SpecPadding, badge as badge_spec};
+        for size in [badge_spec::Size::ThreeXs, badge_spec::Size::TwoXs, badge_spec::Size::Sm, badge_spec::Size::Md, badge_spec::Size::TwoXl] {
+            let slots = badge_spec::resolve(badge_spec::Props { size, variant: badge_spec::Variant::Text });
+            assert_eq!(slots.root.padding_x, Some(SpecPadding::None), "{size:?}");
+            assert_eq!(slots.root.border, Some(SpecBorder::None), "{size:?}");
+        }
+    }
+
     #[test]
     fn tinted_and_outline_series_labels_read_for_every_role_in_both_schemes() {
         let bundle = DesignSystemBundle::bundled();

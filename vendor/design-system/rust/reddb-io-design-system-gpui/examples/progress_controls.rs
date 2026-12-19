@@ -1,6 +1,7 @@
 use reddb_design_system_gpui::{
     base::{
-        Appearance, Density, Divider, DividerOrientation, Progress, RadialProgress, Scheme, Tone,
+        Appearance, Density, Divider, DividerOrientation, Progress, RadialProgress, Scheme, TextRole,
+        Tone,
     },
     gpui::{
         AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _,
@@ -124,8 +125,12 @@ mod tests {
                     (Density::Comfortable, 8., 32., 4.),
                     (Density::Spacious, 12., 40., 8.),
                 ] {
-                    // A medium ring fits two rows and at least four label ems for "100%".
-                    let label = tokens["type"]["label"].as_f64().unwrap() as f32;
+                    // A medium ring fits two rows and at least four label ems for "100%",
+                    // at the label size of the density it renders in.
+                    let label = {
+                        let region = view.read(cx).appearance.region(Some(density));
+                        region.text_size(TextRole::Label).as_f32()
+                    };
                     let diameter = (row * 2_f32).max(label * 4.);
                     view.update(cx, |view, cx| {
                         view.appearance.set_scheme(scheme, cx);

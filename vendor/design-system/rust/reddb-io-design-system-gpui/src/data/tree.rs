@@ -1,4 +1,4 @@
-use crate::{Appearance, TextRole, specs::tree_view as spec};
+use crate::{Appearance, IconName, TextRole, specs::tree_view as spec};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
@@ -360,16 +360,21 @@ impl Render for TreeView {
                                         .w_full()
                                         .pl(a.spatial().inset_sm() + a.spatial().inset_md() * row.level as f32)
                                         .when_some(inset, |node, inset| node.pt(inset))
-                                        // The web's twisty: one em of the row's type, in muted ink.
+                                        // The web's twisty: a chevron one em of the row's type
+                                        // wide, in muted ink.
                                         .child(
                                             div()
                                                 .w(a.text_size(TextRole::Body))
+                                                .flex()
                                                 .flex_none()
                                                 .text_color(p.muted.gpui())
-                                                .child(match expanded {
-                                                    Some(true) => "▾",
-                                                    Some(false) => "▸",
-                                                    None => "",
+                                                .when_some(expanded, |twisty, open| {
+                                                    let chevron = if open {
+                                                        IconName::ChevronDown
+                                                    } else {
+                                                        IconName::ChevronRight
+                                                    };
+                                                    twisty.child(chevron.render(a.text_size(TextRole::Body)))
                                                 }),
                                         )
                                         // The label reads in the row's body role, as on the web.

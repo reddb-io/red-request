@@ -1,7 +1,7 @@
-use super::{Appearance, ButtonStyle, Scheme, TextRole, Tone, feedback::colors as feedback_colors};
-use crate::IconName;
+use super::{Appearance, ButtonStyle, Scheme, TextRole, Tone, feedback::colors as feedback_colors, focus::KitFocusRing as _};
+use crate::{IconName, TypeRole as _};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Div, ElementId, InteractiveElement as _,
+    Animation, AnimationExt as _, AnyElement, App, Div, ElementId, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, RenderOnce, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     base::Disableable as _,
@@ -154,6 +154,35 @@ impl Snackbar {
         self
     }
 
+    /// A named text action, as the web's: a `sm` secondary Button drawn as a
+    /// pill, control-sm tall, its label at the caption role and medium weight.
+    /// The capsule then measures control-sm plus its `gap-md` padding, as the
+    /// web's: 32px at Tiny, 42px at Comfortable.
+    pub fn text_action(a: &Appearance, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+        let label = label.into();
+        let s = a.spatial();
+        let height = s.control_height_sm();
+        Button::new(id)
+            .accessibility_label(label.clone())
+            .keyboard_focus_ring(a.workspace_colors().focus.gpui())
+            .with_size(Size::Size(height))
+            .h(height)
+            .px(s.inset_sm())
+            .rounded(height / 2.)
+            .outline()
+            .border_1()
+            .bg(gpui::transparent_black())
+            .border_color(a.workspace_colors().edge.gpui())
+            .text_color(a.palette().ink.gpui())
+            .child(
+                div()
+                    .font_family(a.sans_family())
+                    .type_role_tight(a, TextRole::Caption)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(label),
+            )
+    }
+
     /// A named, circular view action. Preserve the Button's native focus and event handling.
     pub fn view_action(
         a: &Appearance,
@@ -204,6 +233,7 @@ impl Snackbar {
         let button = Button::new(id)
             .accessibility_label(label.clone())
             .tooltip(label)
+            .keyboard_focus_ring(a.workspace_colors().focus.gpui())
             .with_size(Size::Size(a.spatial().control_height_md()))
             .rounded(a.spatial().control_height_md() / 2.);
         if !matches!(variant, ButtonStyle::Primary) {

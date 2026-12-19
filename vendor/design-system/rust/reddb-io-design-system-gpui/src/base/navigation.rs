@@ -120,6 +120,9 @@ impl Tabs {
     }
 
     /// Sets the size: `Xs`, `Sm` (default), `Md` or `Lg`, each relative to Density.
+    /// A pane's primary navigation takes `Md`: its Label role reads a step above
+    /// the section eyebrows under it, where `Sm`'s caption would match them. `Sm`
+    /// is a strip inside a section.
     pub fn size(mut self, size: TabsSize) -> Self {
         self.size = size;
         self
@@ -190,6 +193,15 @@ impl Tabs {
     }
 }
 
+/// Whether the tab list pulls back by its trigger inset. The quiet horizontal
+/// strip has no resting surface, so a list leading its row starts its first
+/// label on the content line and the hover surfaces hang into the gutter, as
+/// the web's. The underline strip draws its rule from its edge, a vertical nav
+/// starts on the panel inset, and a `leading` element keeps the list in place.
+fn pulls_back(variant: TabsVariant, horizontal: bool, led: bool) -> bool {
+    variant == TabsVariant::Text && horizontal && !led
+}
+
 impl RenderOnce for Tabs {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let appearance = &self.appearance.for_app(cx);
@@ -222,8 +234,10 @@ impl RenderOnce for Tabs {
             },
         });
         let quiet = variant == TabsVariant::Text;
+        let pull_back = pulls_back(variant, horizontal, self.leading.is_some());
+        let bleed = slots.trigger.resolve_padding_x(appearance);
         // In a quiet region the quiet strip's active label takes the red copy
-        // role (series highlight text, 4.5:1 on every ground), as the web's
+        // role (`accent-copy`, 4.5:1 on every ground), as the web's
         // `accent`. Text only: no red fill, outline or edge.
         let accent = quiet && appearance.quiet_defaults();
         let spatial = appearance.spatial();
@@ -273,6 +287,11 @@ impl RenderOnce for Tabs {
             let (left, top) = (at.origin.x - to.origin.x, at.origin.y - to.origin.y);
             (left, top, to.size.width - left - at.size.width, to.size.height - top - at.size.height)
         });
+        // The panel follows the edge: it enters from the side the edge moved toward
+        // and settles in place, moving only its paint, never its layout box.
+        let along = to.map(|to| if horizontal { f32::from(to.origin.x) } else { f32::from(to.origin.y) });
+        let (panel_offset, panel_opacity) =
+            super::motion::settle_panel(self.id.clone(), active_index, along, appearance, window, cx);
         let list = KitTabs::new(self.id.clone())
             .axis(self.axis)
             .aria_label(self.label);
@@ -286,6 +305,7 @@ impl RenderOnce for Tabs {
                     .when(framed, |list| list.flex_1())
                     .when(!framed && !quiet, |list| list.border_b_1())
             })
+            .when(pull_back, |list| list.ms(-bleed, cx))
             .when(!horizontal, |list| list.flex_col())
             .when(!horizontal && !quiet, |list| list.border_e(px(1.), cx));
         let mut panel = None;
@@ -361,7 +381,7 @@ impl RenderOnce for Tabs {
             );
             if active && !self.list_only {
                 if let Some(content) = item.panel {
-                    panel = Some(super::motion::slide_reveal(
+                    panel = Some(
                         slots
                             .content
                             .apply(appearance.text(TextRole::Body), appearance)
@@ -371,12 +391,12 @@ impl RenderOnce for Tabs {
                             .aria_label(item.label)
                             .min_w_0()
                             .flex_1()
+                            .relative()
+                            .when(horizontal, |panel| panel.left(panel_offset))
+                            .when(!horizontal, |panel| panel.top(panel_offset))
+                            .opacity(panel_opacity)
                             .child(content),
-                        (id, "panel-reveal"),
-                        appearance,
-                        px(0.),
-                        px(4.),
-                    ));
+                    );
                 }
             }
         }
@@ -614,7 +634,7 @@ fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + 
     let palette = appearance.palette();
     let active_ink = if accent {
         appearance
-            .series_text_color(crate::SeriesRole::Highlight)
+            .accent_copy_color()
             .map_or(palette.primary.gpui(), |color| color.gpui())
     } else {
         palette.ink.gpui()
@@ -666,4 +686,56 @@ fn underline(appearance: &Appearance) -> gpui_kit::Div {
         .bottom_0()
         .h(px(2.))
         .bg(appearance.palette().ink.gpui())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TabsSize, TabsVariant, tabs_spec};
+    use crate::specs::SpecPadding;
+
+    /// A vertical nav's labels and group eyebrows start on the panel inset
+    /// (inset-md) up to md, so a nav set flush in a pane lines up with the
+    /// content above it; a horizontal strip and lg keep their own insets.
+    #[test]
+    fn a_vertical_nav_starts_its_labels_on_the_panel_inset_up_to_md() {
+        let resolve = |size, orientation| {
+            tabs_spec::resolve(tabs_spec::Props { size, fill: tabs_spec::Fill::False, variant: TabsVariant::Text, orientation })
+        };
+        for size in [TabsSize::ThreeXs, TabsSize::TwoXs, TabsSize::Xs, TabsSize::Sm, TabsSize::Md] {
+            let slots = resolve(size, tabs_spec::Orientation::Vertical);
+            assert_eq!(slots.trigger.padding_x, Some(SpecPadding::Md), "{size:?}");
+            assert_eq!(slots.group.padding_x, Some(SpecPadding::Md), "{size:?}");
+        }
+        assert_eq!(resolve(TabsSize::Sm, tabs_spec::Orientation::Horizontal).trigger.padding_x, Some(SpecPadding::Sm));
+        assert_eq!(resolve(TabsSize::Lg, tabs_spec::Orientation::Vertical).trigger.padding_x, Some(SpecPadding::Lg));
+    }
+
+    #[test]
+    fn a_quiet_strip_leading_its_row_pulls_back_by_its_trigger_inset() {
+        use super::pulls_back;
+        for size in [
+            TabsSize::ThreeXs,
+            TabsSize::TwoXs,
+            TabsSize::Xs,
+            TabsSize::Sm,
+            TabsSize::Md,
+            TabsSize::Lg,
+            TabsSize::Xl,
+            TabsSize::TwoXl,
+        ] {
+            let slots = tabs_spec::resolve(tabs_spec::Props {
+                size,
+                fill: tabs_spec::Fill::False,
+                variant: TabsVariant::Text,
+                orientation: tabs_spec::Orientation::Horizontal,
+            });
+            // The pull-back is the step's trigger inset, which is never zero.
+            assert!(!matches!(slots.trigger.padding_x, None | Some(SpecPadding::None)), "{size:?}");
+        }
+        assert!(pulls_back(TabsVariant::Text, true, false));
+        // A leading element, the underline strip and a vertical nav keep their place.
+        assert!(!pulls_back(TabsVariant::Text, true, true));
+        assert!(!pulls_back(TabsVariant::Underline, true, false));
+        assert!(!pulls_back(TabsVariant::Text, false, false));
+    }
 }

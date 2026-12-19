@@ -1,5 +1,5 @@
 use super::{Sparkline, plot::number};
-use crate::{Appearance, Color, TextRole, base::{Tone, feedback}, specs::kpi_card as spec};
+use crate::{Appearance, Color, IconName, TextRole, base::{Tone, feedback}, specs::kpi_card as spec};
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
@@ -184,19 +184,48 @@ impl RenderOnce for KpiCard {
         let gap = spacing.gap_sm();
         let name = format!("{}, {}", self.label, self.value);
         let change = self.delta.map(|delta| delta_presentation(a, delta, &self.delta_suffix, self.polarity));
-        let delta_text = |(change, meaning, color): &(String, &'static str, Color), delta_label: &SharedString| {
-            div()
+        // Compact sets the change in the mono face, which carries the arrows, so it keeps
+        // them as text; the default sets it in the label role and draws the trend, as the
+        // web does. The accessible name reads the figure, never the arrow.
+        let delta_text = |(trend, figure, meaning, color): &(IconName, String, &'static str, Color),
+                          delta_label: &SharedString,
+                          drawn: bool| {
+            let glyph = match trend {
+                IconName::ArrowUp => "↑",
+                IconName::ArrowDown => "↓",
+                _ => "→",
+            };
+            let el = div()
                 .id("delta")
                 .test_support()
                 .role(Role::Label)
-                .aria_label(format!("{change}, {meaning}, {delta_label}"))
+                .aria_label(format!("{figure}, {meaning}, {delta_label}"))
                 .flex_none()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(color.gpui())
-                .child(change.clone())
+                // The web's `numeric`: the figure keeps its width as the digits change.
+                .font_features(crate::tabular_figures())
+                .text_color(color.gpui());
+            if drawn {
+                el.flex()
+                    .items_center()
+                    .gap(a.spatial().gap_sm())
+                    .child(trend.render(a.text_size(a.label_role())))
+                    .child(figure.clone())
+            } else {
+                el.child(format!("{glyph} {figure}"))
+            }
         };
-        let label_el = slots.label.apply(div(), a).min_w_0().text_color(label.gpui()).child(
-            div().min_w_0().truncate().child(self.label),
+        // The compact tile sets its label in tracked capitals, as the web's
+        // `uppercase tracking-wide`: the Spaced face, through the Spec slot.
+        let mut label_slot = slots.label;
+        let label_text = if compact {
+            label_slot.tracking = Some(crate::specs::SpecTracking::Wide);
+            SharedString::from(self.label.to_uppercase())
+        } else {
+            self.label
+        };
+        let label_el = label_slot.apply(div(), a).min_w_0().text_color(label.gpui()).child(
+            div().min_w_0().truncate().child(label_text),
         );
         // The figure: the Spec's role, or the heading role in the compact tile, as the web.
         let mut value_slot = slots.value;
@@ -244,7 +273,7 @@ impl RenderOnce for KpiCard {
                         .children(change.as_ref().map(|c| {
                             a.text(TextRole::Caption)
                                 .font_family(a.mono_family())
-                                .child(delta_text(c, &self.delta_label))
+                                .child(delta_text(c, &self.delta_label, false))
                         })),
                 )
                 .child(figure)
@@ -272,7 +301,7 @@ impl RenderOnce for KpiCard {
                 .items_baseline()
                 .justify_between()
                 .gap(spacing.gap_md())
-                .child(a.text(a.label_role()).child(delta_text(c, &self.delta_label)))
+                .child(a.text(a.label_role()).child(delta_text(c, &self.delta_label, true)))
                 .child(
                     a.text(TextRole::Caption)
                         .text_color(palette.muted.gpui())
@@ -307,12 +336,12 @@ impl RenderOnce for KpiCard {
             .child(
                 if compact {
                     div().flex().flex_col().gap(gap).child(reading).children(
-                        self.sparkline.map(|chart| div().w_full().min_w_0().child(chart)),
+                        self.sparkline.map(|chart| div().w_full().min_w_0().child(chart.bare())),
                     )
                 } else {
                     div().flex().flex_1().items_start().gap(spacing.gap_md()).child(reading).children(
                         self.sparkline
-                            .map(|chart| div().w(relative(0.32)).min_w_0().self_center().child(chart)),
+                            .map(|chart| div().w(relative(0.32)).min_w_0().self_center().child(chart.bare())),
                     )
                 },
             )
@@ -327,13 +356,13 @@ fn delta_presentation(
     delta: f64,
     suffix: &str,
     polarity: KpiPolarity,
-) -> (String, &'static str, Color) {
-    let change = if delta > 0. {
-        format!("↑ +{}{suffix}", number(delta))
+) -> (IconName, String, &'static str, Color) {
+    let (trend, figure) = if delta > 0. {
+        (IconName::ArrowUp, format!("+{}{suffix}", number(delta)))
     } else if delta < 0. {
-        format!("↓ {}{suffix}", number(delta))
+        (IconName::ArrowDown, format!("{}{suffix}", number(delta)))
     } else {
-        format!("→ 0{suffix}")
+        (IconName::ArrowRight, format!("0{suffix}"))
     };
     let palette = a.palette();
     let (meaning, color) = if delta == 0. || polarity == KpiPolarity::Neutral {
@@ -346,5 +375,5 @@ fn delta_presentation(
     } else {
         ("Regression", palette.danger)
     };
-    (change, meaning, color)
+    (trend, figure, meaning, color)
 }

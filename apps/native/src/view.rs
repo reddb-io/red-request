@@ -647,8 +647,8 @@ impl Desktop {
                     .map(|(_, value, label)| TabItem::new(*value, *label, div())),
             )
             .variant(TabsVariant::Text)
-            // Md (Label role, 12 at Tiny): the editor's primary navigation, a step
-            // above the section eyebrows below it (reported as a Tiny gap).
+            // Md (Label role, 12 at Tiny): the DS guidance for a pane's primary
+            // navigation, a step above the section eyebrows below it.
             .size(TabsSize::Md)
             .list_only(true)
             .value(current)

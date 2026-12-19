@@ -213,3 +213,18 @@ impl RenderOnce for Disclosure {
             ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::specs::{SpecBorder, SpecPadding, disclosure as disclosure_spec};
+
+    /// The `flush` header has no frame, no edge and no inline inset, so its
+    /// title starts on the content line, as the web's.
+    #[test]
+    fn a_flush_header_has_no_edge_and_no_inset() {
+        let slots = disclosure_spec::resolve(disclosure_spec::Props { variant: disclosure_spec::Variant::Flush });
+        assert_eq!(slots.root.border, Some(SpecBorder::None));
+        assert_eq!(slots.trigger.border, Some(SpecBorder::None));
+        assert_eq!(slots.trigger.padding_x, Some(SpecPadding::None));
+    }
+}

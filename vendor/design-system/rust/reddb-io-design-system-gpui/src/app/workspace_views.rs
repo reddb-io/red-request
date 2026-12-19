@@ -3,11 +3,11 @@ use crate::base::{
     Avatar, Badge, Button, ButtonVariant, Card, CollectionFeedback,
     Text, Tone, feedback, status_dot,
 };
-use crate::{Appearance, ControlSize, TextRole};
+use crate::{Appearance, ControlSize, IconName, TextRole, TypeRole as _};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, px,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use std::rc::Rc;
 
@@ -397,7 +397,7 @@ impl RenderOnce for EntityJourney {
             .gap(s.gap_sm());
         for (idx, (label, tone)) in self.stages.into_iter().enumerate() {
             if idx > 0 {
-                row = row.child(Text::new(a, "→").role(TextRole::Caption).muted(true));
+                row = row.child(crate::text_arrow(a, TextRole::Caption).text_color(a.palette().muted.gpui()));
             }
             row = row.child(Pill::new(a, label).tone(tone));
         }
@@ -1153,6 +1153,7 @@ pub struct ConfigPicker {
     appearance: Appearance,
     id: ElementId,
     label: SharedString,
+    placeholder: SharedString,
     heading: Option<SharedString>,
     items: Vec<ConfigPickerItem>,
     value: Option<SharedString>,
@@ -1175,6 +1176,7 @@ impl ConfigPicker {
             appearance: appearance.clone(),
             id: id.into(),
             label: label.into(),
+            placeholder: "Select…".into(),
             heading: None,
             items,
             value: None,
@@ -1185,6 +1187,12 @@ impl ConfigPicker {
             on_toggle: None,
             on_select: None,
         }
+    }
+
+    /// The trigger's reading while nothing is chosen. Defaults to "Select…", as the web.
+    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.placeholder = placeholder.into();
+        self
     }
 
     pub fn heading(mut self, heading: impl Into<SharedString>) -> Self {
@@ -1242,27 +1250,82 @@ impl RenderOnce for ConfigPicker {
             .value
             .as_ref()
             .and_then(|v| self.items.iter().find(|i| &i.id == v));
-        let trigger_text: SharedString = match active_item {
-            Some(item) => {
-                let detail = self
-                    .sub_value
-                    .as_ref()
-                    .and_then(|sv| item.sub_options.iter().find(|so| &so.id == sv))
-                    .map(|so| so.label.clone())
-                    .or_else(|| item.detail.clone());
-                match (item.icon_text.as_ref(), detail) {
-                    (Some(ic), Some(d)) => format!("{ic} {} {d} ⌄", item.label).into(),
-                    (Some(ic), None) => format!("{ic} {} ⌄", item.label).into(),
-                    (None, Some(d)) => format!("{} {d} ⌄", item.label).into(),
-                    (None, None) => format!("{} ⌄", item.label).into(),
-                }
-            }
-            None => format!("{} ⌄", self.label).into(),
-        };
+        let detail = active_item.and_then(|item| {
+            self.sub_value
+                .as_ref()
+                .and_then(|sv| item.sub_options.iter().find(|so| &so.id == sv))
+                .map(|so| so.label.clone())
+                .or_else(|| item.detail.clone())
+        });
+        let icon_text = active_item.and_then(|item| item.icon_text.clone());
+        let reading = active_item.map_or_else(|| self.placeholder.clone(), |item| item.label.clone());
+        let name = [Some(self.label.clone()), icon_text.clone(), Some(reading.clone()), detail.clone()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
 
-        let mut trigger = Button::new(a, (self.id.clone(), "trigger"), trigger_text)
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm);
+        // The web's quiet trigger (`quietControl`, ink foreground): the caption role in
+        // medium, the small inset, the caption glyph gap, the hover fill, and the
+        // selected face while the panel is open. The reading is its parts: the accent
+        // glyph, the label, the muted detail and the muted caret at the caption glyph.
+        let palette = a.palette();
+        let glyph = a.caption_glyph();
+        let hover = palette.hover.gpui();
+        let selected = palette.selected.gpui();
+        let focus = a.workspace_colors().focus.gpui();
+        let open = self.open;
+        let tactile = a.motion_spec().press_scale < 0.999;
+        let mut trigger = gpui_kit::base::Button::new((self.id.clone(), "trigger"))
+            .accessibility_label(name)
+            .flex()
+            .flex_none()
+            .max_w_full()
+            .items_center()
+            .gap(px(glyph.gap))
+            .min_h(s.control_height_sm().max(s.target_min()))
+            .px(s.inset_sm())
+            .rounded(a.radius())
+            .type_role(a, TextRole::Caption)
+            .font_weight(gpui_kit::FontWeight::MEDIUM)
+            .text_color(palette.ink.gpui())
+            .cursor_pointer()
+            .when(open, |trigger| trigger.bg(selected))
+            .when(!open, |trigger| trigger.hover(move |style| style.bg(hover)))
+            .when(tactile, |trigger| trigger.active(|style| style.top(px(1.))))
+            // The ring follows keyboard focus only, as the web's `:focus-visible`: a
+            // pointer press, or the panel handing focus back after a pick, shows none.
+            .map(|trigger| crate::base::focus::keyboard_ring(trigger, focus))
+            .children(icon_text.map(|icon| {
+                // The web's icon slot: a size-4 square in the code face, in the accent.
+                div()
+                    .flex_none()
+                    .size(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family(a.mono_family())
+                    .text_color(a.series_color(crate::SeriesRole::One).gpui())
+                    .child(icon)
+            }))
+            .child(div().min_w_0().truncate().child(reading))
+            .children(detail.map(|detail| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(gpui_kit::FontWeight::NORMAL)
+                    .text_color(palette.muted.gpui())
+                    .child(detail)
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(palette.muted.gpui())
+                    .child(
+                        if open { IconName::ChevronUp } else { IconName::ChevronDown }
+                            .render(px(glyph.size)),
+                    ),
+            );
         if let Some(cb) = self.on_toggle {
             trigger = trigger.on_click(move |ev, win, cx| cb(ev, win, cx));
         }
@@ -1306,20 +1369,20 @@ impl RenderOnce for ConfigPicker {
                     .gap(s.gap_sm())
                     .cursor_pointer()
                     .child(Text::new(a, item.label.clone()).role(TextRole::Caption).medium(selected))
-                    .child(
-                        Text::new(
-                            a,
-                            if selected {
-                                "✓"
-                            } else if !item.sub_options.is_empty() {
-                                "›"
-                            } else {
-                                ""
-                            },
-                        )
-                        .role(TextRole::Caption)
-                        .muted(!selected),
-                    );
+                    .child(if selected {
+                        // The web row's check: the Base Icon at the caption glyph, in the ink.
+                        div()
+                            .flex()
+                            .flex_none()
+                            .text_color(a.palette().ink.gpui())
+                            .child(IconName::check(px(a.caption_glyph().size)))
+                            .into_any_element()
+                    } else {
+                        Text::new(a, if item.sub_options.is_empty() { "" } else { "›" })
+                            .role(TextRole::Caption)
+                            .muted(true)
+                            .into_any_element()
+                    });
                 if let Some(cb) = on_select.clone() {
                     row = row.on_click(move |_, win, cx| {
                         cb(item_id.clone(), default_sub.clone(), win, cx);
@@ -1332,7 +1395,7 @@ impl RenderOnce for ConfigPicker {
                     div()
                         .pt(s.gap_sm())
                         .border_t_1()
-                        .border_color(a.palette().border.gpui())
+                        .border_color(a.palette().border_muted().gpui())
                         .flex()
                         .flex_row()
                         .items_center()

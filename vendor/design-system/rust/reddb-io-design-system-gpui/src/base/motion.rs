@@ -14,10 +14,7 @@ use std::{
 
 /// A zero-blur spread shadow fills transparent controls on the WebGL
 /// backend. Use the same two-pixel stroke as the tab strip there.
-pub(super) fn focus_ring(
-    style: gpui_kit::StyleRefinement,
-    color: gpui_kit::Hsla,
-) -> gpui_kit::StyleRefinement {
+pub(crate) fn focus_ring<S: Styled>(style: S, color: gpui_kit::Hsla) -> S {
     #[cfg(target_family = "wasm")]
     return style.border_2().border_color(color);
     #[cfg(not(target_family = "wasm"))]
@@ -392,15 +389,17 @@ impl EdgeRun {
     }
 
     /// The box to draw for sibling `index`, whose own box is `to`, and whether it still moves.
+    /// A change of sibling glides from the box drawn last only when `seen`; otherwise it lands at once.
     fn sample(
         &mut self,
         index: usize,
         to: Option<Bounds<Pixels>>,
         now: Duration,
         spring: Option<(SpringSpec, Duration)>,
+        seen: bool,
     ) -> (Option<Bounds<Pixels>>, bool) {
         if index != self.index {
-            self.from = self.drawn;
+            self.from = self.drawn.filter(|_| seen);
             self.index = index;
             self.start = now;
         }
@@ -443,18 +442,134 @@ pub(super) fn settle_edge(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Bounds<Pixels>> {
+    settle_edge_seen(id, index, to, true, appearance, window, cx)
+}
+
+/// `settle_edge`, for a selection whose previous sibling may be out of sight:
+/// when the selection changes while `seen` is false (the sibling it left lies
+/// outside its scrolling region, or is gone), it lands at once.
+pub(crate) fn settle_edge_seen(
+    id: ElementId,
+    index: usize,
+    to: Option<Bounds<Pixels>>,
+    seen: bool,
+    appearance: &Appearance,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Bounds<Pixels>> {
     let now = cx.background_executor().now();
     let state = window.use_keyed_state((id, "settle-edge"), cx, |_, _| {
         (now, Cell::new(EdgeRun::resting(index)))
     });
     let (epoch, run) = state.read(cx);
     let mut next = run.get();
-    let (drawn, moving) = next.sample(index, to, now.duration_since(*epoch), appearance.settle());
+    let (drawn, moving) = next.sample(index, to, now.duration_since(*epoch), appearance.settle(), seen);
     if moving {
         window.request_animation_frame();
     }
     run.set(next);
     drawn
+}
+
+/// How far a tab panel starts from its place along the list's axis, as the
+/// web `TABS_PANEL_SHIFT`.
+pub(super) const TABS_PANEL_SHIFT: f32 = 8.;
+/// The opacity a tab panel starts from at most, as the web `TABS_PANEL_FADE`.
+pub(super) const TABS_PANEL_FADE: f32 = 0.6;
+
+/// A tab panel following the selection edge, as the web `tabsPanelMotion`:
+/// it enters from the side the edge moved toward, `TABS_PANEL_SHIFT` away and
+/// at `TABS_PANEL_FADE`, and settles in place on the motion level's settle
+/// spring. Snappy (Tactile) settles flush, never past its place; the bouncier
+/// springs overshoot as they do. A switch mid-slide starts from what is drawn,
+/// so quick switches never stack offsets or leave a panel half-faded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PanelRun {
+    index: usize,
+    /// The selected tab's position along the list's axis, when measured.
+    along: Option<f32>,
+    from: (f32, f32),
+    drawn: (f32, f32),
+    /// When the last switch began; `None` until the first, so a panel shown at rest stays still.
+    start: Option<Duration>,
+}
+
+impl PanelRun {
+    fn resting(index: usize, along: Option<f32>) -> Self {
+        Self { index, along, from: (0., 1.), drawn: (0., 1.), start: None }
+    }
+
+    /// The panel's offset along the axis and its opacity, and whether it still moves.
+    /// `along` is the selected tab's position; unmeasured, index order gives the side.
+    fn sample(
+        &mut self,
+        index: usize,
+        along: Option<f32>,
+        now: Duration,
+        spring: Option<(SpringSpec, Duration)>,
+        flush: bool,
+    ) -> (f32, f32, bool) {
+        if index != self.index {
+            let direction = match (self.along, along) {
+                (Some(from), Some(to)) if to != from => (to - from).signum(),
+                _ if index > self.index => 1.,
+                _ => -1.,
+            };
+            let (offset, opacity) = self.drawn;
+            self.from = (
+                (offset + direction * TABS_PANEL_SHIFT).clamp(-TABS_PANEL_SHIFT, TABS_PANEL_SHIFT),
+                opacity.min(TABS_PANEL_FADE),
+            );
+            self.index = index;
+            self.start = Some(now);
+        }
+        if along.is_some() {
+            self.along = along;
+        }
+        // How much of the way from the start the panel still has to go: 1 at the switch, 0 at rest.
+        let remaining = match (spring.filter(|(_, run)| !run.is_zero()), self.start) {
+            (Some((spring, run)), Some(start)) => {
+                let t = now.saturating_sub(start).as_secs_f32() / run.as_secs_f32();
+                if t >= 1. {
+                    0.
+                } else {
+                    let eased = spring.position(t * spring.settle_ms as f32 / 1000.);
+                    1. - if flush { eased.min(1.) } else { eased }
+                }
+            }
+            _ => 0.,
+        };
+        let drawn = (self.from.0 * remaining, (1. - (1. - self.from.1) * remaining).clamp(0., 1.));
+        self.drawn = drawn;
+        (drawn.0, drawn.1, remaining != 0.)
+    }
+}
+
+/// The offset along the list's axis and the opacity a tab panel draws at for
+/// tab `index`, whose position along the axis is `along` (as measured last
+/// frame). Calm and reduced motion draw it in place at once.
+pub(super) fn settle_panel(
+    id: ElementId,
+    index: usize,
+    along: Option<f32>,
+    appearance: &Appearance,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Pixels, f32) {
+    let now = cx.background_executor().now();
+    let state = window.use_keyed_state((id, "settle-panel"), cx, |_, _| {
+        (now, Cell::new(PanelRun::resting(index, along)))
+    });
+    let (epoch, run) = state.read(cx);
+    let mut next = run.get();
+    let flush = appearance.motion_spec().settle_spring == Some(crate::SpringName::Snappy);
+    let (offset, opacity, moving) =
+        next.sample(index, along, now.duration_since(*epoch), appearance.settle(), flush);
+    if moving {
+        window.request_animation_frame();
+    }
+    run.set(next);
+    (px(offset), opacity)
 }
 
 /// A count toward a target that keeps its speed when the target moves, as
@@ -913,6 +1028,47 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_panel_enters_from_the_side_the_edge_moved_toward_and_settles() {
+        use crate::{SpringName, SpringSpec};
+        let ms = |ms: u64| Duration::from_millis(ms);
+        let snappy = Some((SpringSpec::default_for(SpringName::Snappy), ms(320)));
+        let springy = Some((SpringSpec::default_for(SpringName::Springy), ms(780)));
+        // From the first tab (at 0) to the third (at 141): it starts 8px toward the third, at 0.6.
+        let mut run = PanelRun::resting(0, Some(0.));
+        assert_eq!(run.sample(0, Some(0.), ms(0), snappy, true), (0., 1., false));
+        assert_eq!(run.sample(2, Some(141.), ms(0), snappy, true), (TABS_PANEL_SHIFT, TABS_PANEL_FADE, true));
+        // Tactile settles flush: never past its place, never above full opacity, and at
+        // rest (asking for no more frames) once the spring reaches its place.
+        let mut last = TABS_PANEL_SHIFT;
+        for t in (10..320).step_by(10) {
+            let (offset, opacity, moving) = run.sample(2, Some(141.), ms(t), snappy, true);
+            assert!(offset >= 0. && offset <= last && opacity <= 1.);
+            assert_eq!(moving, offset != 0.);
+            last = offset;
+        }
+        assert_eq!(run.sample(2, Some(141.), ms(320), snappy, true), (0., 1., false));
+        // Playful overshoots a little, past its place and back.
+        let mut bouncy = PanelRun::resting(0, Some(0.));
+        bouncy.sample(2, Some(141.), ms(0), springy, false);
+        let least = (0..780).step_by(10).map(|t| bouncy.sample(2, Some(141.), ms(t), springy, false).0).fold(f32::MAX, f32::min);
+        assert!(least < 0. && least > -2.);
+        // Back the other way mid-slide: it starts from what is drawn, one shift back, never two.
+        let mut quick = PanelRun::resting(0, Some(0.));
+        quick.sample(2, Some(141.), ms(0), snappy, true);
+        let (drawn, faded, _) = quick.sample(2, Some(141.), ms(60), snappy, true);
+        let (offset, opacity, _) = quick.sample(1, Some(78.), ms(60), snappy, true);
+        assert!((offset - (drawn - TABS_PANEL_SHIFT)).abs() < 1e-5);
+        assert_eq!(opacity, faded.min(TABS_PANEL_FADE));
+        // The same way again, quickly: the offset never stacks past one shift.
+        let (again, _, _) = quick.sample(2, Some(141.), ms(70), snappy, true);
+        assert!(again <= TABS_PANEL_SHIFT);
+        assert_eq!(quick.sample(2, Some(141.), ms(400), snappy, true), (0., 1., false));
+        // Calm and reduced motion swap at once.
+        let mut calm = PanelRun::resting(0, Some(0.));
+        assert_eq!(calm.sample(2, Some(141.), ms(0), None, true), (0., 1., false));
+    }
+
+    #[test]
     fn a_tab_edge_carries_the_box_it_left_to_the_new_tab_and_settles() {
         use crate::{SpringName, SpringSpec};
         use gpui_kit::{Bounds, point, px, size};
@@ -922,20 +1078,25 @@ mod tests {
         // translate and scale do, rather than counting tabs in the new tab's width.
         let (wide, narrow, middle) = (tab(0., 120.), tab(200., 40.), tab(120., 80.));
         let mut run = EdgeRun::resting(0);
-        assert_eq!(run.sample(0, Some(wide), Duration::ZERO, spring), (Some(wide), false));
-        let (start, moving) = run.sample(2, Some(narrow), Duration::ZERO, spring);
+        assert_eq!(run.sample(0, Some(wide), Duration::ZERO, spring, true), (Some(wide), false));
+        let (start, moving) = run.sample(2, Some(narrow), Duration::ZERO, spring, true);
         assert_eq!((start, moving), (Some(wide), true));
-        let (mid, _) = run.sample(2, Some(narrow), Duration::from_millis(100), spring);
+        let (mid, _) = run.sample(2, Some(narrow), Duration::from_millis(100), spring, true);
         let mid = mid.unwrap();
         assert!(mid.origin.x > px(0.) && mid.origin.x < px(200.));
         assert!(mid.size.width < px(120.) && mid.size.width > px(40.));
         // Turning back mid-slide starts from the box drawn at that moment.
-        assert_eq!(run.sample(1, Some(middle), Duration::from_millis(100), spring).0, Some(mid));
-        assert_eq!(run.sample(1, Some(middle), Duration::from_millis(620), spring), (Some(middle), false));
+        assert_eq!(run.sample(1, Some(middle), Duration::from_millis(100), spring, true).0, Some(mid));
+        assert_eq!(run.sample(1, Some(middle), Duration::from_millis(620), spring, true), (Some(middle), false));
         // Calm and reduced motion land at once.
         let mut calm = EdgeRun::resting(0);
-        calm.sample(0, Some(wide), Duration::ZERO, None);
-        assert_eq!(calm.sample(2, Some(narrow), Duration::ZERO, None), (Some(narrow), false));
+        calm.sample(0, Some(wide), Duration::ZERO, None, true);
+        assert_eq!(calm.sample(2, Some(narrow), Duration::ZERO, None, true), (Some(narrow), false));
+        // A selection that left a sibling out of sight lands at once, then glides again once seen.
+        let mut unseen = EdgeRun::resting(0);
+        unseen.sample(0, Some(wide), Duration::ZERO, spring, true);
+        assert_eq!(unseen.sample(2, Some(narrow), Duration::ZERO, spring, false), (Some(narrow), false));
+        assert_eq!(unseen.sample(1, Some(middle), Duration::from_millis(10), spring, true), (Some(narrow), true));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 pub mod automation;
 /// Semantic controls and typography used by the App and Data kits.
 pub mod base;
+use base::focus::KitFocusRing as _;
 mod design_system;
 mod plane;
 include!("kits.rs");
@@ -78,6 +79,13 @@ const BUNDLED_ICONS: &[(&str, &[u8])] = &[
     ("reddb/icons/info.svg", include_bytes!("../assets/icons/info.svg")),
     ("reddb/icons/triangle-alert.svg", include_bytes!("../assets/icons/triangle-alert.svg")),
     ("reddb/icons/circle-alert.svg", include_bytes!("../assets/icons/circle-alert.svg")),
+    ("reddb/icons/star.svg", include_bytes!("../assets/icons/star.svg")),
+    ("reddb/icons/star-filled.svg", include_bytes!("../assets/icons/star-filled.svg")),
+    ("reddb/icons/ellipsis.svg", include_bytes!("../assets/icons/ellipsis.svg")),
+    ("reddb/icons/grip-vertical.svg", include_bytes!("../assets/icons/grip-vertical.svg")),
+    ("reddb/icons/arrow-right.svg", include_bytes!("../assets/icons/arrow-right.svg")),
+    ("reddb/icons/arrow-up.svg", include_bytes!("../assets/icons/arrow-up.svg")),
+    ("reddb/icons/arrow-down.svg", include_bytes!("../assets/icons/arrow-down.svg")),
     ("reddb/icons/trash.svg", include_bytes!("../assets/icons/trash.svg")),
     ("reddb/icons/window-maximize.svg", include_bytes!("../assets/icons/window-maximize.svg")),
     ("reddb/icons/window-minimize.svg", include_bytes!("../assets/icons/window-minimize.svg")),
@@ -294,11 +302,18 @@ pub(crate) trait TypeRole: Styled + Sized {
     /// The role on one line inside a chip, a key or a menu row, as the web's `leading-tight`.
     fn type_role_tight(self, appearance: &Appearance, role: TextRole) -> Self {
         self.type_role(appearance, role)
-            .line_height(appearance.text_size(role) * appearance.tight_line_height())
+            .line_height(Appearance::whole_line(appearance.text_size(role), appearance.tight_line_height()))
     }
 }
 
 impl<T: Styled> TypeRole for T {}
+
+/// An arrow in sans copy, drawn, because Space Grotesk carries no `→`: the web's inline
+/// `arrow-right` Icon at one em of `role`, in the ink its parent sets. Code-role text
+/// keeps the glyph, which JetBrains Mono carries.
+pub(crate) fn text_arrow(appearance: &Appearance, role: TextRole) -> gpui_kit::Div {
+    div().flex().flex_none().child(IconName::ArrowRight.render(appearance.text_size(role)))
+}
 
 /// The face's own kerning, which the web applies by default (`font-kerning: auto`).
 /// GPUI's DirectWrite shaper asks for ligatures only, so without it every pair the
@@ -309,6 +324,16 @@ pub(crate) fn kerned() -> gpui_kit::FontFeatures {
         gpui_kit::FontFeatures(Arc::new(vec![("kern".into(), 1)]))
     });
     KERN.clone()
+}
+
+/// The web's `numeric`: tabular, lining figures, so a column of readings or a delta
+/// keeps its width as the digits change. A feature set replaces the one it inherits,
+/// so it carries the face's kerning too.
+pub(crate) fn tabular_figures() -> gpui_kit::FontFeatures {
+    static TABULAR: std::sync::LazyLock<gpui_kit::FontFeatures> = std::sync::LazyLock::new(|| {
+        gpui_kit::FontFeatures(Arc::new(vec![("kern".into(), 1), ("tnum".into(), 1), ("lnum".into(), 1)]))
+    });
+    TABULAR.clone()
 }
 
 #[derive(Clone, Copy)]
@@ -361,11 +386,18 @@ pub enum IconName {
     Info,
     TriangleAlert,
     CircleAlert,
+    Star,
+    StarFilled,
+    Ellipsis,
+    GripVertical,
+    ArrowRight,
+    ArrowUp,
+    ArrowDown,
 }
 
 impl IconName {
     /// Every glyph, in the web's `BUILTIN_ICON_NAMES` order.
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 45] = [
         Self::Menu,
         Self::ChevronDown,
         Self::ArrowLeftFromLine,
@@ -404,6 +436,13 @@ impl IconName {
         Self::Info,
         Self::TriangleAlert,
         Self::CircleAlert,
+        Self::Star,
+        Self::StarFilled,
+        Self::Ellipsis,
+        Self::GripVertical,
+        Self::ArrowRight,
+        Self::ArrowUp,
+        Self::ArrowDown,
     ];
 
     pub(crate) fn check(size: Pixels) -> Icon {
@@ -455,6 +494,13 @@ impl IconName {
             Self::Info => "info",
             Self::TriangleAlert => "triangle-alert",
             Self::CircleAlert => "circle-alert",
+            Self::Star => "star",
+            Self::StarFilled => "star-filled",
+            Self::Ellipsis => "ellipsis",
+            Self::GripVertical => "grip-vertical",
+            Self::ArrowRight => "arrow-right",
+            Self::ArrowUp => "arrow-up",
+            Self::ArrowDown => "arrow-down",
         }
     }
 
@@ -499,6 +545,13 @@ impl IconName {
             Self::Info => "reddb/icons/info.svg",
             Self::TriangleAlert => "reddb/icons/triangle-alert.svg",
             Self::CircleAlert => "reddb/icons/circle-alert.svg",
+            Self::Star => "reddb/icons/star.svg",
+            Self::StarFilled => "reddb/icons/star-filled.svg",
+            Self::Ellipsis => "reddb/icons/ellipsis.svg",
+            Self::GripVertical => "reddb/icons/grip-vertical.svg",
+            Self::ArrowRight => "reddb/icons/arrow-right.svg",
+            Self::ArrowUp => "reddb/icons/arrow-up.svg",
+            Self::ArrowDown => "reddb/icons/arrow-down.svg",
         }
     }
 
@@ -771,6 +824,12 @@ impl Appearance {
         self.system.tokens.series_text_color(self.scheme(), role)
     }
 
+    /// The one red copy mark a view keeps: a quiet Tabs strip's active label
+    /// and Text's highlight tone. It holds 4.5:1 on every ground.
+    pub(crate) fn accent_copy_color(&self) -> Option<Color> {
+        self.system.tokens.accent_copy_color(self.scheme())
+    }
+
     /// The DS-local semibold weight (600), between the Label's medium and a
     /// heading's bold.
     pub fn semibold_weight(&self) -> FontWeight {
@@ -918,7 +977,16 @@ impl Appearance {
             TextRole::Display => heights.map_or(1.25, |heights| heights.display.unwrap_or(heights.title)),
             TextRole::Tag => heights.and_then(|heights| heights.tight).unwrap_or(1.1),
         };
-        self.text_size(role) * ratio
+        Self::whole_line(self.text_size(role), ratio)
+    }
+
+    /// A line height as the web sets it: the ratio times the size, on a whole
+    /// pixel, a half rounding up (CSS `round(nearest)`, `wholePixelLineHeight`
+    /// in the Theme). A 13px caption at 1.5 is 20px, an 11px eyebrow set snug
+    /// 14px. On a fractional line GPUI snaps the glyphs toward zero and Chrome
+    /// lays them out on the fraction, a pixel apart; on a whole pixel they agree.
+    pub fn whole_line(size: Pixels, ratio: f32) -> Pixels {
+        px((f32::from(size) * ratio + 0.5).floor())
     }
 
     /// The top padding that keeps one line of `role`, centred in a control
@@ -1088,10 +1156,6 @@ impl Appearance {
         let height = self.control_height(None);
         let inset = self.control_inset();
         let role = if self.control_size == ControlSize::Sm { TextRole::Caption } else { TextRole::Label };
-        let strong = matches!(
-            variant,
-            ButtonStyle::Primary | ButtonStyle::Segment { selected: true }
-        );
         let motion = self.motion_spec();
         let tactile = motion.press_scale < 0.999;
         // Supply one content row aligned 1:1 with `base::Button` so GPUI Kit's default
@@ -1119,15 +1183,14 @@ impl Appearance {
                 div()
                     .font_family(self.sans_family())
                     .type_role_tight(self, role)
-                    .font_weight(if strong {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
+                    // Medium in every style, like `base::Button` and the web's Button and ToggleGroup.
+                    .font_weight(FontWeight::MEDIUM)
                     .child(label.clone()),
             );
+        // GPUI Kit rings its Button on any focus; the Design System's ring shows after keyboard input only.
         let button = Button::new(id)
             .accessibility_label(label)
+            .keyboard_focus_ring(self.workspace_colors().focus.gpui())
             .relative()
             .with_size(Size::Size(height))
             .h(height)

@@ -250,7 +250,7 @@ impl RenderOnce for ProductOverview {
                     .child(Text::new(a, self.price).role(TextRole::Heading).medium(true)),
             );
         if let Some(rating) = self.rating {
-            col = col.child(Rating::new(a, (self.id.clone(), "rating"), rating));
+            col = col.child(Rating::new(a, (self.id.clone(), "rating"), "Rating", rating));
         }
         col = col.child(Text::new(a, self.description).role(TextRole::Body).muted(true));
         let mut add =
@@ -400,6 +400,8 @@ impl Review {
 impl RenderOnce for Review {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
+        // The web's read-only score: a disabled Rating named for its author.
+        let rating = Rating::new(a, self.id, format!("Rating by {}", self.author), self.rating).disabled(true);
         let mut header = div()
             .w_full()
             .flex()
@@ -412,7 +414,7 @@ impl RenderOnce for Review {
         }
         Card::new(a)
             .child(header)
-            .child(Rating::new(a, self.id, self.rating))
+            .child(rating)
             .child(Text::new(a, self.body).role(TextRole::Body))
     }
 }

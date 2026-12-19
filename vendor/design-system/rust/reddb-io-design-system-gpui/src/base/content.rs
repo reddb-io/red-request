@@ -1228,7 +1228,8 @@ impl RenderOnce for Table {
         }
         let last = columns.saturating_sub(1);
         let grid = self.dividers == TableDividers::Grid;
-        let column_edge = p.border_muted().gpui().opacity(0.6);
+        // The muted colour is already a faint ink, so a rule takes it as it is.
+        let column_edge = p.border_muted().gpui();
         let cell = |column: usize, content: AnyElement| {
             div()
                 .when(grid && column < last, |cell| cell.border_r_1().border_color(column_edge))
@@ -1281,7 +1282,7 @@ impl RenderOnce for Table {
             body = body.child(header);
         }
 
-        let divider = p.border_muted().gpui().opacity(if grid { 0.7 } else { 0.6 });
+        let divider = p.border_muted().gpui();
         for (idx, cells) in self.rows.into_iter().enumerate() {
             let mut row = div()
                 .w_full()

@@ -516,8 +516,7 @@ impl Render for Achievement {
                 }
                 Operation::Failed => {
                     snackbar = snackbar.action(
-                        a.button("retry", "Tentar de novo", ButtonStyle::Outline, None)
-                            .rounded(a.spatial().control_height_md() / 2.)
+                        Snackbar::text_action(a, "retry", "Tentar de novo")
                             .on_click(cx.listener(|v, _, w, cx| {
                                 v.operation_heading.focus(w, cx);
                                 v.operation = Some(Operation::Recovered);
@@ -657,6 +656,14 @@ mod tests {
                     w.render_frame(cx);
                     w.click(id, cx);
                     assert_eq!(view.read(cx).operation, Some(expected));
+                    if expected == Operation::Failed {
+                        // A text action is the web's `sm` pill, so the capsule is
+                        // control-sm plus its `gap-md` padding and 1px edges.
+                        w.render_frame(cx);
+                        let s = view.read(cx).appearance.spatial();
+                        let pill = w.find("operation-notice").bounds();
+                        assert_eq!(pill.size.height, s.control_height_sm() + s.gap_md() * 2. + px(2.));
+                    }
                 }
                 w.render_frame(cx);
                 for visual in [

@@ -1331,7 +1331,7 @@ mod tests {
             window.click((grid.clone(), "2026-11-28"), cx);
             window.click((grid.clone(), "next"), cx);
             window.render_frame(cx);
-            assert_eq!(window.find(bounds.clone()).label(), Some("2026-11-28 → …"));
+            assert_eq!(window.find(bounds.clone()).label(), Some("2026-11-28 to …"));
             assert_eq!(window.find(panel.clone()).bounds().size, size);
             window.click((grid.clone(), "2027-01-15"), cx);
             window.render_frame(cx);
@@ -1340,7 +1340,7 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(
                 window.find(bounds.clone()).label(),
-                Some("2026-11-28 → 2027-01-15")
+                Some("2026-11-28 to 2027-01-15")
             );
             assert_eq!(window.find(panel.clone()).bounds().size, size);
             window.click("more-periods", cx);
@@ -1362,7 +1362,7 @@ mod tests {
                 window.find((grid.clone(), "month")).label(),
                 Some("December 2026")
             );
-            assert_eq!(window.find(bounds).label(), Some("2026-11-28 → 2027-01-15"));
+            assert_eq!(window.find(bounds).label(), Some("2026-11-28 to 2027-01-15"));
             window.click("more-periods", cx);
             assert!(window.try_find("extra-periods").is_none());
             assert_eq!(window.find(panel).bounds().size, size);

@@ -2,7 +2,10 @@ use crate::base::{
     Button, ButtonVariant, Card, Meter, NumberTicker, NumberTickerFormat, Text, Tone, feedback,
     format_ticker_value, status_dot,
 };
-use crate::{Appearance, ControlSize, IconName, TextRole, TypeRole as _, specs::list_row as list_row_spec};
+use crate::{
+    Appearance, ControlSize, IconName, TextRole, TypeRole as _, specs::list_row as list_row_spec,
+    specs::page_heading as page_heading_spec,
+};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
@@ -10,11 +13,15 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-/// Top-of-page heading bar with optional eyebrow, title, description, and trailing actions.
+/// The one title at the top of an application page, the web's PageHeading:
+/// an optional context line and the title (with an optional description) on
+/// the left, the page's actions on the right, over the sunken plane's rule.
+/// The row wraps the actions below the title once the title column would
+/// drop under 20rem.
 #[derive(IntoElement)]
 pub struct PageHeading {
     appearance: Appearance,
-    eyebrow: Option<SharedString>,
+    context: Option<AnyElement>,
     title: SharedString,
     description: Option<SharedString>,
     actions: crate::Children,
@@ -24,18 +31,26 @@ impl PageHeading {
     pub fn new(appearance: &Appearance, title: impl Into<SharedString>) -> Self {
         Self {
             appearance: appearance.clone(),
-            eyebrow: None,
+            context: None,
             title: title.into(),
             description: None,
             actions: crate::Children::new(),
         }
     }
 
-    pub fn eyebrow(mut self, eyebrow: impl Into<SharedString>) -> Self {
-        self.eyebrow = Some(eyebrow.into());
+    /// Caller-owned context above the title, such as Breadcrumbs or the
+    /// workspace's name: set in the body role, muted, as the web's `context`.
+    pub fn context(mut self, context: impl IntoElement) -> Self {
+        self.context = Some(context.into_any_element());
         self
     }
 
+    /// A line of text as the context; see [`Self::context`].
+    pub fn eyebrow(self, eyebrow: impl Into<SharedString>) -> Self {
+        self.context(eyebrow.into())
+    }
+
+    /// Supporting line under the title, held to the prose measure.
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
         self
@@ -51,44 +66,55 @@ impl PageHeading {
         self.actions.push(element.into_any_element());
         self
     }
+
+    /// The page's links and controls, in order, as the web's `actions`.
+    pub fn actions<E: IntoElement>(mut self, actions: impl IntoIterator<Item = E>) -> Self {
+        for action in actions {
+            self.actions.push(action.into_any_element());
+        }
+        self
+    }
 }
 
 impl RenderOnce for PageHeading {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let s = a.spatial();
-        let mut copy = div().flex_1().min_w_0().flex().flex_col().gap(s.gap_sm());
-        if let Some(eyebrow) = self.eyebrow {
-            copy = copy.child(Text::new(a, eyebrow).role(TextRole::Caption).muted(true).medium(true));
+        let p = a.palette();
+        // The layout, the rule and the slots' roles and inks are the Spec's
+        // (page-heading.spec.json), as the web's recipe extends it.
+        let slots = page_heading_spec::resolve(page_heading_spec::Props {});
+        // The text slots are blocks, as the web's, so a long line wraps to the
+        // slot's width instead of running on (`SpecSlot::apply_text`).
+        let mut identity = slots.identity.apply(div(), a);
+        if let Some(context) = self.context {
+            identity = identity.child(slots.context.apply_text(div(), a).child(context));
         }
-        copy = copy.child(Text::new(a, self.title).role(TextRole::Title).medium(true));
-        if let Some(desc) = self.description {
-            copy = copy.child(Text::new(a, desc).role(TextRole::Body).muted(true));
+        // The title role's own weight and tracking, as the Base Heading sets it.
+        identity = identity.child(Text::new(a, self.title).role(TextRole::Title));
+        if let Some(description) = self.description {
+            identity = identity.child(
+                slots
+                    .description
+                    .apply_text(div(), a)
+                    // The web's `max-w-prose`, which the Spec does not carry.
+                    .max_w(crate::base::prose_measure(a, window))
+                    .child(description),
+            );
         }
 
-        let mut row = div()
+        // The web's root inherits the page's body text and ink; GPUI has no
+        // inheritance past the component, so the root sets them for a plain
+        // action or context.
+        let mut row = slots
+            .root
+            .apply(div(), a)
             .w_full()
             .min_w_0()
-            .pb(s.inset_md())
-            .border_b_1()
-            .border_color(a.palette().border.gpui())
-            .flex()
-            .flex_row()
-            .items_end()
-            .justify_between()
-            .gap(s.gap_md())
-            .child(copy);
-
+            .type_role(a, TextRole::Body)
+            .text_color(p.ink.gpui())
+            .child(identity);
         if !self.actions.is_empty() {
-            row = row.child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(s.gap_sm())
-                    .children(self.actions),
-            );
+            row = row.child(slots.actions.apply(div(), a).children(self.actions));
         }
         row
     }
@@ -979,6 +1005,57 @@ fn usage_reading(used: f64, limit: f64) -> UsageReading {
         } else {
             Tone::Success
         },
+    }
+}
+
+#[cfg(test)]
+mod page_heading_tests {
+    use super::*;
+    use crate::Scheme;
+    use gpui_kit::{Bounds, Context, Render, TestAppContext};
+    use std::{cell::RefCell, rc::Rc};
+
+    /// Two headings 300px wide, one with a word of description and one with a
+    /// long line, reporting their bounds.
+    struct Host {
+        appearance: Appearance,
+        bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let a = &self.appearance;
+            let bounds = self.bounds.clone();
+            let long = "Every request this workspace received in the last day, newest first.";
+            div()
+                .w(px(300.))
+                .flex()
+                .flex_col()
+                .on_children_prepainted(move |children, _, _| *bounds.borrow_mut() = children)
+                .child(PageHeading::new(a, "Requests").description("Today"))
+                .child(PageHeading::new(a, "Requests").description(long))
+        }
+    }
+
+    /// A description longer than the heading wraps inside it, as the web's,
+    /// instead of running on past the heading's edge on one line.
+    #[gpui_kit::test]
+    fn a_long_description_wraps_inside_the_heading(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let bounds = Rc::new(RefCell::new(Vec::new()));
+        let spots = bounds.clone();
+        let (_, cx) = cx.add_window_view(move |_, cx| Host {
+            appearance: Appearance::initialize(cx, Scheme::Light),
+            bounds: spots,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (short, long) = (bounds.borrow()[0], bounds.borrow()[1]);
+        let line = cx.update(|_, cx| {
+            let a = Appearance::initialize(cx, Scheme::Light);
+            a.text_line_height(TextRole::Body)
+        });
+        assert_eq!(long.size.width, px(300.));
+        assert!(long.size.height >= short.size.height + line, "{short:?} then {long:?}");
     }
 }
 

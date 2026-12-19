@@ -126,10 +126,9 @@ impl Desktop {
             .find(|(tab, _, _)| *tab == self.response_tab)
             .map_or("body", |(_, value, _)| *value);
         // A list-only tablist that fills the column; the content region beside it
-        // stays application-owned so each section keeps its own scrolling. The
-        // gap-sm wrapper lines the tab text up with the status line above; flush,
-        // it sits left of it (reported as a Tiny gap).
-        let nav = div().flex_none().p(px(t.sp.gap_sm)).child(
+        // stays application-owned so each section keeps its own scrolling. Since .65
+        // the DS starts the labels on the panel inset, in line with the status line.
+        let nav = div().flex_none().child(
             Tabs::new(
                 a,
                 "response-sections",
@@ -235,7 +234,6 @@ impl Desktop {
         // The DS read-only inspector: row-xs rows in the Code role, a long value
         // truncated with its full text in a tooltip.
         let table = KeyValueTable::new(&self.skin, "response-headers-rows", "Response headers")
-            .header_hidden(true)
             .mono(true)
             .mono_keys(true)
             .rows(
@@ -593,13 +591,10 @@ impl Desktop {
         label: &'static str,
         rows: Vec<(&'static str, String)>,
     ) -> KeyValueTable {
-        KeyValueTable::new(&self.skin, id, label)
-            .header_hidden(true)
-            .mono(true)
-            .rows(
-                rows.into_iter()
-                    .map(|(name, value)| KeyValueRow::new(name, name, value)),
-            )
+        KeyValueTable::new(&self.skin, id, label).mono(true).rows(
+            rows.into_iter()
+                .map(|(name, value)| KeyValueRow::new(name, name, value)),
+        )
     }
 }
 

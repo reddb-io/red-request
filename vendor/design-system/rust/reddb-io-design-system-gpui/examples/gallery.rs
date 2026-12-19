@@ -237,9 +237,10 @@ mod tests {
                     window.click(density.key(), cx);
                     let appearance = &gallery.read(cx).appearance;
                     let s = appearance.region(Some(density)).spatial();
+                    // The heading band keeps a full row over its 1px edge rule, as the web's.
                     assert_eq!(
                         window.find("column-headings").bounds().size.height,
-                        s.table_row()
+                        s.table_row() + px(1.)
                     );
                     assert_eq!(window.find("gallery-search").bounds(), controls);
                 }

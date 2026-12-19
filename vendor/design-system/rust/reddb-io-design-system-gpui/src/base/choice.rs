@@ -182,6 +182,7 @@ pub struct Checkbox {
     state: CheckboxState,
     disabled: bool,
     label_hidden: bool,
+    cell: bool,
     on_change: Option<Change<CheckboxState>>,
 }
 
@@ -200,8 +201,18 @@ impl Checkbox {
             state,
             disabled: false,
             label_hidden: false,
+            cell: false,
             on_change: None,
         }
+    }
+
+    /// A table cell's mark, as the web's KeyValueTable toggle: the box at its
+    /// glyph (icon-size-md) with no larger minimum target, filling the cell's
+    /// height so the whole column of its row takes the pointer. The row keeps
+    /// its own height.
+    pub(crate) fn cell(mut self, cell: bool) -> Self {
+        self.cell = cell;
+        self
     }
 
     /// Excludes the checkbox from activation and Tab navigation.
@@ -230,7 +241,10 @@ impl Checkbox {
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let appearance = self.appearance.for_app(cx);
-        let style = ChoiceStyle::new(&appearance);
+        let mut style = ChoiceStyle::new(&appearance);
+        if self.cell {
+            style.target = style.glyph;
+        }
         // The check draws itself from its short leg to its long one over the
         // settle time, on the web's `reddb-check-draw` keyframes. Clearing it
         // is immediate.
@@ -307,6 +321,7 @@ impl RenderOnce for Checkbox {
             )
             .child(style.slot().child(indicator))
             .when(!self.label_hidden, |row| row.child(self.label))
+            .when(self.cell, |row| row.h_full().justify_center())
     }
 }
 

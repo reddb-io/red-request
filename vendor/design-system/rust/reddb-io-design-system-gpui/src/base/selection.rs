@@ -1,8 +1,8 @@
 use super::{CollectionQuery, Field, input_group::Join};
-use crate::{Appearance, ControlSize, Density, IconName, TextRole, TypeRole as _, specs::select as select_spec};
+use crate::{Appearance, ControlSize, Density, IconName, SeriesRole, TextRole, TypeRole as _, specs::select as select_spec};
 use gpui::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, Role,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce, Role,
     SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, TestSupportExt as _,
     Window,
     base::{ElementExt as _, LogicalStyledExt as _},
@@ -46,6 +46,7 @@ pub struct SelectOption {
     label: SharedString,
     keywords: Vec<SharedString>,
     disabled: bool,
+    series: Option<SeriesRole>,
 }
 
 impl SelectOption {
@@ -56,7 +57,16 @@ impl SelectOption {
             label: label.into(),
             keywords: Vec::new(),
             disabled: false,
+            series: None,
         }
+    }
+
+    /// Sets the choice in a data series' copy ink, in the list and in the
+    /// trigger once chosen, for a value that names a kind, such as an HTTP
+    /// method. The label still carries the meaning.
+    pub fn series(mut self, series: SeriesRole) -> Self {
+        self.series = Some(series);
+        self
     }
 
     /// Adds searchable aliases, descriptions or codes to this choice.
@@ -88,6 +98,29 @@ impl SearchableListItem for SelectOption {
     }
 }
 
+/// The Spec's series axis for an option's series.
+fn spec_series(series: Option<SeriesRole>) -> select_spec::Series {
+    match series {
+        None => select_spec::Series::None,
+        Some(SeriesRole::One) => select_spec::Series::Series1,
+        Some(SeriesRole::Two) => select_spec::Series::Series2,
+        Some(SeriesRole::Three) => select_spec::Series::Series3,
+        Some(SeriesRole::Four) => select_spec::Series::Series4,
+        Some(SeriesRole::Five) => select_spec::Series::Series5,
+        Some(SeriesRole::Six) => select_spec::Series::Series6,
+        Some(SeriesRole::Highlight) => select_spec::Series::SeriesHighlight,
+    }
+}
+
+/// The ink the Spec gives an option's series; `None` keeps the row's own.
+fn series_ink(appearance: &Appearance, series: Option<SeriesRole>) -> Option<Hsla> {
+    let series = spec_series(series);
+    select_spec::resolve(select_spec::Props { series, ..Default::default() })
+        .root
+        .text
+        .map(|text| text.color(appearance))
+}
+
 mod multiple;
 pub use multiple::SearchSelect;
 
@@ -108,6 +141,13 @@ impl Options {
             .map(|item| item.label.chars().count())
             .max()
             .unwrap_or(0)
+    }
+
+    fn series(&self) -> Vec<(SharedString, SeriesRole)> {
+        self.items
+            .iter()
+            .filter_map(|item| Some((item.value.clone(), item.series?)))
+            .collect()
     }
 
     fn new(
@@ -191,6 +231,7 @@ impl SearchableListDelegate for Options {
     ) -> Option<AnyElement> {
         let appearance = self.appearance.borrow();
         let spacing = appearance.spatial();
+        let (kit_x, kit_y) = kit_row_inset(popup_size(appearance.density()));
         let choice = appearance
             .system
             .tokens
@@ -200,7 +241,14 @@ impl SearchableListDelegate for Options {
                 .flex()
                 .w_full()
                 .min_w_0()
-                .min_h(spacing.control_height_md())
+                // The web's row is `inset-sm` on every side and at least a `md`
+                // control tall, in a popup padded `inset-sm` inside a 1px edge.
+                // GPUI Kit pads the popup 4px and each row by its size's own
+                // inset, so the rest is added here: the label starts and the row
+                // stands where the web's do.
+                .min_h(spacing.control_height_md() - kit_y * 2.)
+                .px((px(1.) + spacing.inset_sm() * 2. - KIT_POPUP_INSET - kit_x).max(px(0.)))
+                .py((spacing.inset_sm() - kit_y).max(px(0.)))
                 .items_center()
                 .justify_between()
                 .gap(spacing.gap_md())
@@ -217,6 +265,9 @@ impl SearchableListDelegate for Options {
                             move |window, cx| Tooltip::new(label.clone()).build(window, cx)
                         })
                         .when(checked, |label| label.font_weight(FontWeight::MEDIUM))
+                        .when_some(series_ink(&appearance, item.series.filter(|_| !item.disabled)), |label, ink| {
+                            label.text_color(ink)
+                        })
                         .child(item.label.clone())
                         .test_support(),
                 )
@@ -228,11 +279,44 @@ impl SearchableListDelegate for Options {
     }
 }
 
+/// GPUI Kit's inset between a popup's edge and its rows.
+const KIT_POPUP_INSET: Pixels = px(4.);
+
+/// GPUI Kit's own inset on a popup row at each size (`list_px`, `list_py`).
+fn kit_row_inset(size: Size) -> (Pixels, Pixels) {
+    match size {
+        Size::Small => (px(5.), px(2.)),
+        Size::Large => (px(9.), px(8.)),
+        _ => (px(7.), px(4.)),
+    }
+}
+
+/// The kit size a popup's rows take at each Density.
+pub(super) fn popup_size(density: Density) -> Size {
+    match density {
+        Density::Tiny => Size::Small,
+        Density::Spacious => Size::Large,
+        Density::Compact | Density::Comfortable => Size::Medium,
+    }
+}
+
+/// The popup's search field reads as the web's.
+pub(super) const SEARCH_PLACEHOLDER: &str = "Search options";
+
+/// The popup's width, as the web's: at least 20rem or its anchor, whichever is wider,
+/// and never wider than the window less `inset-md` on each side.
+pub(super) fn popup_width(appearance: &Appearance, anchor: Pixels, window: &Window) -> Pixels {
+    let available = (window.viewport_size().width - appearance.spatial().inset_md() * 2.).max(px(1.));
+    (window.rem_size() * 20.).max(anchor).min(available)
+}
+
 /// Persistent selection state for a Select or Combobox.
 #[derive(Clone)]
 pub struct Selection {
     trigger: FocusHandle,
     longest_label: Rc<Cell<usize>>,
+    /// Each option's series, for the trigger's ink once that option is chosen.
+    series: Rc<RefCell<Vec<(SharedString, SeriesRole)>>>,
     native: Entity<NativeSelection<Options>>,
     appearance: Rc<RefCell<Appearance>>,
 }
@@ -247,12 +331,14 @@ impl Selection {
         let appearance = Rc::new(RefCell::new(appearance.clone()));
         let delegate = Options::new(options, Rc::clone(&appearance));
         let longest_label = Rc::new(Cell::new(delegate.longest_label()));
+        let series = Rc::new(RefCell::new(delegate.series()));
         let native = cx.new(|cx| NativeSelection::new(delegate, None, window, cx).searchable(true));
         Self {
             trigger: native.focus_handle(cx),
             native,
             appearance,
             longest_label,
+            series,
         }
     }
 
@@ -282,6 +368,7 @@ impl Selection {
     ) {
         let delegate = Options::new(options, Rc::clone(&self.appearance));
         self.longest_label.set(delegate.longest_label());
+        *self.series.borrow_mut() = delegate.series();
         self.native
             .update(cx, |state, cx| state.set_items(delegate, window, cx));
     }
@@ -493,7 +580,16 @@ impl RenderOnce for SelectionField {
         let size = self.size.unwrap_or_else(|| appearance.control_size().into());
         // The Spec owns the row, the edge, the radius and the size's height
         // floor and inline inset, the same as the web recipe.
-        let slots = select_spec::resolve(select_spec::Props { size, emphasis: self.emphasis });
+        // The chosen option's series sets the value in that series' copy ink.
+        let series = self.selection.value(cx).and_then(|value| {
+            let series = self.selection.series.borrow();
+            series.iter().find(|(v, _)| v == value).map(|(_, role)| *role)
+        });
+        let slots = select_spec::resolve(select_spec::Props {
+            size,
+            emphasis: self.emphasis,
+            series: spec_series(series),
+        });
         let height = match size {
             SelectSize::ThreeXs => spacing.control_height_3xs(),
             SelectSize::TwoXs => spacing.control_height_2xs(),
@@ -508,18 +604,16 @@ impl RenderOnce for SelectionField {
             window.use_keyed_state((self.field.id.clone(), "anchor-width"), cx, |_, _| px(0.));
         let body = appearance.text_size(TextRole::Body);
         // Allow long paths to use the space beside a narrow toolbar trigger.
-        let preferred =
-            body * (self.selection.longest_label.get() as f32 * 0.6 + 4.).clamp(24., 64.);
-        let available = (window.viewport_size().width - 2. * spacing.gap_md()).max(px(1.));
-        let menu_width = preferred.max(*anchor_width.read(cx)).min(available);
-        let popup_size = match appearance.density() {
-            Density::Tiny => Size::Small,
-            Density::Compact => Size::Medium,
-            Density::Comfortable => Size::Medium,
-            Density::Spacious => Size::Large,
-        };
+        let long_label = body * (self.selection.longest_label.get() as f32 * 0.6 + 4.).min(64.);
+        let menu_width = popup_width(appearance, (*anchor_width.read(cx)).max(long_label), window);
+        let popup_size = popup_size(appearance.density());
+        // The Design System draws the trigger's frame and its ring: GPUI Kit's
+        // rings on any focus, and the kit hands focus back to the trigger after
+        // a pointer pick, so the ring stayed after a mouse choice. The web rings
+        // the trigger for `:focus-visible` only.
         let control = NativeSelect::new(&self.selection.native)
             .id(self.field.id.clone())
+            .appearance(false)
             // The kit sizes its own chevron by the popup step (14px at Tiny) and
             // in its own glyph; the Design System's caret is drawn over it below.
             .icon({
@@ -536,6 +630,7 @@ impl RenderOnce for SelectionField {
             .cleanable(self.clearable)
             .disabled(self.disabled)
             .with_size(popup_size)
+            .search_placeholder(SEARCH_PLACEHOLDER)
             .menu_width(menu_width)
             .menu_max_h(spacing.control_height_md() * 8.);
         let bare = self.bare && !self.field.is_invalid();
@@ -552,8 +647,14 @@ impl RenderOnce for SelectionField {
             .pt(appearance.centred_line_inset(height, TextRole::Label))
             .border_color(if bare { gpui::transparent_black() } else { self.field.border_color().gpui() })
             .bg(if self.bare { gpui::transparent_black() } else { palette.canvas.gpui() })
-            .text_color(palette.ink.gpui());
+            .when(slots.root.text.is_none(), |control| control.text_color(palette.ink.gpui()))
+            .when(self.disabled, |control| control.opacity(0.5));
         let control = self.join.apply(control);
+        let control = super::focus::ring_when(
+            control,
+            !self.disabled && super::focus::keyboard_focused(&self.selection.trigger, window),
+            appearance.workspace_colors().focus.gpui(),
+        );
         let selection = self.selection.clone();
         let has_value = selection.value(cx).is_some();
         let can_clear = self.clearable && !self.disabled && has_value;
@@ -744,6 +845,107 @@ mod caret_slot_tests {
                 );
             })
             .unwrap();
+        }
+    }
+
+    struct Pickers {
+        appearance: Appearance,
+        method: Select,
+        url: Entity<InputState>,
+        alone: Select,
+    }
+
+    impl Render for Pickers {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let a = &self.appearance;
+            a.canvas()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(40.))
+                .child(
+                    div().id("group").test_support().w(px(480.)).child(
+                        InputGroup::new(a, "request", "Request")
+                            .addon(self.method.render(a, "method", "Method"))
+                            .field(Input::new(a, "url", &self.url, "URL")),
+                    ),
+                )
+                .child(div().id("alone-field").test_support().w(px(200.)).child(self.alone.render(a, "alone", "Region")))
+        }
+    }
+
+    /// The trigger rings for the web's `:focus-visible` only: a pointer pick
+    /// hands focus back without a ring, and Escape returns focus, ringed, to
+    /// the trigger that opened the list, in an InputGroup and on its own.
+    #[test]
+    fn a_pointer_pick_leaves_no_ring_and_escape_returns_to_the_trigger() {
+        use super::super::focus::keyboard_focused;
+        use gpui_kit::Focusable as _;
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let (handle, view) = app.update(|cx| {
+            let appearance = Appearance::initialize(cx, Scheme::Dark).region(Some(Density::Tiny));
+            let mut view = None;
+            let handle = open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(600.), px(400.)),
+                    })),
+                    focus: true,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    let v = cx.new(|cx| {
+                        let options = |values: [&'static str; 2]| values.map(|v| SelectOption::new(v, v));
+                        let method = Select::new(&appearance, options(["GET", "POST"]), window, cx);
+                        method.selection().set_value(Some("GET"), window, cx);
+                        let alone = Select::new(&appearance, options(["eu", "us"]), window, cx);
+                        let url = cx.new(|cx| InputState::new(window, cx));
+                        Pickers { appearance, method, url, alone }
+                    });
+                    view = Some(v.clone());
+                    v
+                },
+            )
+            .unwrap()
+            .0;
+            (handle, view.unwrap())
+        });
+        // Each step in its own update, so the kit's deferred confirm and cancel run.
+        let mut step = |f: &dyn Fn(&mut Window, &mut gpui_kit::App)| {
+            app.update_window(handle, |_, window, cx| f(window, cx)).unwrap();
+            app.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        };
+        let trigger = |cx: &gpui_kit::App, alone: bool| {
+            let v = view.read(cx);
+            if alone { v.alone.selection().trigger.clone() } else { v.method.selection().trigger.clone() }
+        };
+        step(&|w, cx| w.render_frame(cx));
+        step(&|w, cx| w.within("group").click("select-trigger", cx));
+        step(&|w, cx| w.hover("POST", cx));
+        step(&|w, cx| w.click("POST", cx));
+        step(&|w, cx| {
+            let t = trigger(cx, false);
+            assert_eq!(view.read(cx).method.selection().value(cx).map(|v| v.as_ref()), Some("POST"));
+            assert!(t.is_focused(w), "the kit hands focus back to the trigger");
+            assert!(!keyboard_focused(&t, w), "a pointer pick shows no ring");
+        });
+        step(&|w, cx| w.click("url", cx));
+        for alone in [false, true] {
+            step(&|w, cx| {
+                if alone { w.within("alone-field").click("select-trigger", cx) } else { w.within("group").click("select-trigger", cx) }
+            });
+            step(&|w, cx| assert!(!trigger(cx, alone).is_focused(w), "the open list holds focus"));
+            step(&|w, cx| w.press("escape", cx));
+            step(&|w, cx| {
+                let t = trigger(cx, alone);
+                assert!(t.is_focused(w) && keyboard_focused(&t, w), "Escape returns a ringed focus to the trigger ({alone})");
+                assert!(!view.read(cx).url.read(cx).focus_handle(cx).is_focused(w));
+            });
         }
     }
 }

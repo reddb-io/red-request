@@ -179,7 +179,7 @@ impl RenderOnce for DescriptionList {
                     .gap_y(row_gap)
                     .grid_cols(if columns { 3 } else { 1 })
                     .when(dividers && idx > 0, |row| {
-                        row.border_t_1().border_color(palette.border.gpui()).pt(row_pad)
+                        row.border_t_1().border_color(palette.border_muted().gpui()).pt(row_pad)
                     })
                     .when(dividers && idx + 1 < total, |row| row.pb(row_pad))
                     .child(term)

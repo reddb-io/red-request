@@ -130,7 +130,7 @@ pub struct Text {
 pub type TextInk = text::Ink;
 
 /// A status ink for copy, matching the web's Text `tone`: a [Tone], or
-/// `Highlight`, the series highlight's text ink. A [Tone] converts.
+/// `Highlight`, the accent copy ink (the web's `accent-copy`). A [Tone] converts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TextTone {
     #[default]
@@ -157,13 +157,12 @@ impl From<Tone> for TextTone {
 impl Appearance {
     /// The text ink of a tone, for copy drawn outside [Text]: the colour a
     /// Badge or Alert sets its copy in (the feedback foreground, never the
-    /// fill), the ink for `Neutral`, and the series highlight's text ink for
-    /// `Highlight`. Each holds 4.5:1 on the canvas, base and sunken grounds.
+    /// fill), the ink for `Neutral`, and the accent copy ink for `Highlight`. Each holds 4.5:1 on the canvas, base and sunken grounds.
     pub fn tone_ink(&self, tone: impl Into<TextTone>) -> Hsla {
         let tone = match tone.into() {
             TextTone::Highlight => {
                 let palette = self.palette();
-                return self.series_text_color(SeriesRole::Highlight).map_or_else(
+                return self.accent_copy_color().map_or_else(
                     || {
                         let hue = self.series_color(SeriesRole::Highlight).gpui();
                         feedback::readable(hue, palette.ink.gpui(), palette.canvas.gpui())
@@ -453,7 +452,7 @@ impl RenderOnce for Prose {
 }
 
 /// 65ch of the body role, as CSS measures `ch`: the advance of `0` in the body face.
-fn prose_measure(a: &Appearance, window: &Window) -> gpui_kit::Pixels {
+pub(crate) fn prose_measure(a: &Appearance, window: &Window) -> gpui_kit::Pixels {
     let size = a.text_size(TextRole::Body);
     let font = gpui_kit::Font {
         weight: a.text_weight(TextRole::Body).unwrap_or_default(),
@@ -590,6 +589,26 @@ mod tests {
             }
             // A Tone converts, and reads the same ink a Badge sets its copy in.
             assert_eq!(a.tone_ink(Tone::Danger), feedback::colors(&a, Tone::Danger).foreground.gpui());
+        });
+    }
+
+    #[test]
+    fn every_role_sets_a_whole_pixel_line_a_half_rounding_up_as_the_web() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        app.update(|cx| {
+            let a = Appearance::initialize(cx, crate::Scheme::Light);
+            // CSS `round(nearest)`: 11px snug is 14 (13.75), 13px at 1.5 is 20 (19.5).
+            assert_eq!(Appearance::whole_line(gpui_kit::px(11.), 1.25), gpui_kit::px(14.));
+            assert_eq!(Appearance::whole_line(gpui_kit::px(13.), 1.5), gpui_kit::px(20.));
+            for density in crate::Density::ALL {
+                let a = a.region(Some(density));
+                for role in [TextRole::Body, TextRole::Caption, TextRole::Eyebrow, TextRole::Label, TextRole::Code,
+                    TextRole::Heading, TextRole::Title, TextRole::Display, TextRole::Tag] {
+                    let line = f32::from(a.text_line_height(role));
+                    assert_eq!(line, line.round(), "{density:?} {role:?}: {line}");
+                }
+            }
         });
     }
 

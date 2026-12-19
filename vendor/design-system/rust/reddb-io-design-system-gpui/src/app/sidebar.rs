@@ -655,14 +655,6 @@ impl SidebarPanel {
         };
         let title_hidden = self.title_hidden;
         let eyebrow = self.eyebrow;
-        // The browser lays the lead's lines out on fractional heights (an 11px
-        // eyebrow set snug is 13.75px tall) and paints what follows on the nearest pixel, a
-        // half rounding up, where GPUI lands a pixel higher. Each line takes the
-        // browser's whole pixel, so the lines and the rows below land where the
-        // web draws them; the glyphs keep their own line, as the browser sets them.
-        // The title and eyebrow set snug (the Spec's `leading`), as one block.
-        let whole_line = |line: Option<Pixels>| px(f32::from(line.unwrap_or_default()).round());
-        let title_line = whole_line(title.resolve_line_height(a));
         let actions = self.actions.map(|actions| {
             div().ml_auto().flex().flex_shrink_0().items_center().gap(a.spatial().gap_sm()).child(actions)
         });
@@ -674,15 +666,11 @@ impl SidebarPanel {
                     spec.lead
                         .apply(div(), a)
                         .child(
-                            title.apply(div(), a).block().h(title_line).child(self.label.clone()),
+                            title.apply(div(), a).block().child(self.label.clone()),
                         )
                         .children(eyebrow.map(|eyebrow| {
                             spec.eyebrow
                                 .apply(div(), a)
-                                .h(whole_line(spec.eyebrow.resolve_line_height(a)))
-                                // A fractional snug line (13.75px at Tiny) sets its glyph a pixel
-                                // higher in the browser than GPUI's: the glyph takes the whole pixel below.
-                                .line_height(px(f32::from(spec.eyebrow.resolve_line_height(a).unwrap_or_default()).floor()))
                                 .truncate()
                                 .child(eyebrow.to_uppercase())
                         }))

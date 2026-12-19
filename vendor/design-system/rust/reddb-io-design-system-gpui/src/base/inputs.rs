@@ -1,6 +1,6 @@
 use super::{Button, ButtonVariant, Date, DateRange, ToggleGroup, ToggleOption, Tone, feedback, typography::Text};
 use super::input_group::Join;
-use crate::{Appearance, ControlSize, Density, Scheme, TextRole, TypeRole as _, specs::SpecSlot, specs::input as input_spec};
+use crate::{Appearance, ControlSize, Density, IconName, Scheme, TextRole, TypeRole as _, specs::SpecSlot, specs::input as input_spec};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
@@ -445,7 +445,8 @@ impl RenderOnce for Form {
         let a = &self.appearance;
         let s = a.spatial();
         let dividers = self.dividers;
-        let border_color = a.palette().border.gpui();
+        // The web divides the rows with the muted rule.
+        let border_color = a.palette().border_muted().gpui();
         let row_pad = s.inset_md();
         let total = self.children.len();
         let rendered_children: crate::Children = if dividers {
@@ -520,7 +521,7 @@ impl RenderOnce for Form {
                 .rounded(a.radius())
                 .bg(a.palette().sunken.gpui())
                 .border_1()
-                .border_color(a.palette().border.gpui());
+                .border_color(a.palette().border_muted().gpui());
             bar = match self.actions_align {
                 FormActionsAlign::Start => bar.justify_start(),
                 FormActionsAlign::End => bar.justify_end(),
@@ -708,7 +709,8 @@ impl RenderOnce for InlineEdit {
         let a = &self.appearance;
         let s = a.spatial();
         let palette = a.palette();
-        let border_color = palette.border.gpui();
+        // The field trigger's edge, empty or hovered, is the web's muted rule.
+        let border_color = palette.border_muted().gpui();
         let hover_bg = palette.hover.gpui();
         let muted_fg = palette.muted.gpui();
         let control = if self.editing {
@@ -1347,56 +1349,92 @@ impl RenderOnce for TimeRangeField {
     }
 }
 
-/// Discrete 1..=max star rating control with accessible value label.
+/// A 1..=max star rating, as the web's: a Fieldset whose visible legend names the
+/// group, the stars, and the "n of max" readout under them.
 #[derive(IntoElement)]
 pub struct Rating {
     appearance: Appearance,
     id: ElementId,
+    legend: SharedString,
     value: u8,
     max: u8,
+    disabled: bool,
 }
 
 impl Rating {
-    pub fn new(appearance: &Appearance, id: impl Into<ElementId>, value: u8) -> Self {
+    /// A rating named by its visible `legend`, which is also the group's accessible name.
+    pub fn new(
+        appearance: &Appearance,
+        id: impl Into<ElementId>,
+        legend: impl Into<SharedString>,
+        value: u8,
+    ) -> Self {
         Self {
             appearance: appearance.clone(),
             id: id.into(),
+            legend: legend.into(),
             value,
             max: 5,
+            disabled: false,
         }
     }
 
+    /// The number of stops, from one to ten. Defaults to five.
     pub fn max(mut self, max: u8) -> Self {
         self.max = max.clamp(1, 10);
+        self
+    }
+
+    /// Dims the legend and the stars, as a read-only score such as a Review's.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 }
 
 impl RenderOnce for Rating {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
+        let a = self.appearance.clone();
         let value = self.value.min(self.max);
+        let max = self.max;
+        let reading: SharedString = format!("{value} of {max}").into();
         let mut row = div()
-            .id(self.id)
+            .id((self.id.clone(), "stars"))
             .test_support()
-            .aria_label(format!("{value} of {}", self.max))
+            .aria_label(reading.clone())
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .gap(a.spatial().gap_sm());
         for i in 1..=self.max {
-            let filled = i <= value;
+            // The web's mark: a control-height-sm square holding the star at the md
+            // icon size, open or filled, both in the ink.
+            let star = if i <= value { IconName::StarFilled } else { IconName::Star };
             row = row.child(
-                a.text(TextRole::Body)
-                    .text_color(if filled {
-                        a.palette().ink.gpui()
-                    } else {
-                        a.palette().muted.gpui()
-                    })
-                    .child(if filled { "★" } else { "☆" }),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(a.spatial().control_height_sm())
+                    .text_color(a.palette().ink.gpui())
+                    .when(self.disabled, |mark| mark.opacity(0.5))
+                    .child(star.render(a.spatial().icon_size_md())),
             );
         }
-        row
+        // The web's live `<output>`: the label's size in the regular weight, tabular,
+        // in the muted ink.
+        let readout = a
+            .text(a.label_role())
+            .id((self.id.clone(), "readout"))
+            .test_support()
+            .font_weight(FontWeight::NORMAL)
+            .font_features(crate::tabular_figures())
+            .text_color(a.palette().muted.gpui())
+            .child(reading);
+        super::Fieldset::new(&a, self.id, self.legend)
+            .disabled(self.disabled)
+            .controls(move |_| [row.into_any_element(), readout.into_any_element()])
     }
 }
 

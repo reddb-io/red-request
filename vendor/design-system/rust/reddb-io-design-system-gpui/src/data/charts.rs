@@ -57,6 +57,7 @@ pub struct Sparkline {
     series: SeriesRole,
     variant: SparklineVariant,
     curve: ChartCurve,
+    inset: bool,
 }
 
 impl Sparkline {
@@ -79,10 +80,18 @@ impl Sparkline {
             series: SeriesRole::One,
             variant: SparklineVariant::Line,
             curve: ChartCurve::default(),
+            inset: true,
         }
     }
 
-    /// Overrides the nominal height of one control row at the current Density.
+    /// Drops the figure's own inset, for a host that already pads its content, such as a
+    /// KpiCard, a VizFrame or a dense DashboardGrid. The web's `--reddb-composition-inset: 0px`.
+    pub fn bare(mut self) -> Self {
+        self.inset = false;
+        self
+    }
+
+    /// Overrides the default height, one and a half control rows at the current Density.
     pub fn height(mut self, height: Pixels) -> Self {
         self.height = positive_height(height);
         self
@@ -110,7 +119,10 @@ impl Sparkline {
 impl RenderOnce for Sparkline {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let height = self.height.unwrap_or(a.spatial().control_height_md());
+        // The web's `ROWS`: one and a half of the Density's control height, rounded.
+        let height = self
+            .height
+            .unwrap_or_else(|| (a.spatial().control_height_md() * 1.5).round());
         let readings = Range::from_values(self.values.iter().copied().flatten());
         let trend = div()
             .id(self.id)
@@ -120,8 +132,7 @@ impl RenderOnce for Sparkline {
             .aria_description(readings.map_or_else(|| "No samples".to_owned(), Range::summary))
             .w_full()
             .min_w_0()
-            .h(height)
-            .overflow_hidden();
+            .when(self.inset, |trend| trend.p(a.spatial().inset_sm()));
         let Some(readings) = readings else {
             return trend.child(empty(a).h(height));
         };
@@ -131,8 +142,10 @@ impl RenderOnce for Sparkline {
             SparklineVariant::Area | SparklineVariant::Bar => readings.include_zero(),
         };
         let marks = match self.variant {
+            // The web's columns: 0.72 of a slot, inset 2px like the line.
             SparklineVariant::Bar => Marks::Bars {
-                contiguous: false,
+                width: 0.72,
+                inset: true,
                 values: self
                     .values
                     .into_iter()
@@ -161,6 +174,7 @@ impl RenderOnce for Sparkline {
                     curve: self.curve,
                     area_baseline: matches!(self.variant, SparklineVariant::Area)
                         .then(|| range.fraction(0.)),
+                    area_opacity: 0.25,
                 }
             }
         };
@@ -805,6 +819,7 @@ impl RenderOnce for TimeSeries {
             traces,
             curve: self.curve,
             area_baseline: self.area.then(|| range.fraction(0.)),
+            area_opacity: 0.18,
         };
         let time_label = |time| {
             a.text(TextRole::Caption)
@@ -1085,7 +1100,8 @@ impl RenderOnce for BarChart {
         };
         let range = readings.include_zero();
         let marks = Marks::Bars {
-            contiguous: self.contiguous,
+            width: if self.contiguous { 1. } else { 0.65 },
+            inset: false,
             values: self
                 .categories
                 .iter()
@@ -1382,5 +1398,55 @@ mod histogram_tests {
         assert_eq!(counts(&[3., 3.], 10), vec![2]);
         assert_eq!(counts(&[0., 1., 2., 3., 4.], 2), vec![2, 3]);
         assert_eq!(counts(&[-f64::MAX, 0., f64::MAX], 2), vec![1, 2]);
+    }
+}
+
+#[cfg(test)]
+mod sparkline_tests {
+    use super::*;
+    use crate::Scheme;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{AppContext as _, Context, HeadlessAppContext, Render, WindowOptions, open_window, platform};
+    use std::sync::Arc;
+
+    struct Trends(Appearance);
+
+    impl Render for Trends {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let a = &self.0;
+            div()
+                .w(px(240.))
+                .child(Sparkline::new(a, "figure", "Figure", [1., 3., 2.]))
+                .child(Sparkline::new(a, "bare", "Bare", [1., 3., 2.]).bare())
+        }
+    }
+
+    /// The web's figure: one and a half control rows of drawing inside `inset_sm`,
+    /// which a host that already pads its content drops with `bare`.
+    #[test]
+    fn a_sparkline_is_inset_like_the_webs_figure_unless_bare() {
+        let mut app = HeadlessAppContext::with_asset_source(
+            platform::current_platform(true).text_system(),
+            Arc::new(crate::Assets),
+        );
+        let (handle, a) = app.update(|cx| {
+            let a = Appearance::initialize(cx, Scheme::Dark);
+            let window = open_window(
+                WindowOptions { show: false, focus: false, ..Default::default() },
+                cx,
+                |_, cx| cx.new(|_| Trends(a.clone())),
+            )
+            .unwrap();
+            (window.0, a)
+        });
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let rows = (a.spatial().control_height_md() * 1.5).round();
+            let inset = a.spatial().inset_sm();
+            let figure = window.find_by_label("Figure").bounds();
+            assert_eq!(figure.size.height, rows + inset * 2.);
+            assert_eq!(window.find_by_label("Bare").bounds().size.height, rows);
+        })
+        .unwrap();
     }
 }

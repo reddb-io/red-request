@@ -73,6 +73,10 @@ impl Remote {
 /// Searchable multiple selection. Keep one instance for the lifetime of the field.
 pub struct SearchSelect {
     native: Entity<Native>,
+    /// The trigger's own handle: the kit's `focus_handle` is the list's while open.
+    trigger: FocusHandle,
+    /// The field's width at its last paint, which the popup is at least as wide as.
+    anchor: Rc<Cell<Pixels>>,
     appearance: Rc<RefCell<Appearance>>,
     status: Rc<RefCell<SharedString>>,
 }
@@ -133,6 +137,8 @@ impl SearchSelect {
                 .searchable(true)
         });
         Self {
+            trigger: native.focus_handle(cx),
+            anchor: Rc::new(Cell::new(px(0.))),
             native,
             appearance,
             status,
@@ -178,7 +184,7 @@ impl SearchSelect {
         field: Field,
         placeholder: impl Into<SharedString>,
         window: &Window,
-        cx: &App,
+        _: &App,
     ) -> AnyElement {
         *self.appearance.borrow_mut() = field.appearance.clone();
         let a = field.appearance.clone();
@@ -187,17 +193,19 @@ impl SearchSelect {
         let owner = self.native.downgrade();
         let status = self.status.clone();
         let open_label = field.control_label();
-        let menu_width = (a.text_size(TextRole::Body) * 30.)
-            .min((window.viewport_size().width - a.spatial().gap_md() * 2.).max(px(1.)));
+        let focus = a.workspace_colors().focus.gpui();
+        // As the web's: at least 20rem or the field, whichever is wider.
+        let menu_width = super::popup_width(&a, self.anchor.get(), window);
+        let anchor = self.anchor.clone();
+        // The Design System draws the frame and the ring, after keyboard input
+        // only, as the web's `:focus-visible` (see `base::focus`).
         let control = NativeCombo::new(&self.native)
+            .appearance(false)
             .placeholder(placeholder)
+            .search_placeholder(super::SEARCH_PLACEHOLDER)
             .menu_width(menu_width)
             .menu_max_h(a.spatial().control_height_md() * 8.)
-            .with_size(match a.density() {
-                Density::Tiny => Size::Small,
-                Density::Spacious => Size::Large,
-                _ => Size::Medium,
-            })
+            .with_size(super::popup_size(a.density()))
             .h(height)
             .px(a.inset_for(None))
             .py_0()
@@ -263,9 +271,16 @@ impl SearchSelect {
                             .child(IconName::ChevronDown.render(a.text_size(TextRole::Caption))),
                     )
             });
+        let ring = crate::base::focus::keyboard_focused(&self.trigger, window);
+        let control = crate::base::focus::ring_when(control, ring, focus);
         field.control(
-            self.native.focus_handle(cx),
-            div().id(id).h(height).test_support().child(control),
+            self.trigger.clone(),
+            div()
+                .id(id)
+                .h(height)
+                .test_support()
+                .on_prepaint(move |bounds, _, _| anchor.set(bounds.size.width))
+                .child(control),
         )
     }
 }

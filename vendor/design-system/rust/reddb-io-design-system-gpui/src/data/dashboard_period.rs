@@ -1,6 +1,6 @@
 use crate::{
     Appearance, ButtonStyle, IconName, TextRole, TypeRole as _,
-    base::{CalendarOptions, ControlGroup, DateRange, Field, Popover, RangeCalendar, SelectSize, Tooltip},
+    base::{CalendarOptions, ControlGroup, DateRange, Field, Popover, RangeCalendar, SelectSize, Tooltip, focus::KitFocusRing as _},
     specs::select as select_spec,
 };
 pub use gpui_kit::component::time_field::HourCycle;
@@ -429,6 +429,7 @@ impl Render for DashboardPeriodFilter {
         let summary = self.summary();
         let p = a.palette();
         let spacing = a.spatial();
+        let focus = a.workspace_colors().focus.gpui();
         let muted = p.muted.gpui();
         // The web trigger is a Button: its glyphs take the label role's glyph size.
         let glyph = gpui_kit::px(a.label_glyph().size);
@@ -437,7 +438,7 @@ impl Render for DashboardPeriodFilter {
         // the field the web's trigger button draws at its md size.
         let frame = select_spec::resolve(select_spec::Props { size: SelectSize::Md, ..Default::default() }).root;
         let trigger = frame
-            .apply_styled(Button::new("input").ghost(), a)
+            .apply_styled(Button::new("input").ghost().keyboard_focus_ring(focus), a)
             .h(spacing.control_height_md())
             .py_0()
             .bg(p.canvas.gpui())
@@ -492,6 +493,7 @@ impl Render for DashboardPeriodFilter {
                 .child(
                     Button::new("clean")
                         .ghost()
+                        .keyboard_focus_ring(focus)
                         .size_full()
                         .p_0()
                         .accessibility_label(format!("Clear {}", self.label))
@@ -535,6 +537,7 @@ impl Render for DashboardPeriodFilter {
         };
         let owner = cx.weak_entity();
         let spacing = a.spatial();
+        let focus = a.workspace_colors().focus.gpui();
         let gap = spacing.gap_md();
         let month_width = (spacing.control_height_md() + gap) * 7.;
         let frame = (spacing.gap_md() + a.small_gap()) * 2. + gpui_kit::px(2.);
@@ -626,6 +629,7 @@ impl Render for DashboardPeriodFilter {
                 more.push(
                     Button::new(preset_entry(*preset).1)
                         .ghost()
+                        .keyboard_focus_ring(focus)
                         .with_size(Size::Size(spacing.control_height_md()))
                         .h(spacing.control_height_md())
                         .w_full()
@@ -686,6 +690,7 @@ impl Render for DashboardPeriodFilter {
             row = row.child(
                 Button::new("more-periods")
                     .ghost()
+                    .keyboard_focus_ring(focus)
                     .with_size(Size::Size(spacing.control_height_md()))
                     .w(spacing.control_height_md())
                     .aria_expanded(self.more_open)
@@ -774,8 +779,8 @@ impl Render for DashboardPeriodFilter {
         let owner = cx.weak_entity();
         let heading = {
             let text = match (self.draft.start, self.draft.end) {
-                (Some(start), Some(end)) => format!("{start} → {end}"),
-                (Some(start), None) => format!("{start} → …"),
+                (Some(start), Some(end)) => format!("{start} to {end}"),
+                (Some(start), None) => format!("{start} to …"),
                 _ => "Choose dates".to_string(),
             };
             let header = div()

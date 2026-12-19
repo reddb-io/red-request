@@ -1,5 +1,5 @@
 use crate::Appearance;
-use crate::base::{IconButton, roving::RovingFocus};
+use crate::base::{IconButton, focus::KitFocusRing as _, roving::RovingFocus};
 use gpui_kit::component::{Disableable as _, button::Button};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -93,7 +93,9 @@ impl Toolbar {
                 let target = focus.target(item.id);
                 let control = match item.control {
                     Control::Button(button) => {
-                        let button = button.disabled(item.disabled);
+                        let button = button
+                            .disabled(item.disabled)
+                            .keyboard_focus_ring(a.workspace_colors().focus.gpui());
                         match target {
                             Some((handle, stop)) => button.track_focus(handle).tab_stop(stop),
                             None => button.tab_stop(false),

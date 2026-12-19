@@ -73,7 +73,7 @@ pub struct KeyValueTable {
     value_label: SharedString,
     add_label: SharedString,
     empty_label: SharedString,
-    header_hidden: bool,
+    header_hidden: Option<bool>,
     mono: bool,
     mono_keys: bool,
     muted_keys: bool,
@@ -97,7 +97,7 @@ impl KeyValueTable {
             value_label: "Value".into(),
             add_label: "Add row".into(),
             empty_label: "No entries".into(),
-            header_hidden: false,
+            header_hidden: None,
             mono: false,
             mono_keys: false,
             muted_keys: true,
@@ -177,10 +177,17 @@ impl KeyValueTable {
         self
     }
 
-    /// Leaves out the column headings.
+    /// Leaves out the column headings. Defaults to hidden when read-only, where
+    /// the table's label or section names it, and shown when editable, so each
+    /// column of fields keeps a visible label.
     pub fn header_hidden(mut self, hidden: bool) -> Self {
-        self.header_hidden = hidden;
+        self.header_hidden = Some(hidden);
         self
+    }
+
+    /// The caller's choice, else hidden when read-only and shown when editable.
+    fn heading_hidden(&self) -> bool {
+        self.header_hidden.unwrap_or(!self.editable)
     }
 
     /// Sets the value column in the Code role, for an inspector of headers,
@@ -262,7 +269,8 @@ impl RenderOnce for KeyValueTable {
         if self.disabled {
             root = root.text_color(p.muted.gpui());
         }
-        if !self.header_hidden {
+        let header_hidden = self.heading_hidden();
+        if !header_hidden {
             let mut header = slots.header.apply(div(), a).id(key("header".into())).test_support().role(Role::Row);
             if self.toggleable {
                 header = header.child(side().id(key("enabled-heading".into())).test_support().role(Role::ColumnHeader).aria_label("Enabled"));
@@ -276,7 +284,7 @@ impl RenderOnce for KeyValueTable {
             root = root.child(header);
         }
 
-        let ruled = |index: usize| index > 0 || !self.header_hidden;
+        let ruled = |index: usize| index > 0 || !header_hidden;
         for (index, row) in self.rows.iter().enumerate() {
             let named: SharedString = if row.name.trim().is_empty() {
                 format!("row {}", index + 1).into()
@@ -292,7 +300,12 @@ impl RenderOnce for KeyValueTable {
             }
             if self.toggleable {
                 let state = if row.enabled { CheckboxState::Checked } else { CheckboxState::Unchecked };
-                let mut check = Checkbox::new(a, key(format!("enable-{}", row.id)), "", state).disabled(self.disabled);
+                // The mark at icon-size-md, as the web's; the cell fills the row's height
+                // and is the mark's target, so the row keeps its own height.
+                let mut check = Checkbox::new(a, key(format!("enable-{}", row.id)), format!("Enable {named}"), state)
+                    .label_hidden(true)
+                    .cell(true)
+                    .disabled(self.disabled);
                 if let Some(change) = on_rows_change.clone() {
                     let (rows, id) = (rows.clone(), row.id.clone());
                     check = check.on_change(move |state, window, cx| {
@@ -303,7 +316,7 @@ impl RenderOnce for KeyValueTable {
                         change(&next, window, cx);
                     });
                 }
-                el = el.child(side().id(key(format!("enable-cell-{}", row.id))).test_support().aria_label(format!("Enable {named}")).child(check));
+                el = el.child(side().self_stretch().id(key(format!("enable-cell-{}", row.id))).test_support().aria_label(format!("Enable {named}")).child(check));
             }
             let field = if !self.editable {
                 None
@@ -428,5 +441,29 @@ impl RenderOnce for KeyValueTable {
             root = root.child(add_row.child(add));
         }
         root.id(self.id.clone()).test_support().role(Role::Table).aria_label(self.label)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KeyValueTable;
+    use crate::{Appearance, Scheme};
+    use gpui_kit::{HeadlessAppContext, platform};
+
+    /// A read-only table, named by its label or section, leaves out its
+    /// Name and Value heading; an editable one keeps it over its fields.
+    /// The caller's choice wins either way.
+    #[test]
+    fn a_read_only_table_leaves_out_its_heading_and_an_editable_one_keeps_it() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, std::sync::Arc::new(crate::Assets));
+        app.update(|cx| {
+            let a = Appearance::initialize(cx, Scheme::Dark);
+            let table = || KeyValueTable::new(&a, "headers", "Response headers");
+            assert!(table().heading_hidden());
+            assert!(!table().editable(true).heading_hidden());
+            assert!(!table().header_hidden(false).heading_hidden());
+            assert!(table().editable(true).header_hidden(true).heading_hidden());
+        });
     }
 }

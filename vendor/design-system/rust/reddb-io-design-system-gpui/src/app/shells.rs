@@ -1,11 +1,13 @@
 use crate::base::{Badge, Button, ButtonVariant, Card, Text};
 use crate::{Appearance, ControlSize, IconName, TextRole, specs::page_frame as page_frame_spec};
+use gpui_kit::base::LogicalStyledExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement,
-    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, px,
+    AnyElement, App, Bounds, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window, canvas, div, px, transparent_black,
 };
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 /// Full-viewport application shell composing header, optional sidebar, main canvas, and inspector.
 #[derive(IntoElement)]
@@ -486,60 +488,129 @@ impl NavItem {
 }
 
 impl RenderOnce for NavItem {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let p = a.palette();
-        let mut row = div()
-            .id(self.id.clone())
-            .test_support()
-            .role(Role::Link)
-            .aria_label(self.label.clone())
-            .w_full()
-            .min_h(s.control_height_sm())
-            .px(s.inset_sm())
-            .py(s.gap_sm())
-            .rounded(a.radius())
-            .bg(if self.active {
-                p.raised.gpui()
-            } else {
-                p.sunken.gpui()
-            })
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(s.gap_sm());
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let clickable = self.on_click.is_some();
+        let row = nav_row(&self.appearance, self.id, self.label, self.icon, self.badge, self.active, false, clickable, cx);
+        match self.on_click {
+            Some(cb) => row.on_click(move |ev, win, cx| cb(ev, win, cx)),
+            None => row,
+        }
+        .test_support()
+    }
+}
 
-        if let Some(icon) = self.icon {
-            row = row.child(icon.render(s.icon_size_sm()));
-        }
-        row = row.child(
-            div().flex_1().min_w_0().child(
-                Text::new(a, self.label)
-                    .role(TextRole::Body)
-                    .medium(self.active)
-                    .muted(!self.active),
-            ),
-        );
-        if let Some(badge) = self.badge {
-            row = row.child(Badge::new(a, (self.id, "badge"), badge));
-        }
-        if let Some(cb) = self.on_click {
-            row = row
-                .cursor_pointer()
-                .hover(|st| st.bg(p.raised.gpui()))
-                .on_click(move |ev, win, cx| cb(ev, win, cx));
-        }
+/// A destination row in the web NavItem's anatomy: the shared selection language
+/// when current (the selected surface, full-weight foreground ink and a 2px ink
+/// bar on the start edge), muted ink and a transparent edge elsewhere, so moving
+/// the current destination shifts nothing. Callers finish it with `test_support`.
+#[allow(clippy::too_many_arguments)]
+fn nav_row(
+    a: &Appearance,
+    id: ElementId,
+    label: SharedString,
+    icon: Option<IconName>,
+    badge: Option<SharedString>,
+    current: bool,
+    disabled: bool,
+    clickable: bool,
+    cx: &App,
+) -> Stateful<gpui_kit::Div> {
+    let s = a.spatial();
+    let p = a.palette();
+    let mut row = div()
+        .id(id.clone())
+        .role(Role::Link)
+        .aria_label(label.clone())
+        .aria_selected(current)
+        .w_full()
+        .min_h(s.control_height_md())
+        .px(s.inset_sm())
+        .border_s(px(2.), cx)
+        .rounded_e(a.radius(), cx)
+        .border_color(if current { p.ink.gpui() } else { transparent_black() })
+        .when(current, |row| row.bg(p.selected.gpui()))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(s.gap_sm());
+    if let Some(icon) = icon {
+        row = row.child(icon.render(s.icon_size_sm()));
+    }
+    row = row.child(
+        div().flex_1().min_w_0().child(
+            Text::new(a, label)
+                .role(TextRole::Body)
+                .medium(current)
+                .muted(!current),
+        ),
+    );
+    if let Some(badge) = badge {
+        row = row.child(Badge::new(a, (id, "badge"), badge));
+    }
+    if disabled {
+        row.opacity(0.5)
+    } else if clickable {
+        row.cursor_pointer().when(!current, |row| row.hover(|st| st.bg(p.hover.gpui())))
+    } else {
         row
     }
 }
 
-/// Vertical sidebar navigation list grouping `NavItem`s under an optional section title.
+/// One destination in a `SidebarNavigation`, as the web's `ApplicationNavigationItem`.
+pub struct SidebarNavigationItem {
+    id: SharedString,
+    label: SharedString,
+    icon: Option<IconName>,
+    badge: Option<SharedString>,
+    group: Option<SharedString>,
+    disabled: bool,
+}
+
+impl SidebarNavigationItem {
+    /// A destination: `id` is its stable identity, matched by `SidebarNavigation::current`.
+    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), label: label.into(), icon: None, badge: None, group: None, disabled: false }
+    }
+
+    /// A decorative glyph beside the label.
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// A trailing count or short marker.
+    pub fn badge(mut self, badge: impl Into<SharedString>) -> Self {
+        self.badge = Some(badge.into());
+        self
+    }
+
+    /// The section title shared by consecutive destinations.
+    pub fn group(mut self, group: impl Into<SharedString>) -> Self {
+        self.group = Some(group.into());
+        self
+    }
+
+    /// Present but unavailable: drawn at half strength and never chosen.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+type OnNavigate = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+
+/// Vertical sidebar navigation. Give it `items` and the `current` destination's id,
+/// as the web's `items` and `currentId`; or compose `NavItem`s yourself as children,
+/// grouped with `section`.
 #[derive(IntoElement)]
 pub struct SidebarNavigation {
     appearance: Appearance,
     id: ElementId,
     title: Option<SharedString>,
+    label: Option<SharedString>,
+    items: Vec<SidebarNavigationItem>,
+    current: Option<SharedString>,
+    on_select: Option<OnNavigate>,
     children: crate::Children,
 }
 
@@ -559,6 +630,10 @@ impl SidebarNavigation {
             appearance: appearance.clone(),
             id: id.into(),
             title: None,
+            label: None,
+            items: Vec::new(),
+            current: None,
+            on_select: None,
             children: crate::Children::new(),
         }
     }
@@ -566,6 +641,59 @@ impl SidebarNavigation {
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
         self
+    }
+
+    /// The accessible name of the navigation landmark.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// The destinations, one row each in the given order, under a section title
+    /// wherever consecutive items share a `group`. Each `id` must be unique.
+    pub fn items(mut self, items: impl IntoIterator<Item = SidebarNavigationItem>) -> Self {
+        self.items.extend(items);
+        self
+    }
+
+    /// The `id` of the current destination, as the web's `currentId`; it must match
+    /// one of `items`. When it changes, the selected surface glides from the row it
+    /// left on the motion level's settle spring, as on the web. Calm, reduced motion
+    /// and a row it left out of sight swap at once.
+    pub fn current(mut self, id: impl Into<SharedString>) -> Self {
+        self.current = Some(id.into());
+        self
+    }
+
+    /// Called with a destination's `id` when the person chooses it.
+    pub fn on_select(mut self, handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(handler));
+        self
+    }
+}
+
+/// A row's box as laid out last frame, and the region it was seen through.
+type RowBox = Option<(Bounds<Pixels>, Bounds<Pixels>)>;
+
+/// Whether `row` shows through `clip` by more than a pixel each way, as the web's `selectionBoxVisible`.
+fn row_seen(row: Bounds<Pixels>, clip: Bounds<Pixels>) -> bool {
+    let one = px(1.);
+    row.size.width > px(0.)
+        && row.size.height > px(0.)
+        && row.origin.x + row.size.width > clip.origin.x + one
+        && row.origin.x < clip.origin.x + clip.size.width - one
+        && row.origin.y + row.size.height > clip.origin.y + one
+        && row.origin.y < clip.origin.y + clip.size.height - one
+}
+
+/// Records `found`, the boxes of consecutive rows from `first`, with the region they are seen through.
+fn record(boxes: &RefCell<Vec<RowBox>>, first: usize, found: Vec<Bounds<Pixels>>, clip: Bounds<Pixels>) {
+    let mut boxes = boxes.borrow_mut();
+    if boxes.len() < first + found.len() {
+        boxes.resize(first + found.len(), None);
+    }
+    for (offset, row) in found.into_iter().enumerate() {
+        boxes[first + offset] = Some((row, clip));
     }
 }
 
@@ -576,7 +704,10 @@ impl ParentElement for SidebarNavigation {
 }
 
 impl RenderOnce for SidebarNavigation {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if !self.items.is_empty() {
+            return self.render_items(window, cx).into_any_element();
+        }
         let a = &self.appearance;
         let s = a.spatial();
         let mut root = div()
@@ -596,7 +727,141 @@ impl RenderOnce for SidebarNavigation {
                     .child(Text::new(a, title).role(TextRole::Caption).muted(true).medium(true)),
             );
         }
-        root.children(self.children)
+        root.children(self.children).into_any_element()
+    }
+}
+
+impl SidebarNavigation {
+    /// The web's anatomy: section titles in the eyebrow role, each run of rows a list
+    /// with the small gap, a grouped run under a muted start rule.
+    fn render_items(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // The host's reduced-motion preference, as it is now.
+        let a = &self.appearance.for_app(cx);
+        let s = a.spatial();
+        let p = a.palette();
+        let index = self.current.as_ref().and_then(|id| self.items.iter().position(|item| &item.id == id));
+        debug_assert!(
+            self.current.is_none() || index.is_some(),
+            "SidebarNavigation: current {:?} matches none of its items",
+            self.current
+        );
+        // Every row's box as laid out last frame, then the root's at the end.
+        let total = self.items.len();
+        let boxes = window
+            .use_keyed_state((self.id.clone(), "row-boxes"), cx, |_, _| Rc::new(RefCell::new(Vec::<RowBox>::new())))
+            .read(cx)
+            .clone();
+        let last = window.use_keyed_state((self.id.clone(), "row-current"), cx, |_, _| RefCell::new(index));
+        let left = last.read(cx).replace(index);
+        let (to, seen, origin) = {
+            let measured = boxes.borrow();
+            let row = |i: Option<usize>| i.and_then(|i| measured.get(i).copied().flatten());
+            // The row it left glides only while it was in sight.
+            let seen = left == index || row(left).is_some_and(|(row, clip)| row_seen(row, clip));
+            (row(index).map(|(row, _)| row), seen, row(Some(total)).map(|(root, _)| root.origin))
+        };
+        let drawn = crate::base::motion::settle_edge_seen(
+            self.id.clone(),
+            index.unwrap_or(0),
+            to,
+            seen,
+            a,
+            window,
+            cx,
+        );
+        // While it moves, a layer beneath every row carries the surface and the edge;
+        // the current row's own wait under it, transparent, until it lands.
+        let gliding = drawn.zip(origin).filter(|_| drawn != to);
+        let mut root = div()
+            .id(self.id.clone())
+            .test_support()
+            .role(Role::Navigation)
+            .when_some(self.label.clone(), |root, label| root.aria_label(label))
+            .relative()
+            .w_full()
+            .flex()
+            .flex_col()
+            .bg(p.sunken.gpui())
+            .child({
+                let boxes = boxes.clone();
+                canvas(
+                    move |root, window, _| record(&boxes, total, vec![root], window.content_mask().bounds),
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+            })
+            .when_some(gliding, |root, (at, origin)| {
+                root.child(
+                    div()
+                        .absolute()
+                        .left(at.origin.x - origin.x)
+                        .top(at.origin.y - origin.y)
+                        .w(at.size.width)
+                        .h(at.size.height)
+                        .bg(p.selected.gpui())
+                        .border_s(px(2.), cx)
+                        .border_color(p.ink.gpui())
+                        .rounded_e(a.radius(), cx),
+                )
+            });
+        let on_select = self.on_select;
+        let mut group: Option<SharedString> = None;
+        let mut list: Option<gpui_kit::Div> = None;
+        let mut first = true;
+        for (i, item) in self.items.into_iter().enumerate() {
+            if list.is_none() || item.group != group {
+                if let Some(done) = list.take() {
+                    root = root.child(done);
+                }
+                if let Some(title) = item.group.as_ref() {
+                    root = root.child(
+                        a.text(TextRole::Eyebrow)
+                            .text_color(p.ink_subtle().gpui())
+                            .mb(s.gap_sm())
+                            .when(!first, |heading| heading.mt(s.inset_sm()))
+                            .child(title.to_uppercase()),
+                    );
+                }
+                let boxes = boxes.clone();
+                list = Some(
+                    div()
+                        .on_children_prepainted(move |rows, window, _| {
+                            record(&boxes, i, rows, window.content_mask().bounds)
+                        })
+                        .flex()
+                        .flex_col()
+                        .gap(s.gap_sm())
+                        .when(item.group.is_some(), |list| list.border_s(px(1.), cx).border_color(p.border_muted().gpui())),
+                );
+                group = item.group.clone();
+                first = false;
+            }
+            let current = index == Some(i);
+            let clickable = on_select.is_some() && !item.disabled;
+            let mut row = nav_row(
+                a,
+                ElementId::from((self.id.clone(), item.id.to_string())),
+                item.label,
+                item.icon,
+                item.badge,
+                current,
+                item.disabled,
+                clickable,
+                cx,
+            );
+            if current && gliding.is_some() {
+                row = row.bg(transparent_black()).border_color(transparent_black());
+            }
+            if let Some(select) = on_select.clone().filter(|_| clickable && !current) {
+                let id = item.id;
+                row = row.on_click(move |_, window, cx| select(&id, window, cx));
+            }
+            list = list.map(|list| list.child(row.test_support()));
+        }
+        root.children(list)
     }
 }
 
@@ -1138,5 +1403,77 @@ impl PageFrame {
         }
 
         slots.root.apply(div(), a).child(inner)
+    }
+}
+
+#[cfg(test)]
+mod sidebar_navigation_tests {
+    use super::*;
+    use crate::{Density, Scheme};
+    use gpui_kit::{Context, Render, TestAppContext, point, size};
+
+    fn bounds(y: f32, height: f32) -> Bounds<Pixels> {
+        Bounds { origin: point(px(0.), px(y)), size: size(px(200.), px(height)) }
+    }
+
+    /// The row a selection left glides only while it shows through its region,
+    /// as the web's `selectionBoxVisible`.
+    #[test]
+    fn a_row_out_of_its_region_is_not_seen() {
+        let region = bounds(0., 400.);
+        assert!(row_seen(bounds(100., 32.), region));
+        assert!(!row_seen(bounds(-40., 32.), region));
+        assert!(!row_seen(bounds(-31.5, 32.), region));
+        assert!(!row_seen(bounds(400., 32.), region));
+        assert!(!row_seen(bounds(100., 0.), region));
+    }
+
+    struct Host {
+        appearance: Appearance,
+        current: &'static str,
+        bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let bounds = self.bounds.clone();
+            div()
+                .w(px(240.))
+                .flex()
+                .flex_col()
+                .on_children_prepainted(move |children, _, _| *bounds.borrow_mut() = children)
+                .child(
+                    SidebarNavigation::new(&self.appearance, "destinations")
+                        .label("Workspace")
+                        .items(["Overview", "Requests", "Settings"].map(|label| {
+                            SidebarNavigationItem::new(label.to_lowercase(), label)
+                        }))
+                        .current(self.current),
+                )
+        }
+    }
+
+    /// Items draw the web's anatomy: rows one medium control high, the small gap
+    /// apart; moving the current destination shifts nothing.
+    #[gpui_kit::test]
+    fn items_lay_out_as_the_web_and_a_new_current_shifts_nothing(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let bounds = Rc::new(RefCell::new(Vec::new()));
+        let spots = bounds.clone();
+        let (host, cx) = cx.add_window_view(move |_, cx| Host {
+            appearance: Appearance::initialize(cx, Scheme::Dark).region(Some(Density::Comfortable)),
+            current: "overview",
+            bounds: spots,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let before = bounds.borrow()[0];
+        let s = cx.update(|_, cx| Appearance::initialize(cx, Scheme::Dark).region(Some(Density::Comfortable)).spatial());
+        assert_eq!(before.size.height, s.control_height_md() * 3. + s.gap_sm() * 2.);
+        host.update(cx, |host, cx| {
+            host.current = "settings";
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(bounds.borrow()[0], before);
     }
 }

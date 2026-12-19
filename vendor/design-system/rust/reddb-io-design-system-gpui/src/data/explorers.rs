@@ -554,7 +554,7 @@ impl RenderOnce for RecordDiff {
                                     .text_color(rem.foreground.gpui())
                                     .child(before),
                             )
-                            .child(Text::new(a, "→").role(TextRole::Caption).muted(true))
+                            .child(crate::text_arrow(a, TextRole::Caption).text_color(a.palette().muted.gpui()))
                             .child(
                                 a.text(TextRole::Code)
                                     .font_family(a.mono_family())

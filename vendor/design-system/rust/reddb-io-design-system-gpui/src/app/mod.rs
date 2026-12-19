@@ -42,7 +42,8 @@ pub use primitives::{
 };
 pub use shells::{
     ApplicationShell, BottomNavigation, Menubar, MultiColumnLayout, NavItem, PageFrame,
-    PageFrameLayout, PlaybackControls, ShortcutHelp, SidebarLayout, SidebarNavigation, SpeedDial,
+    PageFrameLayout, PlaybackControls, ShortcutHelp, SidebarLayout, SidebarNavigation,
+    SidebarNavigationItem, SpeedDial,
 };
 pub use workspace_views::{
     ActivityFeed, ActivityItem, ApprovalPrompt, CategoryFilter, ChangeReview, ChatMessage,

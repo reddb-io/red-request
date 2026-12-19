@@ -578,7 +578,7 @@ impl RenderOnce for WorkflowDiagram {
         let mut row = div().w_full().flex().flex_row().flex_wrap().items_center().gap(s.gap_sm());
         for (idx, (name, tone)) in self.stages.into_iter().enumerate() {
             if idx > 0 {
-                row = row.child(Text::new(a, "→").role(TextRole::Caption).muted(true));
+                row = row.child(crate::text_arrow(a, TextRole::Caption).text_color(a.palette().muted.gpui()));
             }
             row = row.child(
                 div()

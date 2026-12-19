@@ -10,6 +10,8 @@
 //!   field loader, "Backing up", at 20%; at 400ms it reads 80%.
 //! - "Query result" (`MOTION_CAPTURE_SCENE=count`): a StatusBar reading
 //!   "1,204 rows" and "38 ms"; at 400ms a new run reads 86 rows in 12 ms.
+//! - "Request sections" (`MOTION_CAPTURE_SCENE=tabs`): Tabs on Summary; at
+//!   400ms Settings is selected, and its panel follows the edge in.
 //!
 //! Capture ends at 2000ms.
 //!
@@ -20,7 +22,10 @@
 use reddb_design_system_gpui::{
     Assets, Density, MotionLevel,
     app::{StatusBar, StatusBarItem},
-    base::{Appearance, LoadingIndicator, LoadingIndicatorSize, LoadingIndicatorVariant, NumberTickerFormat, Scheme},
+    base::{
+        Appearance, LoadingIndicator, LoadingIndicatorSize, LoadingIndicatorVariant, NumberTickerFormat, Scheme, TabItem,
+        Tabs,
+    },
     data::{DataColumn, DataTable, EventLog, EventLogLayout, LogEvent},
     gpui::{
         self, AnyWindowHandle, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _,
@@ -62,6 +67,7 @@ enum Scene {
     Receipt,
     Field,
     Count,
+    Tabs,
 }
 
 struct Frame {
@@ -103,6 +109,17 @@ impl Render for Frame {
                     StatusBarItem::new("time", "").value(ms).format(NumberTickerFormat::Duration).end(),
                 ]));
             }
+            if self.scene == Scene::Tabs {
+                let panel = |text: &'static str| div().child(text);
+                return column.child(
+                    Tabs::new(&a, SharedString::from(format!("sections-{key}")), "Request sections", [
+                        TabItem::new("summary", "Summary", panel("GET /orders returned 200 in 38 ms.")),
+                        TabItem::new("events", "Events", panel("Four events, the last a receive.")),
+                        TabItem::new("settings", "Settings", panel("Timeout 30 s, follow redirects.")),
+                    ])
+                    .value(if self.live { "settings" } else { "summary" }),
+                );
+            }
             column
                 .child(
                     EventLog::new(&a, SharedString::from(format!("log-{key}")), "Requests", events.clone())
@@ -139,6 +156,7 @@ fn record_the_live_data_frame() {
         Ok("receipt") => Scene::Receipt,
         Ok("field") => Scene::Field,
         Ok("count") => Scene::Count,
+        Ok("tabs") => Scene::Tabs,
         _ => Scene::Live,
     };
     let receipt = scene == Scene::Receipt;

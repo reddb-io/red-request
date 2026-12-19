@@ -292,7 +292,7 @@ mod tests {
                     let a = &view.read(cx).appearance;
                     let reference = a.region(Some(Density::Comfortable));
                     // Density changes spatial tokens, and Tiny reads type one step
-                    // smaller, to its 11px floor; the line keeps each role's ratio.
+                    // smaller, to its 11px floor; the line keeps each role's ratio, on a whole pixel.
                     let step = |size: Pixels| match density {
                         Density::Tiny => px((f32::from(size) * 0.875).round().max(11.)),
                         _ => size,
@@ -316,8 +316,11 @@ mod tests {
                         TextRole::Code,
                     ] {
                         assert_eq!(a.text_size(role), step(reference.text_size(role)));
+                        // The line is the role's ratio on a whole pixel, each side within half a pixel.
                         let ratio = |a: &Appearance| a.text_line_height(role) / a.text_size(role);
-                        assert!((ratio(a) - ratio(&reference)).abs() < 1e-4);
+                        let line = f32::from(a.text_line_height(role));
+                        assert_eq!(line, line.round());
+                        assert!((ratio(a) - ratio(&reference)).abs() <= 1. / f32::from(a.text_size(role)));
                         assert_eq!(legacy.text_size(role), a.text_size(role));
                         assert_eq!(legacy.text_line_height(role), a.text_line_height(role));
                     }
@@ -330,7 +333,11 @@ mod tests {
                     assert_eq!(window.find("requests-trend").role(), Some(Role::Image));
                     assert_eq!(window.find("requests").label(), Some("Requisições, 24.860"));
                     let sparkline = window.find("requests-trend").bounds();
-                    assert_eq!(sparkline.size.height, a.spatial().control_height_md());
+                    // The web's Sparkline: one and a half control rows, bare inside the card.
+                    assert_eq!(
+                        sparkline.size.height,
+                        (a.spatial().control_height_md() * 1.5).round()
+                    );
                     let right_inset = cards[0].right() - sparkline.right();
                     // The card's Spec inset, `Md`, inside its 1px border (#1106).
                     assert!(
@@ -346,12 +353,12 @@ mod tests {
                     // A delta reads its change, its meaning and what it compares against.
                     assert!(
                         window
-                            .try_find_by_label("↓ -8.1%, Improvement, vs. período anterior")
+                            .try_find_by_label("-8.1%, Improvement, vs. período anterior")
                             .is_some()
                     );
                     assert!(
                         window
-                            .try_find_by_label("↑ +0.08 pp, Regression, vs. período anterior")
+                            .try_find_by_label("+0.08 pp, Regression, vs. período anterior")
                             .is_some()
                     );
                     let bar_color = a.series_color(SeriesRole::Three).gpui();
