@@ -241,20 +241,29 @@ fn orbit(a: &Appearance, size: gpui::Pixels, color: gpui::Hsla) -> gpui::AnyElem
 /// fill's opacity. Both ends are empty, so the loop has no seam.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FieldPose {
+    /// How much of the outline is drawn, 0 to 1.
+    drawn: f32,
     outline: f32,
     fill: f32,
     fill_opacity: f32,
 }
 
+/// Where the web field loop starts: its `-3.6 × slow` delay on a `6 × slow`
+/// cycle, so a fresh loader shows the red field, not an empty frame.
+const FIELD_START: f32 = 0.6;
+
 fn field_pose(phase: f32, steady: bool) -> FieldPose {
     let ramp = |from: f32, to: f32| ((phase - from) / (to - from)).clamp(0., 1.);
-    // The outline arrives while it draws on the web, holds, then gives way to the red.
-    let outline = ramp(0., 0.3) * (1. - ramp(0.52, 0.6));
+    // The outline draws in full ink over the first 40%, as the web stroke
+    // draws, holds, then gives way to the red. Calm draws it at one speed.
+    let draw = ramp(0., 0.4);
+    let drawn = if steady { draw } else { draw * draw * (3. - 2. * draw) };
+    let outline = 1. - ramp(0.52, 0.6);
     // The red pours in from the bottom on an ease-out, holds, then lets go.
     // Calm pours it at one linear speed.
     let rise = ramp(0.36, 0.58);
     let pour = if steady { rise } else { 1. - (1. - rise).powi(3) };
-    FieldPose { outline, fill: pour, fill_opacity: 1. - ramp(0.85, 1.) }
+    FieldPose { drawn, outline, fill: pour, fill_opacity: 1. - ramp(0.85, 1.) }
 }
 
 /// `field`: the RedDB field, the symbol's silhouette without the R. Outlined
@@ -274,12 +283,17 @@ fn field(a: &Appearance, size: gpui::Pixels, fill: gpui::Hsla, ink: gpui::Hsla) 
     }
     let steady = motion == LoopMotion::Steady;
     let cycle = beat_cycle(a, 6.);
+    // A start-anchored window opens over the outline, so it draws in.
     let outline = div()
         .absolute()
-        .inset_0()
+        .left_0()
+        .top_0()
+        .h(size)
+        .overflow_hidden()
         .child(shape("reddb/icons/reddb-field-outline.svg", ink))
         .with_animation("loader-field-outline", Animation::new(cycle).repeat(), move |el, phase| {
-            el.opacity(field_pose(phase, steady).outline)
+            let pose = field_pose((phase + FIELD_START).fract(), steady);
+            el.w(size * pose.drawn).opacity(pose.outline)
         });
     // A bottom-anchored window rises over the still field, so the red fills it.
     let pour = div()
@@ -293,7 +307,7 @@ fn field(a: &Appearance, size: gpui::Pixels, fill: gpui::Hsla, ink: gpui::Hsla) 
         .justify_end()
         .child(shape("reddb/icons/reddb-field.svg", fill))
         .with_animation("loader-field-fill", Animation::new(cycle).repeat(), move |el, phase| {
-            let pose = field_pose(phase, steady);
+            let pose = field_pose((phase + FIELD_START).fract(), steady);
             el.h(size * pose.fill).opacity(pose.fill_opacity)
         });
     frame.child(pour).child(outline).into_any_element()
@@ -346,13 +360,13 @@ impl RenderOnce for LoadingIndicator {
 
 #[cfg(test)]
 mod tests {
-    use super::field_pose;
+    use super::{FIELD_START, field_pose};
 
     #[test]
     fn the_field_loop_starts_and_ends_empty_and_rests_filled() {
         for steady in [false, true] {
             let start = field_pose(0., steady);
-            assert_eq!((start.outline, start.fill), (0., 0.));
+            assert_eq!((start.drawn, start.fill), (0., 0.));
             assert_eq!(field_pose(1., steady).fill_opacity, 0.);
             // 60% of the cycle: the red has filled and the outline is gone.
             let rest = field_pose(0.6, steady);
@@ -361,5 +375,25 @@ mod tests {
         // Calm pours at one linear speed: halfway through the pour, half full.
         assert!((field_pose(0.47, true).fill - 0.5).abs() < 1e-5);
         assert!(field_pose(0.47, false).fill > 0.8);
+    }
+
+    #[test]
+    fn a_fresh_field_starts_where_the_web_one_does_filled() {
+        // The web delays the loop by -3.6 of its 6 slow beats.
+        assert!((FIELD_START - 3.6 / 6.).abs() < 1e-6);
+        for steady in [false, true] {
+            let first = field_pose(FIELD_START, steady);
+            assert_eq!((first.fill, first.fill_opacity), (1., 1.));
+        }
+    }
+
+    #[test]
+    fn the_outline_draws_in_full_ink_as_the_web_stroke() {
+        for steady in [false, true] {
+            let early = field_pose(0.1, steady);
+            assert_eq!(early.outline, 1.);
+            assert!(early.drawn > 0. && early.drawn < 1.);
+            assert_eq!(field_pose(0.4, steady).drawn, 1.);
+        }
     }
 }

@@ -198,7 +198,6 @@ impl RenderOnce for Pill {
             .items_center()
             .child(
                 a.text(TextRole::Caption)
-                    .font_family(a.sans_family())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(c.foreground.gpui())
                     .child(self.label),
@@ -1172,7 +1171,6 @@ impl RenderOnce for ErrorBoundary {
             .gap(s.gap_sm())
             .child(
                 a.text(TextRole::Heading)
-                    .font_family(a.sans_family())
                     .text_color(c.foreground.gpui())
                     .child(self.title),
             )

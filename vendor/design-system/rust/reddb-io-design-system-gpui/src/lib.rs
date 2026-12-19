@@ -254,6 +254,9 @@ pub enum TextRole {
     /// A tag or a counter: an HTTP method, a status code, a count. The Brand
     /// mono at 500, 10px at Tiny and the caption's 12px elsewhere.
     Tag,
+    /// The micro-label above a section or a title: the caption's size at 500,
+    /// tracked wide.
+    Eyebrow,
 }
 
 /// Applies a text role whole, so a size never travels without its line height.
@@ -266,10 +269,7 @@ pub(crate) trait TypeRole: Styled + Sized {
         if let Some(weight) = appearance.text_weight(role) {
             el = el.font_weight(weight);
         }
-        if matches!(role, TextRole::Code | TextRole::Tag) {
-            el = el.font_family(appearance.mono_family());
-        }
-        el
+        el.font_family(appearance.text_family(role))
     }
 
     /// The role on one line inside a chip, a key or a menu row, as the web's `leading-tight`.
@@ -812,7 +812,7 @@ impl Appearance {
         let typography = self.system.tokens.typography();
         let size = match role {
             TextRole::Body => typography.body,
-            TextRole::Caption => typography.caption,
+            TextRole::Caption | TextRole::Eyebrow => typography.caption,
             TextRole::Label => typography.label.unwrap_or(typography.body),
             TextRole::Code => typography.code,
             TextRole::Heading => typography.heading,
@@ -858,7 +858,7 @@ impl Appearance {
         let heights = self.system.tokens.typography().line_heights;
         let ratio = match role {
             TextRole::Body => heights.map_or(1.5, |heights| heights.body),
-            TextRole::Caption => heights.map_or(1.5, |heights| heights.caption),
+            TextRole::Caption | TextRole::Eyebrow => heights.map_or(1.5, |heights| heights.caption),
             TextRole::Label => {
                 heights.map_or(1.5, |heights| heights.label.unwrap_or(heights.body))
             }
@@ -868,6 +868,19 @@ impl Appearance {
             TextRole::Tag => heights.and_then(|heights| heights.tight).unwrap_or(1.1),
         };
         self.text_size(role) * ratio
+    }
+
+    /// The top padding that keeps one line of `role`, centred in a control
+    /// `height` tall, on the web's pixel. When the line and the control differ
+    /// by an odd number of pixels the glyphs centre on a half pixel; GPUI
+    /// rounds that tie toward zero (`round_half_toward_zero` in `paint_glyph`)
+    /// and Chrome away from it, so the line read 1px higher than on the web.
+    /// One pixel of top padding moves the centre half a pixel down, onto the
+    /// same row Chrome draws. Every other control height needs none.
+    pub(crate) fn centred_line_inset(&self, height: Pixels, role: TextRole) -> Pixels {
+        let gap = f32::from(height - self.text_line_height(role));
+        let whole = gap.round();
+        if (gap - whole).abs() < 0.01 && (whole as i32).rem_euclid(2) == 1 { px(1.) } else { px(0.) }
     }
 
     fn tight_line_height(&self) -> f32 {
@@ -885,7 +898,7 @@ impl Appearance {
             (Some(weights), TextRole::Code) => weights.code,
             (Some(weights), TextRole::Heading) => weights.heading,
             (Some(weights), TextRole::Title) => weights.title,
-            (_, TextRole::Tag) => FontWeight::MEDIUM.0,
+            (_, TextRole::Tag | TextRole::Eyebrow) => FontWeight::MEDIUM.0,
             (None, TextRole::Heading | TextRole::Title) => FontWeight::BOLD.0,
             (None, TextRole::Label) => FontWeight::MEDIUM.0,
             (None, _) => FontWeight::NORMAL.0,
@@ -900,6 +913,24 @@ impl Appearance {
 
     pub fn sans_family(&self) -> SharedString {
         self.config().font_family.clone().expect("RedDB sans font")
+    }
+
+    /// The family a role reads. A sans role whose letter spacing is not normal
+    /// reads a tracked face of the sans ("Space Grotesk Tight"), because GPUI
+    /// has no letter-spacing: the face's advances carry it.
+    pub fn text_family(&self, role: TextRole) -> SharedString {
+        let families = self.system.tokens.typography().families.as_ref();
+        let family = match (families, role) {
+            (_, TextRole::Code | TextRole::Tag) => return self.mono_family(),
+            (None, _) => return self.sans_family(),
+            (Some(f), TextRole::Body) => &f.body,
+            (Some(f), TextRole::Caption) => &f.caption,
+            (Some(f), TextRole::Label) => &f.label,
+            (Some(f), TextRole::Heading) => &f.heading,
+            (Some(f), TextRole::Title) => &f.title,
+            (Some(f), TextRole::Eyebrow) => &f.eyebrow,
+        };
+        SharedString::from(family.clone())
     }
 
     pub fn mono_family(&self) -> SharedString {

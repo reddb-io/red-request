@@ -95,6 +95,6 @@ pub use explorers::{
     VectorExplorer,
 };
 pub use viewers::{
-    ActivityTimeline, CodeField, DocumentViewer, EventLog, EventLogLayout, EventLogSize, HexViewer, LogEvent, StateGrid, TerminalSession,
+    ActivityTimeline, CodeField, DocumentViewer, EventLog, EventLogLayout, EventLogSize, EventLogTimePosition, HexViewer, LogEvent, StateGrid, TerminalSession,
     TraceWaterfall, VirtualList, XmlTree,
 };

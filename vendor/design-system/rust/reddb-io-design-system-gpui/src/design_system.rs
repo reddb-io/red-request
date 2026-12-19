@@ -133,6 +133,7 @@ impl BrandAssets {
     /// (400, 500, 600 and 700), each named exactly as the theme names its family.
     /// The pinned variable Space Grotesk names itself "Space Grotesk Light", so
     /// GPUI on Windows never matched it and drew every weight in the fallback face.
+    /// The sans also loads once per tracking a type role uses, as its own family.
     pub fn bundled() -> Self {
         Self::new(
             include_bytes!("../assets/fonts/SpaceGrotesk-Regular.ttf").as_slice(),
@@ -147,6 +148,23 @@ impl BrandAssets {
             include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf").as_slice(),
             include_bytes!("../assets/fonts/JetBrainsMono-SemiBold.ttf").as_slice(),
             include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf").as_slice(),
+            // The sans once per tracking a type role uses ("Space Grotesk Tight",
+            // "Tighter" and "Spaced"): GPUI has no letter-spacing, so the advances
+            // carry it. scripts/producer/gpui-font-instances.py writes them. The
+            // wide tracking is "Spaced", never "Wide": DirectWrite reads "Wide" in a
+            // family name as a stretch keyword and would match no face.
+            include_bytes!("../assets/fonts/SpaceGroteskTight-Regular.ttf").as_slice(),
+            include_bytes!("../assets/fonts/SpaceGroteskTight-Medium.ttf").as_slice(),
+            include_bytes!("../assets/fonts/SpaceGroteskTight-SemiBold.ttf").as_slice(),
+            include_bytes!("../assets/fonts/SpaceGroteskTight-Bold.ttf").as_slice(),
+            include_bytes!("../assets/fonts/SpaceGroteskTighter-Regular.ttf").as_slice(),
+            include_bytes!("../assets/fonts/SpaceGroteskTighter-Medium.ttf").as_slice(),
+            include_bytes!("../assets/fonts/SpaceGroteskTighter-SemiBold.ttf").as_slice(),
+            include_bytes!("../assets/fonts/SpaceGroteskTighter-Bold.ttf").as_slice(),
+            include_bytes!("../assets/fonts/SpaceGroteskSpaced-Regular.ttf").as_slice(),
+            include_bytes!("../assets/fonts/SpaceGroteskSpaced-Medium.ttf").as_slice(),
+            include_bytes!("../assets/fonts/SpaceGroteskSpaced-SemiBold.ttf").as_slice(),
+            include_bytes!("../assets/fonts/SpaceGroteskSpaced-Bold.ttf").as_slice(),
         ])
         .symbol_marks(
             include_bytes!("../assets/reddb-symbol-black-64.png").as_slice(),

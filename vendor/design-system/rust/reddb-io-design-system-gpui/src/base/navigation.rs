@@ -227,16 +227,21 @@ impl RenderOnce for Tabs {
         // `accent`. Text only: no red fill, outline or edge.
         let accent = quiet && appearance.quiet_defaults();
         let spatial = appearance.spatial();
-        // The web holds each trigger to its step's control height exactly.
-        let trigger_height = match self.size {
-            TabsSize::ThreeXs => spatial.control_height_3xs(),
-            TabsSize::TwoXs => spatial.control_height_2xs(),
-            TabsSize::Xs => spatial.control_height_xs(),
-            TabsSize::Sm => spatial.control_height_sm(),
-            TabsSize::Md => spatial.control_height_md(),
-            TabsSize::Lg => spatial.control_height_lg(),
-            TabsSize::Xl => spatial.control_height_xl(),
-            TabsSize::TwoXl => spatial.control_height_2xl(),
+        // The web holds each trigger to its step's control height exactly. A
+        // vertical nav runs at a list's pitch: from 2xs to md, its step's row height.
+        let trigger_height = match (self.size, horizontal) {
+            (TabsSize::TwoXs, false) => spatial.row_2xs(),
+            (TabsSize::Xs, false) => spatial.row_xs(),
+            (TabsSize::Sm, false) => spatial.row_sm(),
+            (TabsSize::Md, false) => spatial.row_md(),
+            (TabsSize::ThreeXs, _) => spatial.control_height_3xs(),
+            (TabsSize::TwoXs, _) => spatial.control_height_2xs(),
+            (TabsSize::Xs, _) => spatial.control_height_xs(),
+            (TabsSize::Sm, _) => spatial.control_height_sm(),
+            (TabsSize::Md, _) => spatial.control_height_md(),
+            (TabsSize::Lg, _) => spatial.control_height_lg(),
+            (TabsSize::Xl, _) => spatial.control_height_xl(),
+            (TabsSize::TwoXl, _) => spatial.control_height_2xl(),
         };
         let rule = appearance
             .system
@@ -281,7 +286,6 @@ impl RenderOnce for Tabs {
                         slots
                             .group
                             .apply(div(), appearance)
-                            .font_weight(FontWeight::MEDIUM)
                             .child(name.to_uppercase()),
                     );
                 }

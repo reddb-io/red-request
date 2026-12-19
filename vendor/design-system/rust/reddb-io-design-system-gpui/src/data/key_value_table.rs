@@ -380,7 +380,6 @@ impl RenderOnce for KeyValueTable {
                         .bg(p.sunken.gpui())
                         .text_color(p.muted.gpui())
                         .type_role(a, crate::TextRole::Caption)
-                        .font_family(a.sans_family())
                         .child(badge.clone()),
                 );
             }

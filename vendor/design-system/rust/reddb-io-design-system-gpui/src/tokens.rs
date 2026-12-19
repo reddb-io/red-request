@@ -220,7 +220,21 @@ pub struct Type {
     pub(crate) loading_glyphs: Option<[GlyphSpacing; 3]>,
     pub(crate) line_heights: Option<TypeLineHeights>,
     pub(crate) weights: Option<TypeWeights>,
+    /// The family each sans role reads: the role's letter spacing picks a
+    /// tracked face of the sans, because GPUI has no letter-spacing. Absent in
+    /// an export older than tracking.
+    pub(crate) families: Option<TypeFamilies>,
     skeleton_circle: Option<f32>,
+}
+
+#[derive(Clone, Deserialize)]
+pub(crate) struct TypeFamilies {
+    pub body: String,
+    pub caption: String,
+    pub label: String,
+    pub heading: String,
+    pub title: String,
+    pub eyebrow: String,
 }
 
 #[derive(Clone, Copy, Deserialize)]

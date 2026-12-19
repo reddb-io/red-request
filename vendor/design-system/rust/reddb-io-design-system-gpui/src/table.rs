@@ -1,12 +1,14 @@
 use super::{Appearance, TextRole};
 use crate::specs::{self, SpecJustify, SpecNumeric, SpecSlot};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    TestSupportExt, UniformListScrollHandle, Window, div, px, relative, uniform_list,
+    AnyElement, App, Div, ElementId, FocusHandle, FontFeatures, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, TestSupportExt, TextRun, UniformListScrollHandle, Window,
+    div, font, px, relative, uniform_list,
 };
-use std::{error::Error, fmt, rc::Rc};
+use std::{error::Error, fmt, rc::Rc, sync::Arc};
 
 type CellContent = Box<dyn Fn(&Appearance) -> AnyElement>;
 
@@ -34,12 +36,46 @@ pub(crate) struct GridNavigation {
     pub cursor: Option<GridPosition>,
     pub focused: bool,
     pub on_gesture: GridListener,
+    /// Rows still arriving, by display index: drawn below their place and faded.
+    pub arrivals: Rc<std::collections::HashMap<usize, crate::base::motion::ArrivalFrame>>,
 }
 
 pub(crate) const NUMBER_WIDTH: f32 = 56.;
 
 pub(crate) fn min_cell_width(appearance: &Appearance) -> gpui_kit::Pixels {
     px(100.) + appearance.spatial().inset_md() * 2.
+}
+
+/// A data column's content widths, the two a browser's automatic table layout reads,
+/// each with the cell's inline padding.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ColumnWidth {
+    /// Min-content. A text column's values stay on one line and end in an ellipsis,
+    /// so it gives way down to its inset; a numeric column keeps its full figures.
+    pub min: Pixels,
+    /// Max-content: the widest heading or cell on one line.
+    pub max: Pixels,
+    /// The cell's inline padding and rule, which both widths include.
+    pub inset: Pixels,
+}
+
+impl ColumnWidth {
+    /// Size a cell as the browser sizes an auto column. A wide table gives each column
+    /// its max-content plus a share of the rest in proportion to that max-content; a
+    /// narrower one gives each its min-content plus a share in proportion to how far its
+    /// max-content reaches beyond it; below the sum of the min-contents the table scrolls.
+    /// As flex: the max-content basis grows by its own width and shrinks by
+    /// `(max - min) / inner`, which a flex line scales by the inner basis (the basis
+    /// without padding and rule), down to the min-content.
+    fn apply<E: Styled>(self, mut cell: E) -> E {
+        let max = self.max.max(self.min);
+        let reach = (max - self.min).as_f32();
+        let inner = (max - self.inset).as_f32();
+        let style = cell.style();
+        style.flex_grow = Some(max.as_f32());
+        style.flex_shrink = Some(if inner > 0. { reach / inner } else { 0. });
+        cell.flex_basis(max).min_w(self.min)
+    }
 }
 
 /// Accessible name and view factory for a data cell.
@@ -230,6 +266,61 @@ impl Table {
         self
     }
 
+    /// The content widths of each data column: its heading, as the band sets it, and the
+    /// displayed cells, from their labels in the body role. The row-number column is
+    /// fixed and not included. Values stay on one line: a text column's min-content is
+    /// its inset, as the web's `minmax(0, max-content)` line gives, and a numeric
+    /// column's is its max-content, so its figures are never cut.
+    pub(crate) fn column_widths(&self, a: &Appearance, window: &Window) -> Rc<[ColumnWidth]> {
+        let slots = self.slots();
+        let cells = a.with_control_size(crate::ControlSize::Sm);
+        let grid_rule = if self.dividers == TableDividers::Grid { px(1.) } else { px(0.) };
+        let head_inset = slots.head.resolve_padding_x(a) * 2.;
+        let cell_inset = slots.cell.resolve_padding_x(a) * 2.;
+        let head_weight = match slots.head.weight {
+            Some(specs::SpecWeight::Medium) => FontWeight::MEDIUM,
+            Some(specs::SpecWeight::Semibold) => FontWeight::SEMIBOLD,
+            Some(specs::SpecWeight::Bold) => FontWeight::BOLD,
+            _ => FontWeight::NORMAL,
+        };
+        let head_size = a.text_size(crate::TextRole::Caption);
+        let cell_size = cells.text_size(crate::TextRole::Body);
+        let cell_weight = cells.text_weight(crate::TextRole::Body).unwrap_or(FontWeight::NORMAL);
+        let measure = |text: &str, family: &SharedString, size: Pixels, weight: FontWeight, tabular: bool| -> Pixels {
+            if text.is_empty() {
+                return px(0.);
+            }
+            let mut face = font(family.clone());
+            face.weight = weight;
+            if tabular {
+                face.features = FontFeatures(Arc::new(vec![("tnum".into(), 1), ("lnum".into(), 1)]));
+            }
+            let run = TextRun { len: text.len(), font: face, ..Default::default() };
+            let line = window.text_system().shape_line(SharedString::from(text.to_owned()), size, &[run], None);
+            px(line.width.as_f32().ceil())
+        };
+        // The faces the band and the cells read: a tracked role reads a tracked face.
+        let head_family = a.text_family(crate::TextRole::Caption);
+        let cell_family = cells.text_family(crate::TextRole::Body);
+        let count = self.columns.len();
+        self.columns
+            .iter()
+            .enumerate()
+            .map(|(column, heading)| {
+                let tabular = self.end_aligned.get(column).copied().unwrap_or(false);
+                let rule = if column + 1 < count { grid_rule } else { px(0.) };
+                let heading = if self.summary { heading.to_string() } else { heading.to_uppercase() };
+                let mut max = measure(&heading, &head_family, head_size, head_weight, false) + head_inset;
+                for row in self.rows.iter() {
+                    let label = row[column].label.as_ref();
+                    max = max.max(measure(label, &cell_family, cell_size, cell_weight, tabular) + cell_inset);
+                }
+                let min = if tabular { max } else { head_inset.max(cell_inset) };
+                ColumnWidth { min: min + rule, max: max + rule, inset: cell_inset + rule }
+            })
+            .collect()
+    }
+
     /// Sets the handle used to track vertical scrolling between frames.
     pub fn track_scroll(mut self, handle: &UniformListScrollHandle) -> Self {
         self.scroll = Some(handle.clone());
@@ -242,7 +333,7 @@ impl Table {
         appearance: &Appearance,
         empty_message: impl Into<SharedString>,
     ) -> Stateful<Div> {
-        self.render_grid(appearance, empty_message.into(), None)
+        self.render_grid(appearance, empty_message.into(), None, None)
     }
 
     pub(crate) fn render_grid(
@@ -250,6 +341,7 @@ impl Table {
         appearance: &Appearance,
         empty_message: SharedString,
         navigation: Option<GridNavigation>,
+        widths: Option<Rc<[ColumnWidth]>>,
     ) -> Stateful<Div> {
         let palette = appearance.palette();
         let spacing = appearance.spatial();
@@ -278,6 +370,12 @@ impl Table {
             ..SpecSlot::default()
         };
         let owned = appearance.clone();
+        let minimum_width = match &widths {
+            Some(widths) => widths.iter().map(|width| width.min).fold(px(0.), |sum, min| sum + min),
+            None => min_cell_width * self.columns.len() as f32,
+        } + if numbered { number_width } else { px(0.) };
+        // A text value on one line ends in an ellipsis; its cell shows the whole value on hover.
+        let tips = widths.is_some();
         let cell = move |slot: &SpecSlot,
                          index: usize,
                          row: Option<usize>,
@@ -293,18 +391,24 @@ impl Table {
                 .test_support()
                 .role(role)
                 .aria_column_index(index)
-                .aria_label(label)
-                .when(numbered && index == 0, |cell| {
-                    cell.w(number_width).flex_none()
-                })
-                .when(summary && !numbered && index == 0 && column_count > 1, |cell| {
-                    cell.w(relative(0.25)).flex_none()
-                })
-                .when((!numbered || index != 0) && !(summary && index == 0 && column_count > 1), |cell| {
-                    cell.flex_1().min_w(min_cell_width)
+                .aria_label(label.clone())
+                .map(|cell| {
+                    let data = index.checked_sub(usize::from(numbered));
+                    match data.map(|column| widths.as_ref().and_then(|widths| widths.get(column))) {
+                        None => cell.w(number_width).flex_none(),
+                        Some(Some(width)) => width.apply(cell),
+                        Some(None) if summary && index == 0 && column_count > 1 => {
+                            cell.w(relative(0.25)).flex_none()
+                        }
+                        Some(None) => cell.flex_1().min_w(min_cell_width),
+                    }
                 })
                 .when(grid_lines && index + 1 < column_count, |cell| {
                     cell.border_r_1().border_color(faint)
+                })
+                .when(tips && !end && index >= usize::from(numbered), |cell| {
+                    let tip = label.clone();
+                    cell.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 })
                 .overflow_hidden()
                 .child(
@@ -359,15 +463,10 @@ impl Table {
                     .enumerate()
                     .map(|(index, name)| {
                         let label = if summary { name.clone() } else { name.to_uppercase().into() };
-                        let text = div()
-                            .truncate()
-                            .child(label)
-                            .into_any_element();
+                        let text = slots.text.apply(div(), appearance).child(label).into_any_element();
                         cell(&slots.head, index, None, Role::ColumnHeader, name, text)
                     }),
             );
-        let minimum_width = min_cell_width * self.columns.len() as f32
-            + if numbered { number_width } else { px(0.) };
         let canvas = palette.canvas.gpui();
         let stripe = appearance
             .system
@@ -384,6 +483,7 @@ impl Table {
         let selected_row = self.selected_row;
         let inspected = navigation.as_ref().and_then(|nav| nav.inspected_row);
         let row_hover = navigation.as_ref().and_then(|nav| nav.on_row_hover.clone());
+        let arrivals = navigation.as_ref().map(|nav| nav.arrivals.clone()).unwrap_or_default();
         let muted = palette.muted.gpui();
         let row_count = self.rows.len();
         let rows = self.rows.clone();
@@ -428,6 +528,9 @@ impl Table {
                         })
                         .when_some(row_hover.clone(), |row, listener| {
                             row.on_hover(move |over, window, cx| listener(index, *over, window, cx))
+                        })
+                        .when_some(arrivals.get(&index).copied(), |row, frame| {
+                            row.relative().top(frame.offset).opacity(frame.opacity)
                         })
                         .children(number_cell.into_iter().chain(data_cells))
                 })

@@ -710,9 +710,10 @@ impl Desktop {
                     .px(px(t.sp.inset_md))
                     .child(
                         div().flex_1().min_w_0().child(
+                            // Flush: the title text starts on the column, as Tauri's.
                             self.product_field("request-name", &editor.name, "Request name")
                                 .disabled(busy)
-                                .quiet(),
+                                .flush(true),
                         ),
                     )
                     .child(

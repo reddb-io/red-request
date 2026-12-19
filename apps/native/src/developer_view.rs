@@ -4,7 +4,7 @@ use reddb_design_system_gpui::{
     IconName as DsIcon,
     app::{StatusBar, StatusBarItem},
     base::{IconButton, ToggleGroup, ToggleGroupVariant, ToggleOption, Tone},
-    data::{EventLog, EventLogLayout, EventLogSize, LogEvent},
+    data::{EventLog, EventLogLayout, EventLogSize, EventLogTimePosition, LogEvent},
     gpui::{component::Icon, prelude::FluentBuilder as _, *},
 };
 
@@ -155,6 +155,9 @@ impl Desktop {
             .source_width(px(48.))
             .framed(false)
             .fill(true)
+            // As Tauri's console: the time leads each line, rows split by hairlines.
+            .time_position(EventLogTimePosition::Leading)
+            .dividers(true)
             .limit(10_000)
             .empty_label(if self.developer.entries.is_empty() {
                 "No activity yet. Send a request to see events."

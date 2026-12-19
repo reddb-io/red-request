@@ -159,7 +159,7 @@ pub(crate) fn contrast(a: gpui::Hsla, b: gpui::Hsla) -> f32 {
 }
 
 /// `hue` as text on `ground`: itself when it reads, else the first tenth-step toward `ink` that does.
-fn readable(hue: gpui::Hsla, ink: gpui::Hsla, ground: gpui::Hsla) -> gpui::Hsla {
+pub(crate) fn readable(hue: gpui::Hsla, ink: gpui::Hsla, ground: gpui::Hsla) -> gpui::Hsla {
     (0..=10)
         .map(|step| mix(hue, ink, step as f32 / 10.))
         .find(|candidate| contrast(*candidate, ground) >= TEXT_CONTRAST)

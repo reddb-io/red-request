@@ -9,6 +9,39 @@
       "700": "SpaceGrotesk-Bold.ttf"
     }
   },
+  "Space Grotesk Tight": {
+    "source": "vendor/brand/fonts/space-grotesk/SpaceGrotesk[wght].ttf",
+    "sha256": "94f4af82871f6de575a33981e6609ebba43d9201c0a8b6275f4d6647ea527a3b",
+    "tracking": "-0.02em",
+    "faces": {
+      "400": "SpaceGroteskTight-Regular.ttf",
+      "500": "SpaceGroteskTight-Medium.ttf",
+      "600": "SpaceGroteskTight-SemiBold.ttf",
+      "700": "SpaceGroteskTight-Bold.ttf"
+    }
+  },
+  "Space Grotesk Tighter": {
+    "source": "vendor/brand/fonts/space-grotesk/SpaceGrotesk[wght].ttf",
+    "sha256": "94f4af82871f6de575a33981e6609ebba43d9201c0a8b6275f4d6647ea527a3b",
+    "tracking": "-0.04em",
+    "faces": {
+      "400": "SpaceGroteskTighter-Regular.ttf",
+      "500": "SpaceGroteskTighter-Medium.ttf",
+      "600": "SpaceGroteskTighter-SemiBold.ttf",
+      "700": "SpaceGroteskTighter-Bold.ttf"
+    }
+  },
+  "Space Grotesk Spaced": {
+    "source": "vendor/brand/fonts/space-grotesk/SpaceGrotesk[wght].ttf",
+    "sha256": "94f4af82871f6de575a33981e6609ebba43d9201c0a8b6275f4d6647ea527a3b",
+    "tracking": "0.04em",
+    "faces": {
+      "400": "SpaceGroteskSpaced-Regular.ttf",
+      "500": "SpaceGroteskSpaced-Medium.ttf",
+      "600": "SpaceGroteskSpaced-SemiBold.ttf",
+      "700": "SpaceGroteskSpaced-Bold.ttf"
+    }
+  },
   "JetBrains Mono": {
     "source": "vendor/brand/fonts/jetbrains-mono/JetBrainsMono[wght].ttf",
     "sha256": "662a196d58f1183bf2d77428b6d5283fe3f45161ab021bea4036bc98e5cac016",

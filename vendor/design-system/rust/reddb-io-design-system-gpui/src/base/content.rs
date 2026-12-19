@@ -399,7 +399,6 @@ impl RenderOnce for Statistic {
             .child(Text::new(a, self.label).role(TextRole::Caption).muted(true))
             .child(
                 a.text(TextRole::Title)
-                    .font_family(a.sans_family())
                     .text_color(a.palette().ink.gpui())
                     .child(shown),
             );
@@ -443,7 +442,6 @@ impl RenderOnce for RadialContent {
             .justify_center()
             .child(
                 a.text(TextRole::Heading)
-                    .font_family(a.sans_family())
                     .text_color(a.palette().ink.gpui())
                     .child(self.value),
             );

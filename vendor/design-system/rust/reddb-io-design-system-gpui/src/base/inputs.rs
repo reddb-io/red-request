@@ -70,6 +70,7 @@ pub struct Input {
     group: Option<(SpecSlot, Join)>,
     variant: Option<InputVariant>,
     mono: Option<bool>,
+    flush: bool,
     cell: Option<(SpecSlot, bool)>,
 }
 
@@ -94,6 +95,7 @@ impl Input {
             group: None,
             variant: None,
             mono: None,
+            flush: false,
             cell: None,
         }
     }
@@ -141,6 +143,14 @@ impl Input {
         self
     }
 
+    /// Drops the inline inset, the edge and the ground at rest, so the text starts on its
+    /// column (an editable pane title), as the web's `flush`. The hairline edge sits outside
+    /// the column, and the focus ring and its edge show with focus.
+    pub fn flush(mut self, flush: bool) -> Self {
+        self.flush = flush;
+        self
+    }
+
     /// Takes the group's `mono` unless the caller named one.
     pub(crate) fn default_mono(mut self, mono: bool) -> Self {
         self.mono.get_or_insert(mono);
@@ -180,7 +190,8 @@ impl RenderOnce for Input {
         let variant = self.variant.unwrap_or(if a.quiet_defaults() { InputVariant::Filled } else { InputVariant::Outline });
         // The Spec owns the row, the edge, the radius and the size's height
         // floor and inline inset, the same as the web recipe.
-        let slots = input_spec::resolve(input_spec::Props { size, variant });
+        let flush = if self.flush { input_spec::Flush::True } else { input_spec::Flush::False };
+        let slots = input_spec::resolve(input_spec::Props { size, variant, flush });
         let filled = variant == InputVariant::Filled;
         let height = field_height(a, size);
         let border = if self.invalid {
@@ -205,14 +216,17 @@ impl RenderOnce for Input {
             .type_role(a, a.field_role())
             // The Code role's family, at the field's own size, as the web's `font-code`.
             .font_family(if self.mono == Some(true) { a.mono_family() } else { a.sans_family() })
-            .bg(if self.quiet {
+            .bg(if self.quiet || self.flush {
                 transparent_black()
             } else if filled {
                 super::feedback::colors(a, super::Tone::Neutral).surface.gpui()
             } else {
                 a.palette().canvas.gpui()
             })
-            .border_color(if self.quiet && !self.invalid { transparent_black() } else { border.gpui() })
+            .border_color(if (self.quiet || self.flush) && !self.invalid { transparent_black() } else { border.gpui() })
+            // The kit's focus style draws a 1px edge, so a flush field keeps a transparent
+            // one at rest (focus moves nothing) and pulls it outside the column.
+            .when(self.flush, |input| input.mx(px(-1.)))
             .when_some(self.cell.filter(|_| !self.invalid), |input, (slot, hovered)| {
                 slot.apply_styled(input, a)
                     .when(hovered, |input| input.border_color(a.workspace_colors().edge_subtle().gpui()))

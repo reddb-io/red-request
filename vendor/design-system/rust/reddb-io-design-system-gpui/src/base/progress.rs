@@ -69,6 +69,9 @@ pub(super) fn measure_colors(appearance: &Appearance, tone: Tone) -> (Hsla, Hsla
     (colors.muted_surface.gpui(), fill.gpui())
 }
 
+/// Where the indeterminate sweep starts, as the web's negative delay places it.
+const SWEEP_START: f32 = 0.4;
+
 fn format_percent(value: f32) -> String {
     format!("{}%", value.round() as u8)
 }
@@ -138,9 +141,11 @@ impl Progress {
 impl RenderOnce for Progress {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let appearance = &self.appearance.for_app(cx);
-        let thickness = appearance.spatial().gap_md();
+        // The Spec's track, drawn the same on the web: its thickness, radius and colour.
+        let track = crate::specs::progress::resolve(Default::default()).track;
+        let thickness = track.resolve_thickness(appearance).unwrap_or(px(8.));
         let radius = thickness / 2.;
-        let (track_color, fill_color) = measure_colors(appearance, self.reading.tone);
+        let (_, fill_color) = measure_colors(appearance, self.reading.tone);
         let indicator = ProgressIndicator::new()
             .h_full()
             .rounded(radius)
@@ -156,7 +161,8 @@ impl RenderOnce for Progress {
         } else {
             // A third of the track sweeps across on an ease-in-out, as the web's
             // `reddb-progress-sweep` does. Calm sweeps it at one constant speed;
-            // reduced motion pulses it mid-track. It never rests.
+            // reduced motion pulses it mid-track. It never rests. Like the web's
+            // `-1.6 × slow` delay on a `4 × slow` sweep, it starts 40% in.
             let indicator = indicator.absolute().top_0().w(relative(1. / 3.));
             let cycle = Duration::from_secs_f32(1.6 * appearance.motion_tempo());
             match appearance.loop_motion() {
@@ -172,7 +178,10 @@ impl RenderOnce for Progress {
                     .with_animation(
                         "progress-sweep-steady",
                         Animation::new(cycle).repeat(),
-                        |indicator, phase| indicator.left(relative(-1. / 3. + 4. / 3. * phase)),
+                        |indicator, phase| {
+                            let phase = (phase + SWEEP_START).fract();
+                            indicator.left(relative(-1. / 3. + 4. / 3. * phase))
+                        },
                     )
                     .into_any_element(),
                 crate::LoopMotion::Lively => {
@@ -181,6 +190,7 @@ impl RenderOnce for Progress {
                             "progress-sweep",
                             Animation::new(cycle).repeat(),
                             |indicator, phase| {
+                                let phase = (phase + SWEEP_START).fract();
                                 let eased = phase * phase * (3. - 2. * phase);
                                 let edge = (1. - (phase * TAU).cos()) / 2.;
                                 indicator
@@ -219,15 +229,10 @@ impl RenderOnce for Progress {
                 )
             })
             .child(
-                ProgressTrack::new()
+                track
+                    .apply_styled(ProgressTrack::new(), appearance)
                     .relative()
-                    .flex()
                     .justify_center()
-                    .w_full()
-                    .h(thickness)
-                    .overflow_hidden()
-                    .rounded(radius)
-                    .bg(track_color)
                     .child(indicator),
             )
     }

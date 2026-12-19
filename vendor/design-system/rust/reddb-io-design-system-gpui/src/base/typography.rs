@@ -1,8 +1,9 @@
-use crate::{Appearance, TextRole, specs::heading, specs::text};
+use super::{Tone, feedback};
+use crate::{Appearance, SeriesRole, TextRole, specs::heading, specs::text};
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
     Refineable as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, TestSupportExt as _, Window, div, px,
+    Hsla, StyleRefinement, Styled, TestSupportExt as _, Window, div, px,
 };
 
 /// Semantic reading width matching Web `Prose` and `Container` measures.
@@ -98,7 +99,7 @@ impl RenderOnce for Heading {
         if self.muted {
             el = el.text_color(a.palette().muted.gpui());
         }
-        let el = el.font_family(a.sans_family()).child(self.text);
+        let el = el.font_family(a.text_family(role)).child(self.text);
         if let Some(id) = self.id {
             el.id(id)
                 .test_support()
@@ -119,12 +120,65 @@ pub struct Text {
     content: SharedString,
     role: TextRole,
     muted: Option<bool>,
+    tone: Option<TextTone>,
     medium: bool,
     style: StyleRefinement,
 }
 
 /// Text's ink, matching the web's `ink`: `Default` or `Muted`.
 pub type TextInk = text::Ink;
+
+/// A status ink for copy, matching the web's Text `tone`: a [Tone], or
+/// `Highlight`, the series highlight's text ink. A [Tone] converts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TextTone {
+    #[default]
+    Neutral,
+    Info,
+    Success,
+    Warning,
+    Danger,
+    Highlight,
+}
+
+impl From<Tone> for TextTone {
+    fn from(tone: Tone) -> Self {
+        match tone {
+            Tone::Neutral => Self::Neutral,
+            Tone::Info => Self::Info,
+            Tone::Success => Self::Success,
+            Tone::Warning => Self::Warning,
+            Tone::Danger => Self::Danger,
+        }
+    }
+}
+
+impl Appearance {
+    /// The text ink of a tone, for copy drawn outside [Text]: the colour a
+    /// Badge or Alert sets its copy in (the feedback foreground, never the
+    /// fill), the ink for `Neutral`, and the series highlight's text ink for
+    /// `Highlight`. Each holds 4.5:1 on the canvas, base and sunken grounds.
+    pub fn tone_ink(&self, tone: impl Into<TextTone>) -> Hsla {
+        let tone = match tone.into() {
+            TextTone::Highlight => {
+                let palette = self.palette();
+                return self.series_text_color(SeriesRole::Highlight).map_or_else(
+                    || {
+                        let hue = self.series_color(SeriesRole::Highlight).gpui();
+                        feedback::readable(hue, palette.ink.gpui(), palette.canvas.gpui())
+                    },
+                    |ink| ink.gpui(),
+                );
+            }
+            TextTone::Neutral => Tone::Neutral,
+            TextTone::Info => Tone::Info,
+            TextTone::Success => Tone::Success,
+            TextTone::Warning => Tone::Warning,
+            TextTone::Danger => Tone::Danger,
+        };
+        feedback::colors(self, tone).foreground.gpui()
+    }
+}
 
 /// Layout refinements from the caller (a flex share, truncation, a margin)
 /// land on the Text's root after its type role and ink.
@@ -142,9 +196,18 @@ impl Text {
             content: content.into(),
             role: TextRole::Body,
             muted: None,
+            tone: None,
             medium: false,
             style: StyleRefinement::default(),
         }
+    }
+
+    /// Sets the copy in a status ink, which wins over the ink: a [Tone]
+    /// (`Success`, `Warning`, `Danger`, `Info`, `Neutral`) or
+    /// [TextTone::Highlight]. See [Appearance::tone_ink].
+    pub fn tone(mut self, tone: impl Into<TextTone>) -> Self {
+        self.tone = Some(tone.into());
+        self
     }
 
     /// Sets the ink by its web name: `Default`, or `Muted` for secondary copy.
@@ -191,7 +254,7 @@ impl RenderOnce for Text {
             TextRole::Caption => Some(text::Role::Caption),
             TextRole::Code | TextRole::Tag => Some(text::Role::Code),
             // Existing native consumers can also request heading typography on body copy.
-            TextRole::Label | TextRole::Heading | TextRole::Title => None,
+            TextRole::Label | TextRole::Heading | TextRole::Title | TextRole::Eyebrow => None,
         };
         let mut el = if let Some(role) = role {
             text::resolve(text::Props { ink, role })
@@ -204,12 +267,11 @@ impl RenderOnce for Text {
                 text::Ink::Default => palette.ink.gpui(),
             })
         }
-        .font_family(if matches!(self.role, TextRole::Code) {
-            a.mono_family()
-        } else {
-            a.sans_family()
-        })
+        .font_family(a.text_family(self.role))
         .child(self.content);
+        if let Some(tone) = self.tone {
+            el = el.text_color(a.tone_ink(tone));
+        }
         if self.medium {
             el = el.font_weight(FontWeight::MEDIUM);
         }
@@ -241,9 +303,7 @@ impl Eyebrow {
 impl RenderOnce for Eyebrow {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        a.text(TextRole::Caption)
-            .font_family(a.sans_family())
-            .font_weight(FontWeight::MEDIUM)
+        a.text(TextRole::Eyebrow)
             .text_color(a.palette().ink_subtle().gpui())
             .child(self.text.to_uppercase())
     }
@@ -293,7 +353,6 @@ impl RenderOnce for Label {
             self.text.to_string()
         };
         a.text(a.label_role())
-            .font_family(a.sans_family())
             .font_weight(FontWeight::MEDIUM)
             .text_color(color.gpui())
             .child(label)
@@ -301,11 +360,17 @@ impl RenderOnce for Label {
 }
 
 /// Document reading container with measure width and layout-tier vertical rhythm.
+///
+/// The rhythm is Web `Prose`'s: blocks sit `layout_gap_sm` apart, a heading opens
+/// `layout_gap_lg` (levels 1 and 2) or `layout_gap_md` (3 to 6) above itself, and the
+/// block it introduces follows at `gap_md`. Add headings with [`Prose::heading`] so
+/// Prose knows where a section opens; a heading added with `child` reads as a block.
 #[derive(IntoElement)]
 pub struct Prose {
     appearance: Appearance,
     measure: Measure,
-    children: crate::Children,
+    /// Each block, with the level of the heading it is, if it is one.
+    blocks: Vec<(Option<u8>, AnyElement)>,
 }
 
 impl Prose {
@@ -313,7 +378,7 @@ impl Prose {
         Self {
             appearance: appearance.clone(),
             measure: Measure::Prose,
-            children: crate::Children::new(),
+            blocks: Vec::new(),
         }
     }
 
@@ -321,27 +386,52 @@ impl Prose {
         self.measure = measure;
         self
     }
+
+    /// Opens a section: the larger step above the heading, the component step below it.
+    pub fn heading(mut self, heading: Heading) -> Self {
+        self.blocks
+            .push((Some(heading.level), heading.into_any_element()));
+        self
+    }
+
+    /// The space above a block, after the block before it.
+    fn space(&self, previous: Option<u8>, level: Option<u8>) -> gpui_kit::Pixels {
+        let s = self.appearance.spatial();
+        match (previous, level) {
+            (Some(_), _) => s.gap_md(),
+            (None, Some(1 | 2)) => s.layout_gap_lg(),
+            (None, Some(_)) => s.layout_gap_md(),
+            (None, None) => s.layout_gap_sm(),
+        }
+    }
 }
 
 impl ParentElement for Prose {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.children.extend(elements);
+        self.blocks
+            .extend(elements.into_iter().map(|element| (None, element)));
     }
 }
 
 impl RenderOnce for Prose {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
+    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let a = self.appearance.clone();
         let mut el = a
             .text(TextRole::Body)
-            .font_family(a.sans_family())
             .text_color(a.palette().ink.gpui())
             .w_full()
             .min_w_0()
             .flex()
-            .flex_col()
-            .gap(a.spatial().layout_gap_sm())
-            .children(self.children);
+            .flex_col();
+        let mut previous = None;
+        for (index, (level, block)) in std::mem::take(&mut self.blocks).into_iter().enumerate() {
+            // Nothing above the first block.
+            if index > 0 {
+                el = el.child(div().flex_shrink_0().h(self.space(previous, level)));
+            }
+            el = el.child(block);
+            previous = level;
+        }
         if let Some(max_w) = self.measure.max_width() {
             el = el.max_w(max_w);
         }
@@ -443,6 +533,37 @@ mod tests {
     use super::*;
     use gpui_kit::{HeadlessAppContext, platform};
     use std::sync::Arc;
+
+    #[test]
+    fn every_tone_ink_reads_on_canvas_raised_and_sunken_in_every_theme_and_scheme() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        app.update(|cx| {
+            let a = Appearance::initialize(cx, crate::Scheme::Light);
+            for direction in [crate::ThemeDirection::Application, crate::ThemeDirection::Marketing] {
+                a.set_theme(direction, cx).unwrap();
+                for scheme in [crate::Scheme::Light, crate::Scheme::Dark] {
+                    a.set_scheme(scheme, cx);
+                    let p = a.palette();
+                    for tone in [
+                        TextTone::Neutral,
+                        TextTone::Info,
+                        TextTone::Success,
+                        TextTone::Warning,
+                        TextTone::Danger,
+                        TextTone::Highlight,
+                    ] {
+                        for (ground, colour) in [("canvas", p.canvas), ("raised", p.raised), ("sunken", p.sunken)] {
+                            let ratio = feedback::contrast(a.tone_ink(tone), colour.gpui());
+                            assert!(ratio >= 4.5, "{direction:?} {scheme:?} {tone:?} on {ground}: {ratio:.2}");
+                        }
+                    }
+                }
+            }
+            // A Tone converts, and reads the same ink a Badge sets its copy in.
+            assert_eq!(a.tone_ink(Tone::Danger), feedback::colors(&a, Tone::Danger).foreground.gpui());
+        });
+    }
 
     #[test]
     fn outline_and_caption_defaults_yield_to_explicit_overrides_in_either_order() {

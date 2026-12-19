@@ -523,6 +523,7 @@ impl RenderOnce for SelectionField {
             .apply_styled(control, appearance)
             .h(height)
             .py_0()
+            .pt(appearance.centred_line_inset(height, TextRole::Label))
             .border_color(if bare { gpui::transparent_black() } else { self.field.border_color().gpui() })
             .bg(if self.bare { gpui::transparent_black() } else { palette.canvas.gpui() })
             .text_color(palette.ink.gpui());

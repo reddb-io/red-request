@@ -779,7 +779,6 @@ impl RenderOnce for ApprovalPrompt {
             .gap(s.gap_sm())
             .child(
                 a.text(TextRole::Heading)
-                    .font_family(a.sans_family())
                     .text_color(c.foreground.gpui())
                     .child(self.title),
             )

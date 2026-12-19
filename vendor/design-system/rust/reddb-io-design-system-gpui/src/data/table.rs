@@ -1,7 +1,8 @@
 use crate::base::Pagination;
+use crate::base::motion::Arrivals;
 use crate::table::{
-    GridGesture, GridNavigation, GridPosition, NUMBER_WIDTH, RowHoverListener, TableDividers,
-    min_cell_width,
+    ColumnWidth, GridGesture, GridNavigation, GridPosition, NUMBER_WIDTH, RowHoverListener,
+    TableDividers, min_cell_width,
 };
 use crate::{Appearance, Table, TableCell, TableError, TextRole};
 use gpui_kit::{
@@ -9,7 +10,7 @@ use gpui_kit::{
     ScrollStrategy, SharedString, Stateful, Styled, UniformListScrollHandle, Window, div, point,
     px,
 };
-use std::{cmp::Ordering, rc::Rc};
+use std::{cell::RefCell, cmp::Ordering, collections::HashMap, rc::Rc, time::Instant};
 
 /// A DataTable row height, from the shared Spec (`data-table.spec.json`).
 pub use crate::specs::data_table::Size as DataTableSize;
@@ -216,6 +217,12 @@ pub struct DataTable {
     vertical: UniformListScrollHandle,
     horizontal: ScrollHandle,
     table: Table,
+    /// The content widths the last render laid the columns out from.
+    widths: RefCell<Option<Rc<[ColumnWidth]>>>,
+    /// The column whose value names a row, as the web `rowKey`; else its index.
+    row_key: Option<usize>,
+    /// Rows that joined the page since the last rebuild, entering on the settle spring.
+    arrivals: Arrivals<SharedString>,
 }
 
 impl DataTable {
@@ -270,6 +277,9 @@ impl DataTable {
             vertical: UniformListScrollHandle::new(),
             horizontal: ScrollHandle::new(),
             table,
+            widths: RefCell::new(None),
+            row_key: None,
+            arrivals: Arrivals::default(),
         };
         grid.rebuild();
         Ok(grid)
@@ -463,6 +473,25 @@ impl DataTable {
         self.restore_active_column(active);
         self.rebuild();
         self
+    }
+
+    /// Names each row by this column's value, as the web `rowKey`, so rows added to
+    /// the page are told apart from rows that stayed: they rise in on the motion
+    /// level's settle spring, one stagger step apart. Without it a row is its index.
+    pub fn with_row_key(mut self, key: &str) -> Self {
+        if let Some(column) = self.columns.iter().position(|column| column.key.as_str() == key) {
+            self.row_key = Some(column);
+            self.arrivals.reset();
+            self.rebuild();
+        }
+        self
+    }
+
+    fn key_of(&self, row: usize) -> SharedString {
+        match self.row_key {
+            Some(column) => self.rows[row][column].clone(),
+            None => row.to_string().into(),
+        }
     }
 
     /// Seeds the sort by local key. Server callers supply the matching first page.
@@ -747,6 +776,8 @@ impl DataTable {
         }
     }
 
+    /// Draws the grid in `a`'s region. Rows that arrive move on `a`'s motion
+    /// level: pass `appearance.for_app(cx)` so the platform's reduced motion holds.
     pub fn render(
         &self,
         a: &Appearance,
@@ -757,6 +788,22 @@ impl DataTable {
         let focused = self.focus.is_focused(window);
         let on_event = Rc::new(on_event);
         let grid_event = on_event.clone();
+        // A summary keeps its section's column rules; a grid sizes its columns to their
+        // content, as the browser's automatic table layout does.
+        let widths = (!self.summary).then(|| self.table.column_widths(a, window));
+        self.widths.replace(widths.clone());
+        // Rows that joined the page rise in on the settle spring, as the web's
+        // `data-row-arriving`; the uniform list draws only those in view.
+        let arriving = self.arrivals.frames(a, Instant::now());
+        let arrivals: HashMap<usize, _> = self
+            .visible_rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &row)| arriving.get(&self.key_of(row)).map(|frame| (index, *frame)))
+            .collect();
+        if !arrivals.is_empty() {
+            window.request_animation_frame();
+        }
         let grid = self.table.render_grid(
             a,
             empty.into(),
@@ -783,7 +830,9 @@ impl DataTable {
                 on_gesture: Rc::new(move |gesture, window, cx| {
                     grid_event(DataTableEvent(gesture), window, cx)
                 }),
+                arrivals: Rc::new(arrivals),
             }),
+            widths,
         );
         if self.page_size.is_none() || self.page_count() == 1 {
             return grid;
@@ -958,10 +1007,18 @@ impl DataTable {
         let numbered = usize::from(self.numbered);
         let viewport = self.horizontal.bounds().size.width;
         let max = self.horizontal.max_offset().x;
-        let width = min_cell_width(a);
+        // A grid only scrolls when its columns sit at their min-content, so a column's
+        // edges are the sum of the min-contents before it.
+        let widths = self.widths.borrow();
+        let width = |column: usize| {
+            widths
+                .as_ref()
+                .and_then(|widths| widths.get(column))
+                .map_or_else(|| min_cell_width(a), |width| width.min)
+        };
         let (left, right) = if let Some(column) = cursor.column.checked_sub(numbered) {
-            let left = px(NUMBER_WIDTH) * numbered as f32 + width * column as f32;
-            (left, left + width)
+            let left = (0..column).fold(px(NUMBER_WIDTH) * numbered as f32, |left, i| left + width(i));
+            (left, left + width(column))
         } else {
             (px(0.), px(NUMBER_WIDTH))
         };
@@ -1032,6 +1089,8 @@ impl DataTable {
             visible_rows = visible_rows.drain(offset..).take(size).collect();
         }
         self.visible_rows = Rc::new(visible_rows);
+        let keys: Vec<SharedString> = self.visible_rows.iter().map(|&row| self.key_of(row)).collect();
+        self.arrivals.update(keys, Instant::now());
         if let Some(cursor) = &mut self.cursor {
             cursor.column = cursor
                 .column
@@ -1120,5 +1179,42 @@ fn compare_numbers(lhs: &str, rhs: &str) -> Ordering {
         (Ok(_), Err(_)) => Ordering::Less,
         (Err(_), Ok(_)) => Ordering::Greater,
         (Err(_), Err(_)) => lhs.cmp(rhs),
+    }
+}
+
+#[cfg(test)]
+mod arrival_tests {
+    use super::*;
+    use crate::{MotionLevel, Scheme};
+    use gpui_kit::{HeadlessAppContext, platform};
+
+    #[test]
+    fn rows_added_to_the_page_arrive_by_their_key_and_a_new_result_does_not() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, std::sync::Arc::new(crate::Assets));
+        app.update(|cx| {
+            let a = Appearance::initialize(cx, Scheme::Light).with_motion(MotionLevel::Tactile);
+            let row = |id: &str, region: &str| vec![SharedString::from(id.to_owned()), region.to_owned().into()];
+            let columns = || vec![DataColumn::new("ID").key("id"), DataColumn::new("Region").key("region")];
+            let mut grid = DataTable::new("requests", "Requests", columns(), vec![row("1", "sao"), row("2", "fra")], cx)
+                .unwrap()
+                .with_row_key("id");
+            let arriving = |grid: &DataTable| {
+                let mut keys: Vec<_> = grid.arrivals.frames(&a, Instant::now()).into_keys().collect();
+                keys.sort();
+                keys
+            };
+            // The first load is already there.
+            assert!(arriving(&grid).is_empty());
+            // A row put ahead of the others arrives by its key, not its index.
+            grid.replace_rows(vec![row("0", "gru"), row("1", "sao"), row("2", "fra")]).unwrap();
+            assert_eq!(arriving(&grid), [SharedString::from("0")]);
+            // A whole new result replaces the rows; it does not arrive.
+            grid.replace_rows(vec![row("7", "sao"), row("8", "fra")]).unwrap();
+            assert!(arriving(&grid).is_empty());
+            // Calm is simply there.
+            grid.replace_rows(vec![row("7", "sao"), row("8", "fra"), row("9", "gru")]).unwrap();
+            assert!(grid.arrivals.frames(&a.with_motion(MotionLevel::Calm), Instant::now()).is_empty());
+        });
     }
 }

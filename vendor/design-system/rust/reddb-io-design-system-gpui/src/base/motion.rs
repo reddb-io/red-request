@@ -4,7 +4,13 @@ use gpui_kit::{
     IntoElement, MouseButton, ParentElement, Pixels, StatefulInteractiveElement, Styled, Window,
     div, linear_color_stop, linear_gradient, px, relative, white,
 };
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    hash::Hash,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 /// A zero-blur spread shadow fills transparent controls on the WebGL
 /// backend. Use the same two-pixel stroke as the tab strip there.
@@ -23,7 +29,7 @@ pub(super) fn focus_ring(
 const DEFAULT_CURVE: [f32; 4] = [0.2, 0., 0., 1.];
 
 /// CSS cubic-bezier uses elapsed time as x. Invert x before evaluating y.
-fn eased(time: f32, [x1, y1, x2, y2]: [f32; 4]) -> f32 {
+pub(super) fn eased(time: f32, [x1, y1, x2, y2]: [f32; 4]) -> f32 {
     if time <= 0. || time >= 1. {
         return time.clamp(0., 1.);
     }
@@ -97,22 +103,37 @@ pub(super) fn transition_progress(
     window: &mut Window,
     cx: &mut App,
 ) -> f32 {
+    let curve = appearance.system.tokens.press_easing.unwrap_or(DEFAULT_CURVE);
+    transition_on(id, checked, ms, curve, window, cx)
+}
+
+/// The elapsed share of a binary transition, uneased, for a caller that plays
+/// its own keyframes over it, as a web `@keyframes` eases each step.
+pub(super) fn transition_time(
+    id: ElementId,
+    checked: bool,
+    ms: u32,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    transition_on(id, checked, ms, [0., 0., 1., 1.], window, cx)
+}
+
+fn transition_on(
+    id: ElementId,
+    checked: bool,
+    ms: u32,
+    curve: [f32; 4],
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
     let now = cx.background_executor().now();
     let state = window.use_keyed_state((id, "transition-progress"), cx, |_, _| {
         (now, Cell::new(Transition::resting(checked)))
     });
     let (epoch, transition) = state.read(cx);
     let mut next = transition.get();
-    if next.sample(
-        checked,
-        now.duration_since(*epoch),
-        ms,
-        appearance
-            .system
-            .tokens
-            .press_easing
-            .unwrap_or(DEFAULT_CURVE),
-    ) {
+    if next.sample(checked, now.duration_since(*epoch), ms, curve) {
         window.request_animation_frame();
     }
     transition.set(next);
@@ -185,6 +206,103 @@ pub(super) fn settle_progress(
     }
     settle.set(next);
     next.value
+}
+
+/// Stagger steps in one arrival: rows past the last step enter with it. The
+/// web `ARRIVAL_STEPS` and the tokens' `STAGGER_STEPS`.
+pub(crate) const ARRIVAL_STEPS: usize = 8;
+
+/// How long an arrival is remembered, as the web `ARRIVAL_MEMORY_MS`: the
+/// longest settle spring plus every stagger step at the slowest level. A row
+/// drawn later than this (a virtualized row scrolled into view) does not move.
+pub(crate) const ARRIVAL_MEMORY: Duration = Duration::from_millis(1200);
+
+/// Which rows of a live collection just arrived, so they can enter on the
+/// motion level's settle spring one stagger step apart: the web
+/// `ArrivalTracker` (`kits/data/src/core/arrivals.ts`). Nothing arrives on
+/// the first load, or when every key changed at once (a new result).
+pub(crate) struct Arrivals<K> {
+    seen: Option<HashSet<K>>,
+    arrived: HashMap<K, (usize, Instant)>,
+}
+
+impl<K> Default for Arrivals<K> {
+    fn default() -> Self {
+        Self { seen: None, arrived: HashMap::new() }
+    }
+}
+
+impl<K: Eq + Hash + Clone> Arrivals<K> {
+    /// Reads the collection's keys in display order at `now`.
+    pub(crate) fn update(&mut self, keys: impl IntoIterator<Item = K>, now: Instant) {
+        let keys: Vec<K> = keys.into_iter().collect();
+        let mut fresh = Vec::new();
+        let mut kept = 0;
+        if let Some(seen) = self.seen.as_ref().filter(|seen| !seen.is_empty()) {
+            for key in &keys {
+                if seen.contains(key) {
+                    kept += 1;
+                } else {
+                    fresh.push(key.clone());
+                }
+            }
+        }
+        let seen: HashSet<K> = keys.into_iter().collect();
+        self.arrived
+            .retain(|key, (_, at)| seen.contains(key) && now.saturating_duration_since(*at) < ARRIVAL_MEMORY);
+        if kept > 0 {
+            for (step, key) in fresh.into_iter().enumerate() {
+                self.arrived.insert(key, (step.min(ARRIVAL_STEPS - 1), now));
+            }
+        }
+        self.seen = Some(seen);
+    }
+
+    /// Forgets the collection, so the next update is a first load.
+    pub(crate) fn reset(&mut self) {
+        self.seen = None;
+        self.arrived.clear();
+    }
+
+    /// Each row still arriving at `now`, with where it is on its way in.
+    pub(crate) fn frames(&self, appearance: &Appearance, now: Instant) -> HashMap<K, ArrivalFrame> {
+        self.arrived
+            .iter()
+            .filter_map(|(key, (step, at))| {
+                arrival_frame(appearance, *step, now.saturating_duration_since(*at)).map(|frame| (key.clone(), frame))
+            })
+            .collect()
+    }
+}
+
+/// An arriving row's opacity and how far below its place it still sits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ArrivalFrame {
+    pub opacity: f32,
+    pub offset: Pixels,
+}
+
+/// Where a row that arrived `elapsed` ago is, as the web `reddb-row-arrive`:
+/// it waits unseen for its stagger step, then rises 4 × the level's hover lift
+/// and fades in on the settle spring, all on the Density's tempo. `None` once
+/// it has landed, and at once at calm or with reduced motion.
+pub(crate) fn arrival_frame(appearance: &Appearance, step: usize, elapsed: Duration) -> Option<ArrivalFrame> {
+    let (spring, run) = appearance.settle().filter(|(_, run)| !run.is_zero())?;
+    let spec = appearance.motion_spec();
+    let delay = Duration::from_secs_f32(spec.stagger_ms as f32 * step as f32 * appearance.motion_tempo() / 1000.);
+    if elapsed >= delay + run {
+        return None;
+    }
+    let progress = if elapsed < delay {
+        0.
+    } else {
+        let t = (elapsed - delay).as_secs_f32() / run.as_secs_f32();
+        spring.position(t * spring.settle_ms as f32 / 1000.)
+    };
+    Some(ArrivalFrame {
+        opacity: progress.clamp(0., 1.),
+        offset: px(4. * spec.hover_lift_px * (1. - progress)),
+    })
 }
 
 /// A selection edge moving between siblings, as the web Tabs indicator: its
@@ -711,6 +829,62 @@ mod tests {
         assert_eq!(slide.sample(1, Duration::from_millis(620), spring), 0.);
         // Calm and reduced motion land at once.
         assert_eq!(Slide::resting(0).sample(3, Duration::ZERO, None), 0.);
+    }
+
+    #[test]
+    fn rows_arrive_only_into_a_collection_already_shown_as_the_web_tracker() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let steps = |arrivals: &Arrivals<&'static str>| {
+            let mut marked: Vec<(&'static str, usize)> =
+                arrivals.arrived.iter().map(|(key, (step, _))| (*key, *step)).collect();
+            marked.sort();
+            marked
+        };
+        let mut arrivals = Arrivals::default();
+        // The first load is already there.
+        arrivals.update(["a", "b"], at(0));
+        assert!(steps(&arrivals).is_empty());
+        arrivals.update(["c", "a", "b", "d"], at(10));
+        assert_eq!(steps(&arrivals), [("c", 0), ("d", 1)]);
+        // A row that left is forgotten; an arrival is forgotten once it has settled.
+        arrivals.update(["a", "b", "d"], at(20));
+        assert_eq!(steps(&arrivals), [("d", 1)]);
+        arrivals.update(["a", "b", "d"], at(10) + ARRIVAL_MEMORY);
+        assert!(steps(&arrivals).is_empty());
+        // A whole new result replaces the rows; it does not arrive.
+        arrivals.update(["x", "y"], at(2000));
+        assert!(steps(&arrivals).is_empty());
+        // Past the last stagger step, rows enter with it.
+        let many: Vec<String> = (0..12).map(|i| format!("n{i}")).collect();
+        let mut wide = Arrivals::default();
+        wide.update(["a".to_string()], at(0));
+        wide.update(std::iter::once("a".to_string()).chain(many.iter().cloned()), at(1));
+        assert_eq!(wide.arrived.values().map(|(step, _)| *step).max(), Some(ARRIVAL_STEPS - 1));
+    }
+
+    #[test]
+    fn an_arriving_row_waits_its_step_then_rises_on_the_settle_spring() {
+        use crate::{Appearance, Scheme};
+        use gpui_kit::{HeadlessAppContext, platform};
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, std::sync::Arc::new(crate::Assets));
+        let appearance = app.update(|cx| Appearance::initialize(cx, Scheme::Light));
+        let tactile = appearance.with_motion(MotionLevel::Tactile);
+        let (_, run) = tactile.settle().expect("tactile settles");
+        let ms = |ms: f32| Duration::from_secs_f32(ms / 1000.);
+        let stagger = ms(24. * tactile.motion_tempo());
+        // Unseen and 4 × the 1px hover lift below its place until its step comes.
+        let waiting = arrival_frame(&tactile, 1, stagger / 2).expect("still arriving");
+        assert_eq!((waiting.opacity, waiting.offset), (0., px(4.)));
+        let rising = arrival_frame(&tactile, 1, stagger + run / 4).expect("still arriving");
+        assert!(rising.opacity > 0. && rising.offset < px(4.));
+        assert_eq!(arrival_frame(&tactile, 1, stagger + run), None);
+        // Playful travels farther, 4 × its 3px lift.
+        let playful = appearance.with_motion(MotionLevel::Playful);
+        assert_eq!(arrival_frame(&playful, 0, Duration::ZERO).map(|frame| frame.offset), Some(px(12.)));
+        // Calm is simply there.
+        assert_eq!(arrival_frame(&appearance.with_motion(MotionLevel::Calm), 0, Duration::ZERO), None);
     }
 
     #[test]

@@ -45,6 +45,8 @@ mod slider;
 mod snackbar;
 mod stack;
 mod steps;
+#[cfg(test)]
+mod text_layer_tests;
 mod toggle;
 mod typography;
 
@@ -123,4 +125,4 @@ pub use presentation::{
     BulletsSlide, Deck, FigureSlide, QuoteSlide, SectionSlide, SlideFrame, TitleSlide,
     TwoColumnSlide,
 };
-pub use typography::{Eyebrow, Heading, Label, Measure, Prose, SectionHeading, Text, TextInk};
+pub use typography::{Eyebrow, Heading, Label, Measure, Prose, SectionHeading, Text, TextInk, TextTone};

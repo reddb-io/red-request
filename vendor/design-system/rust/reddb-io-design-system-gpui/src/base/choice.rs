@@ -76,16 +76,19 @@ impl ChoiceStyle {
         }
     }
 
+    /// A control and its label in one row, `gap` apart: the web Field's inline
+    /// `gap-md` for a Checkbox or a Switch, a RadioGroup option's `gap-sm`.
     fn row<T: Styled + StatefulInteractiveElement>(
         &self,
         row: T,
+        gap: Pixels,
         appearance: &Appearance,
         disabled: bool,
     ) -> T {
         let row = row
             .flex()
             .items_center()
-            .gap(self.gap)
+            .gap(gap)
             .min_h(self.target)
             .min_w(self.target)
             .flex_shrink_0()
@@ -148,6 +151,22 @@ fn check_pop(press_scale: f32, settled: f32) -> f32 {
     1. + (1. - press_scale) * 2.4 * (1. - settled)
 }
 
+/// The web's `reddb-check-draw` over the check glyph's width, at `time` (0..1)
+/// of the settle run: the short leg over the first 40%, then the long leg, each
+/// keyframe on cubic-bezier(0.16, 1, 0.3, 1) as CSS eases every step. The glyph
+/// (`M20 6 9 17l-5-5`, stroke 3 of 24) starts 2.5/24 in and turns at 9/24.
+fn check_drawn(time: f32) -> f32 {
+    const CURVE: [f32; 4] = [0.16, 1., 0.3, 1.];
+    const START: f32 = 2.5 / 24.;
+    const VERTEX: f32 = 9. / 24.;
+    let time = time.clamp(0., 1.);
+    if time < 0.4 {
+        START + (VERTEX - START) * super::motion::eased(time / 0.4, CURVE)
+    } else {
+        VERTEX + (1. - VERTEX) * super::motion::eased((time - 0.4) / 0.6, CURVE)
+    }
+}
+
 /// A controlled checkbox with a visible label and support for the mixed state.
 #[derive(IntoElement)]
 pub struct Checkbox {
@@ -206,20 +225,20 @@ impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let appearance = self.appearance.for_app(cx);
         let style = ChoiceStyle::new(&appearance);
-        // The check draws itself from its short leg to its long one: reveal
-        // it left to right over the settle time. Clearing it is immediate.
+        // The check draws itself from its short leg to its long one over the
+        // settle time, on the web's `reddb-check-draw` keyframes. Clearing it
+        // is immediate.
         let draw_ms = appearance
             .settle()
             .filter(|_| !self.disabled)
             .map_or(0, |(_, run)| run.as_millis() as u32);
-        let drawn = super::motion::transition_progress(
+        let drawn = check_drawn(super::motion::transition_time(
             ElementId::from((self.id.clone(), "check-draw")),
             self.state == CheckboxState::Checked,
             draw_ms,
-            &appearance,
             window,
             cx,
-        );
+        ));
         // Checked, the box pops and settles on the level's spring, as the
         // web's `reddb-check-pop`; a clear does not pop.
         let checked = self.state == CheckboxState::Checked;
@@ -277,6 +296,7 @@ impl RenderOnce for Checkbox {
                     .when_some(self.on_change, |control, change| {
                         control.on_change(move |state, _, window, cx| change(&state, window, cx))
                     }),
+                appearance.spatial().gap_md(),
                 &appearance,
                 self.disabled,
             )
@@ -401,6 +421,7 @@ impl RenderOnce for Switch {
                         control
                             .on_change(move |checked, _, window, cx| change(&checked, window, cx))
                     }),
+                appearance.spatial().gap_md(),
                 &appearance,
                 self.disabled,
             )
@@ -541,7 +562,7 @@ impl RenderOnce for RadioGroup {
                         row.on_change(move |_, _, window, cx| change(&id, window, cx))
                     });
                 style
-                    .row(radio, &appearance, disabled)
+                    .row(radio, style.gap, &appearance, disabled)
                     .child(
                         style.slot().child(
                             style
@@ -606,7 +627,25 @@ impl RenderOnce for RadioGroup {
 
 #[cfg(test)]
 mod tests {
-    use super::check_pop;
+    use super::{check_drawn, check_pop};
+
+    #[test]
+    fn the_check_draws_its_short_leg_then_its_long_one_as_the_web() {
+        // Nothing shows at the start, the short leg is whole at 40%, all at the end.
+        assert!(check_drawn(0.) <= 2.5 / 24. + 1e-6);
+        assert!((check_drawn(0.4) - 9. / 24.).abs() < 1e-5);
+        assert_eq!(check_drawn(1.), 1.);
+        // Each leg is an ease-out: most of it lands in its first half.
+        assert!(check_drawn(0.2) > 2.5 / 24. + (9. - 2.5) / 24. * 0.8);
+        assert!(check_drawn(0.7) > 9. / 24. + 15. / 24. * 0.8);
+        // It never runs back.
+        let mut last = 0.;
+        for step in 0..=100 {
+            let drawn = check_drawn(step as f32 / 100.);
+            assert!(drawn >= last - 1e-6);
+            last = drawn;
+        }
+    }
 
     #[test]
     fn a_checked_box_pops_by_the_level_and_settles_to_its_size() {

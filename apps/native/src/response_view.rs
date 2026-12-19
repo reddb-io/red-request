@@ -56,24 +56,21 @@ impl Desktop {
             );
         };
         if let Ok(response) = &result.result {
-            let palette = a.palette();
             let tone = if response.status.is_success() {
-                palette.success
+                Tone::Success
             } else if response.status.is_redirection() {
-                // The palette has no public warning ink yet; a redirect reads neutral.
-                palette.ink
+                Tone::Warning
             } else {
-                palette.danger
-            }
-            .gpui();
+                Tone::Danger
+            };
             status = status
                 .child(
-                    // The status reading: the Code role in the tone's ink, bold as the
-                    // address bar's method.
+                    // The status reading: the Code role in the tone's AA text ink, bold
+                    // as the address bar's method.
                     DsText::new(a, response.status.to_string())
                         .role(TextRole::Code)
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(tone),
+                        .tone(tone)
+                        .font_weight(FontWeight::BOLD),
                 )
                 .child(self.quiet(format_duration(response.elapsed)))
                 .child(self.quiet(format_size(response.body.len())))
@@ -112,7 +109,7 @@ impl Desktop {
             .map_or("body", |(_, value, _)| *value);
         // A list-only tablist that fills the column; the content region beside it
         // stays application-owned so each section keeps its own scrolling.
-        let nav = div().flex_none().p(px(t.sp.gap_md)).child(
+        let nav = div().flex_none().p(px(t.sp.gap_sm)).child(
             Tabs::new(
                 a,
                 "response-sections",
@@ -127,7 +124,7 @@ impl Desktop {
             )
             .axis(Axis::Vertical)
             .variant(TabsVariant::Text)
-            // Md: Tauri's section nav runs at a 30 px pitch, roomier than the tab bars.
+            // Md: vertical tabs take the row-md pitch (28 at Tiny), Tauri's section nav.
             .size(TabsSize::Md)
             .list_only(true)
             .fill(true)

@@ -77,7 +77,6 @@ impl RenderOnce for Notification {
             .gap(s.gap_sm())
             .child(
                 a.text(TextRole::Body)
-                    .font_family(a.sans_family())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(c.foreground.gpui())
                     .child(self.title.clone()),
@@ -279,7 +278,6 @@ impl RenderOnce for AlertDialog {
             .gap(s.layout_gap_sm())
             .child(
                 a.text(TextRole::Heading)
-                    .font_family(a.sans_family())
                     .text_color(p.ink.gpui())
                     .child(self.title),
             )

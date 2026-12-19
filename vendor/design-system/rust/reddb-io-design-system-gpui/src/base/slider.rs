@@ -1,3 +1,4 @@
+use crate::specs::slider as spec;
 use crate::{Appearance, TextRole, TypeRole as _};
 use gpui_kit as gpui;
 use gpui_kit::{
@@ -98,11 +99,10 @@ impl Slider {
             .tab_index(0)
             .tab_stop(!self.disabled);
         let rtl = LayoutDirection::global(cx).is_rtl();
-        let diameter = px(appearance
-            .system
-            .tokens
-            .choice_spacing(appearance.density())
-            .glyph);
+        // The Spec's thumb, on the icon role as the web thumb.
+        let slots = spec::resolve(spec::Props::default());
+        let diameter = slots.thumb.resolve_box(appearance).unwrap_or(px(16.));
+        let rail = slots.rail.resolve_thickness(appearance).unwrap_or(px(8.));
         let color = appearance.palette().primary.gpui();
         let ring = appearance.workspace_colors().focus.gpui();
         let state = &self.state;
@@ -185,19 +185,20 @@ impl Slider {
             .absolute()
             .inset_s(relative(position), cx)
             .ms(-grown / 2., cx)
-            .top((appearance.spatial().gap_md() - grown) / 2.)
+            .top((rail - grown) / 2.)
             .size(grown)
             .rounded_full()
             .bg(color)
             .when(!self.disabled, |thumb| {
                 let motion = appearance.motion_spec();
-                let tactile = motion.press_scale < 0.999;
-                let glow = color.opacity((motion.glow_opacity * 1.4).max(0.22).min(0.6));
-                // The native thumb blocks the pointer, so its hover and press
-                // drive the glow, as they drive the grow.
+                // The web thumb's glow: the primary at the level's glow × 1.4, at
+                // most 60%, so calm has none. The native thumb blocks the pointer,
+                // so its hover and press drive the glow, as they drive the grow.
+                let strength = (motion.glow_opacity * 1.4).min(0.6);
+                let glow = color.opacity(strength);
                 let spread = px(if frame.pressed { 3. } else { 2. });
                 thumb
-                    .when(tactile && (frame.hovered || frame.pressed), |thumb| {
+                    .when(strength > 0. && (frame.hovered || frame.pressed), |thumb| {
                         thumb.shadow(vec![
                             BoxShadow::new(px(0.), px(0.), glow).spread_radius(spread),
                         ])
@@ -349,13 +350,9 @@ impl gpui::RenderOnce for Slider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let appearance = &self.appearance;
         let palette = appearance.palette();
-        let radius = appearance.spatial().gap_md() / 2.;
-        let inset = px(appearance
-            .system
-            .tokens
-            .choice_spacing(appearance.density())
-            .glyph)
-            / 2.;
+        // One Spec draws the rail, the fill and the thumb here and on the web.
+        let slots = spec::resolve(spec::Props::default());
+        let inset = slots.thumb.resolve_box(appearance).unwrap_or(px(16.)) / 2.;
         let state = self.state.read(cx);
         let value = state.value();
         let position = state.percentage();
@@ -396,32 +393,23 @@ impl gpui::RenderOnce for Slider {
                             .h(appearance.spatial().control_height_sm())
                             .w_full()
                             .child(
-                                SliderIndicator::new(&self.state)
+                                slots
+                                    .rail
+                                    .apply_styled(SliderIndicator::new(&self.state), appearance)
                                     .relative()
-                                    .w_full()
-                                    .h(radius * 2.)
-                                    .rounded(radius)
-                                    .bg(appearance.workspace_colors().edge.gpui())
                                     .child(
-                                        div()
+                                        slots
+                                            .fill
+                                            .apply(div(), appearance)
                                             .absolute()
-                                            .h_full()
-                                            .rounded(radius)
                                             .inset_s(relative(position.start), cx)
-                                            .inset_e(relative(1. - position.end), cx)
-                                            .bg(palette.primary.gpui()),
+                                            .inset_e(relative(1. - position.end), cx),
                                     )
                                     .children(start)
                                     .child(end),
                             ),
                     ),
             )
-            .child(
-                // The web readout: the label role in muted ink.
-                appearance
-                    .text(appearance.label_role())
-                    .text_color(palette.muted.gpui())
-                    .child(value_text),
-            )
+            .child(slots.output.apply(div(), appearance).child(value_text))
     }
 }
