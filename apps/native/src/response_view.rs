@@ -8,7 +8,7 @@ use reddb_design_system_gpui::{
     ControlSize, IconName, SeriesRole, TextRole,
     base::{
         Badge, ButtonVariant, CodeBlock, Disclosure, DisclosureVariant, EmptyState, EmptyStateSize,
-        StatusIndicator, TabItem, Tabs, TabsVariant, Text as DsText, ToggleGroup,
+        StatusIndicator, TabItem, Tabs, TabsSize, TabsVariant, Text as DsText, ToggleGroup,
         ToggleGroupVariant, ToggleOption, Tone,
     },
     data::{HexViewer, JsonTree, KeyValueRow, KeyValueTable},
@@ -127,6 +127,8 @@ impl Desktop {
             )
             .axis(Axis::Vertical)
             .variant(TabsVariant::Text)
+            // Md: Tauri's section nav runs at a 30 px pitch, roomier than the tab bars.
+            .size(TabsSize::Md)
             .list_only(true)
             .fill(true)
             .value(current)
