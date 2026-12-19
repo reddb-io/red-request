@@ -10,7 +10,7 @@ use reddb_design_system_gpui::{
     base::{
         Badge, Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow, IconButton,
         Input as DsInput, InputGroup, InputGroupSize, Navbar, SelectEmphasis, TabItem, Tabs,
-        TabsVariant, Text, WindowControlAction, WindowControls, perform_window_action,
+        TabsSize, TabsVariant, Text, WindowControlAction, WindowControls, perform_window_action,
     },
     data::{KeyValueRow, KeyValueTable},
     gpui::{
@@ -635,6 +635,8 @@ impl Desktop {
                     .map(|(_, value, label)| TabItem::new(*value, *label, div())),
             )
             .variant(TabsVariant::Text)
+            // Md sets the Label role (12 at Tiny), Tauri's 12.25 request tabs.
+            .size(TabsSize::Md)
             .list_only(true)
             .value(current)
             .on_change(cx.listener(|app, value: &SharedString, _, cx| {
