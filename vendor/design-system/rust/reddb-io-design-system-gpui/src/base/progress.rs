@@ -155,25 +155,41 @@ impl RenderOnce for Progress {
                 .into_any_element()
         } else {
             // A third of the track sweeps across on an ease-in-out, as the web's
-            // `reddb-progress-sweep` does. Calm and reduced motion rest it mid-track.
+            // `reddb-progress-sweep` does. Calm sweeps it at one constant speed;
+            // reduced motion pulses it mid-track. It never rests.
             let indicator = indicator.absolute().top_0().w(relative(1. / 3.));
-            if appearance.motion() == crate::MotionLevel::Calm {
-                indicator.left(relative(1. / 3.)).into_any_element()
-            } else {
-                let cycle = Duration::from_secs_f32(1.6 * appearance.motion_tempo());
-                indicator
+            let cycle = Duration::from_secs_f32(1.6 * appearance.motion_tempo());
+            match appearance.loop_motion() {
+                crate::LoopMotion::Pulse => indicator
+                    .left(relative(1. / 3.))
                     .with_animation(
-                        "progress-sweep",
-                        Animation::new(cycle).repeat(),
-                        |indicator, phase| {
-                            let eased = phase * phase * (3. - 2. * phase);
-                            let edge = (1. - (phase * TAU).cos()) / 2.;
-                            indicator
-                                .left(relative(-1. / 3. + 4. / 3. * eased))
-                                .opacity(0.75 + 0.25 * edge)
-                        },
+                        "progress-pulse",
+                        Animation::new(Duration::from_secs(2)).repeat(),
+                        |indicator, phase| indicator.opacity(crate::LoopMotion::pulse_opacity(phase)),
                     )
-                    .into_any_element()
+                    .into_any_element(),
+                crate::LoopMotion::Steady => indicator
+                    .with_animation(
+                        "progress-sweep-steady",
+                        Animation::new(cycle).repeat(),
+                        |indicator, phase| indicator.left(relative(-1. / 3. + 4. / 3. * phase)),
+                    )
+                    .into_any_element(),
+                crate::LoopMotion::Lively => {
+                    indicator
+                        .with_animation(
+                            "progress-sweep",
+                            Animation::new(cycle).repeat(),
+                            |indicator, phase| {
+                                let eased = phase * phase * (3. - 2. * phase);
+                                let edge = (1. - (phase * TAU).cos()) / 2.;
+                                indicator
+                                    .left(relative(-1. / 3. + 4. / 3. * eased))
+                                    .opacity(0.75 + 0.25 * edge)
+                            },
+                        )
+                        .into_any_element()
+                }
             }
         };
         self.reading
@@ -274,10 +290,16 @@ impl RenderOnce for RadialProgress {
             root.child(ring(track_color, fill_color, 0., sweep))
                 .child(div().relative().child(format_percent(value)))
                 .into_any_element()
-        } else if appearance.motion() == crate::MotionLevel::Calm {
+        } else if appearance.loop_motion() == crate::LoopMotion::Pulse {
             root.child(ring(track_color, fill_color, 0., TAU / 4.))
+                .with_animation(
+                    "radial-progress-pulse",
+                    Animation::new(Duration::from_secs(2)).repeat(),
+                    |root, phase| root.opacity(crate::LoopMotion::pulse_opacity(phase)),
+                )
                 .into_any_element()
         } else {
+            // One linear turn a second, at calm too: it never rests.
             root.with_animation(
                 "radial-progress-rotation",
                 Animation::new(Duration::from_secs(1)).repeat(),

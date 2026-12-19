@@ -1,4 +1,4 @@
-use crate::{Appearance, TextRole, tokens::GlyphSpacing, TypeRole as _};
+use crate::{Appearance, LoopMotion, TextRole, tokens::GlyphSpacing, TypeRole as _};
 use gpui::{
     Animation, AnimationExt as _, App, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
@@ -62,7 +62,8 @@ impl LoadingIndicator {
         }
     }
 
-    /// Sets how the wait is drawn. Calm and reduced motion hold every shape still.
+    /// Sets how the wait is drawn. Every shape keeps moving: calm runs it at a
+    /// steady linear pace with no hop or stretch, and reduced motion pulses it.
     pub fn variant(mut self, variant: LoadingIndicatorVariant) -> Self {
         self.variant = variant;
         self
@@ -101,6 +102,18 @@ impl Appearance {
     }
 }
 
+/// Reduced motion: the resting shape in one slow opacity pulse, as the web's
+/// `motion-reduce:animate-pulse`.
+pub(super) fn pulse(id: &'static str, el: impl IntoElement) -> gpui::AnyElement {
+    div()
+        .flex_shrink_0()
+        .child(el)
+        .with_animation(id, Animation::new(std::time::Duration::from_secs(2)).repeat(), |el, phase| {
+            el.opacity(LoopMotion::pulse_opacity(phase))
+        })
+        .into_any_element()
+}
+
 pub(super) fn spinner(a: &Appearance, size: gpui::Pixels, color: gpui::Hsla) -> gpui::AnyElement {
     // The same quarter arc and track as the web Button. Bundle it here so a
     // loading control never needs an HTTP fetch for the platform's icons.
@@ -108,9 +121,10 @@ pub(super) fn spinner(a: &Appearance, size: gpui::Pixels, color: gpui::Hsla) -> 
         .path("reddb/icons/loader.svg")
         .with_size(size)
         .text_color(color);
-    if a.motion() == crate::MotionLevel::Calm {
-        icon.into_any_element()
+    if a.loop_motion() == LoopMotion::Pulse {
+        pulse("loader-pulse", icon)
     } else {
+        // A turn at one linear speed is already steady, so calm keeps it.
         icon.with_animation(
             "loader-spin",
             Animation::new(std::time::Duration::from_secs(1)).repeat(),
@@ -135,10 +149,10 @@ fn beats(
 ) -> gpui::AnyElement {
     let dots = variant == LoadingIndicatorVariant::Dots;
     let (count, cycle, offset) = if dots { (3, 3., 0.4 / 3.) } else { (4, 2.5, 0.3 / 2.5) };
-    let still = a.motion() == crate::MotionLevel::Calm;
+    let motion = a.loop_motion();
     let row = div().size(size).flex_shrink_0().flex().items_center().justify_between();
     let row = if dots { row } else { row.py(size * 0.08) };
-    row.children((0..count).map(|index| {
+    let row = row.children((0..count).map(|index| {
         let beat = if dots {
             div().size(size * 0.26).rounded_full().bg(color)
         } else {
@@ -146,6 +160,19 @@ fn beats(
         };
         let shift = index as f32 * offset;
         let pose = move |el: gpui::Div, phase: f32| -> gpui::Div {
+            if motion == LoopMotion::Steady {
+                // Calm: a linear opacity step from rest to peak and back, with
+                // no hop or stretch (`--reddb-motion-loop-travel: 0`), on the
+                // web keyframes: a dot peaks at 40% and rests from 80%, a bar
+                // peaks at 50%.
+                let step = if dots {
+                    (1. - ((phase - 0.4) / 0.4).abs()).max(0.)
+                } else {
+                    1. - (2. * phase - 1.).abs()
+                };
+                let el = if dots { el } else { el.h_full() };
+                return el.opacity(0.45 + 0.55 * step);
+            }
             // A cosine beat from 0 (rest) to 1 (peak) and back.
             let lift = (1. - (std::f32::consts::TAU * phase).cos()) / 2.;
             if dots {
@@ -154,8 +181,8 @@ fn beats(
                 el.h(relative(0.3 + 0.7 * lift))
             }
         };
-        if still {
-            return pose(beat, 0.).into_any_element();
+        if motion == LoopMotion::Pulse {
+            return if dots { beat } else { beat.h_full() }.into_any_element();
         }
         beat.with_animation(
             ("loader-beat", index as usize),
@@ -164,7 +191,8 @@ fn beats(
         )
         .into_any_element()
     }))
-    .into_any_element()
+    .into_any_element();
+    if motion == LoopMotion::Pulse { pulse("loader-beats-pulse", row) } else { row }
 }
 
 /// `orbit`: a dot circling the track once every 1.2s.
@@ -178,7 +206,9 @@ fn orbit(a: &Appearance, size: gpui::Pixels, color: gpui::Hsla) -> gpui::AnyElem
             .top(size / 2. + radius * angle.sin() - dot / 2.)
     };
     let head = div().size(dot).rounded_full().bg(color);
-    let head = if a.motion() == crate::MotionLevel::Calm {
+    let pulsing = a.loop_motion() == LoopMotion::Pulse;
+    // The orbit already circles at one linear speed, so calm keeps it.
+    let head = if pulsing {
         place(head, 0.).into_any_element()
     } else {
         head.with_animation(
@@ -188,7 +218,7 @@ fn orbit(a: &Appearance, size: gpui::Pixels, color: gpui::Hsla) -> gpui::AnyElem
         )
         .into_any_element()
     };
-    div()
+    let frame = div()
         .relative()
         .size(size)
         .flex_shrink_0()
@@ -202,8 +232,8 @@ fn orbit(a: &Appearance, size: gpui::Pixels, color: gpui::Hsla) -> gpui::AnyElem
                 .border_2()
                 .border_color(color.opacity(0.25)),
         )
-        .child(head)
-        .into_any_element()
+        .child(head);
+    if pulsing { pulse("loader-orbit-pulse", frame) } else { frame.into_any_element() }
 }
 
 /// Where the `field` loop is at `phase` (0..1), as the web `reddb-field-*`
@@ -216,12 +246,14 @@ struct FieldPose {
     fill_opacity: f32,
 }
 
-fn field_pose(phase: f32) -> FieldPose {
+fn field_pose(phase: f32, steady: bool) -> FieldPose {
     let ramp = |from: f32, to: f32| ((phase - from) / (to - from)).clamp(0., 1.);
     // The outline arrives while it draws on the web, holds, then gives way to the red.
     let outline = ramp(0., 0.3) * (1. - ramp(0.52, 0.6));
     // The red pours in from the bottom on an ease-out, holds, then lets go.
-    let pour = 1. - (1. - ramp(0.36, 0.58)).powi(3);
+    // Calm pours it at one linear speed.
+    let rise = ramp(0.36, 0.58);
+    let pour = if steady { rise } else { 1. - (1. - rise).powi(3) };
     FieldPose { outline, fill: pour, fill_opacity: 1. - ramp(0.85, 1.) }
 }
 
@@ -229,22 +261,25 @@ fn field_pose(phase: f32) -> FieldPose {
 /// in the muted ink it is a file that could be RedDB but is not yet; it fills
 /// with the brand red from the bottom, which means RedDB, holds, and lets go,
 /// on the web's cycle. The R is the mark and is never drawn or animated here
-/// (brand TRADEMARK.md and ADR 0008). Calm holds the filled field.
+/// (brand TRADEMARK.md and ADR 0008). Calm runs the loop at a linear pace;
+/// reduced motion pulses the filled field.
 fn field(a: &Appearance, size: gpui::Pixels, fill: gpui::Hsla, ink: gpui::Hsla) -> gpui::AnyElement {
     let shape = |path: &'static str, color: gpui::Hsla| {
         div().size(size).flex_shrink_0().child(Icon::default().path(path).with_size(size).text_color(color))
     };
     let frame = div().relative().size(size).flex_shrink_0();
-    if a.motion() == crate::MotionLevel::Calm {
-        return frame.child(shape("reddb/icons/reddb-field.svg", fill)).into_any_element();
+    let motion = a.loop_motion();
+    if motion == LoopMotion::Pulse {
+        return pulse("loader-field-pulse", frame.child(shape("reddb/icons/reddb-field.svg", fill)));
     }
+    let steady = motion == LoopMotion::Steady;
     let cycle = beat_cycle(a, 6.);
     let outline = div()
         .absolute()
         .inset_0()
         .child(shape("reddb/icons/reddb-field-outline.svg", ink))
-        .with_animation("loader-field-outline", Animation::new(cycle).repeat(), |el, phase| {
-            el.opacity(field_pose(phase).outline)
+        .with_animation("loader-field-outline", Animation::new(cycle).repeat(), move |el, phase| {
+            el.opacity(field_pose(phase, steady).outline)
         });
     // A bottom-anchored window rises over the still field, so the red fills it.
     let pour = div()
@@ -258,7 +293,7 @@ fn field(a: &Appearance, size: gpui::Pixels, fill: gpui::Hsla, ink: gpui::Hsla) 
         .justify_end()
         .child(shape("reddb/icons/reddb-field.svg", fill))
         .with_animation("loader-field-fill", Animation::new(cycle).repeat(), move |el, phase| {
-            let pose = field_pose(phase);
+            let pose = field_pose(phase, steady);
             el.h(size * pose.fill).opacity(pose.fill_opacity)
         });
     frame.child(pour).child(outline).into_any_element()
@@ -315,11 +350,16 @@ mod tests {
 
     #[test]
     fn the_field_loop_starts_and_ends_empty_and_rests_filled() {
-        let start = field_pose(0.);
-        assert_eq!((start.outline, start.fill), (0., 0.));
-        assert_eq!(field_pose(1.).fill_opacity, 0.);
-        // The web's calm pose, 60% of the cycle: the red has filled and the outline is gone.
-        let rest = field_pose(0.6);
-        assert_eq!((rest.outline, rest.fill, rest.fill_opacity), (0., 1., 1.));
+        for steady in [false, true] {
+            let start = field_pose(0., steady);
+            assert_eq!((start.outline, start.fill), (0., 0.));
+            assert_eq!(field_pose(1., steady).fill_opacity, 0.);
+            // 60% of the cycle: the red has filled and the outline is gone.
+            let rest = field_pose(0.6, steady);
+            assert_eq!((rest.outline, rest.fill, rest.fill_opacity), (0., 1., 1.));
+        }
+        // Calm pours at one linear speed: halfway through the pour, half full.
+        assert!((field_pose(0.47, true).fill - 0.5).abs() < 1e-5);
+        assert!(field_pose(0.47, false).fill > 0.8);
     }
 }

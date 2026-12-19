@@ -142,6 +142,12 @@ impl ChoiceStyle {
     }
 }
 
+/// The box's scale while a check settles: 1 + press depth × 2.4 the moment it
+/// is checked (1.06 at tactile), easing to 1 on the settle spring's `settled`.
+fn check_pop(press_scale: f32, settled: f32) -> f32 {
+    1. + (1. - press_scale) * 2.4 * (1. - settled)
+}
+
 /// A controlled checkbox with a visible label and support for the mixed state.
 #[derive(IntoElement)]
 pub struct Checkbox {
@@ -214,7 +220,18 @@ impl RenderOnce for Checkbox {
             window,
             cx,
         );
-        let (control, motion) = super::motion::selection_motion(
+        // Checked, the box pops and settles on the level's spring, as the
+        // web's `reddb-check-pop`; a clear does not pop.
+        let checked = self.state == CheckboxState::Checked;
+        let settled = super::motion::settle_progress(
+            ElementId::from((self.id.clone(), "check-pop")),
+            checked,
+            self.disabled,
+            &appearance,
+            window,
+            cx,
+        );
+        let (control, mut motion) = super::motion::selection_motion(
             NativeCheckbox::new(self.id.clone()),
             self.id,
             &appearance,
@@ -222,6 +239,9 @@ impl RenderOnce for Checkbox {
             window,
             cx,
         );
+        if checked {
+            motion.scale *= check_pop(appearance.motion_spec().press_scale, settled);
+        }
         let indicator = style
             .indicator(
                 self.state != CheckboxState::Unchecked,
@@ -338,10 +358,10 @@ impl RenderOnce for Switch {
             window,
             cx,
         );
-        // While held, the thumb stretches toward where it will go: eight times
-        // the press compression (a fifth wider at tactile, none when calm),
+        // While held, the thumb stretches toward where it will go: four times
+        // the press compression (a tenth wider at tactile, none when calm),
         // kept inside the track by giving up as much travel at the far end.
-        let stretch = style.thumb * ((1. - motion.scale) * 8.);
+        let stretch = style.thumb * ((1. - motion.scale) * 4.);
         let thumb = thumb_base
             .relative()
             .w(style.thumb + stretch)
@@ -581,5 +601,20 @@ impl RenderOnce for RadioGroup {
                     .child(self.legend),
             )
             .child(div().flex().flex_col().gap(spatial.gap_sm()).children(rows))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_pop;
+
+    #[test]
+    fn a_checked_box_pops_by_the_level_and_settles_to_its_size() {
+        // The web's `reddb-check-pop`: 1 + press depth × 2.4.
+        assert!((check_pop(0.975, 0.) - 1.06).abs() < 1e-5);
+        assert!(check_pop(0.96, 0.) > check_pop(0.975, 0.));
+        assert!(check_pop(0.93, 0.) > check_pop(0.96, 0.));
+        assert_eq!(check_pop(1., 0.), 1.);
+        assert_eq!(check_pop(0.975, 1.), 1.);
     }
 }

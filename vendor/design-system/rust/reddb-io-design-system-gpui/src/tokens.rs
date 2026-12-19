@@ -132,8 +132,13 @@ pub struct Palette {
     // ladder omits them; the accessors below fall back to the nearest rung.
     pub(crate) ink_strong: Option<Color>,
     pub(crate) ink_secondary: Option<Color>,
+    pub(crate) ink_subtle: Option<Color>,
     pub(crate) ink_faint: Option<Color>,
     pub(crate) ink_disabled: Option<Color>,
+    // The web's `state-subtle` and `muted` roles. An export from before them omits both;
+    // the accessors fall back to the nearest role.
+    pub(crate) state_subtle: Option<Color>,
+    pub(crate) border_muted: Option<Color>,
 }
 
 impl Palette {
@@ -147,6 +152,12 @@ impl Palette {
         self.ink_secondary.unwrap_or(self.muted)
     }
 
+    /// A section label or an eyebrow: a step under `muted` that still holds
+    /// 4.5:1 on the page, sunken and base surfaces.
+    pub fn ink_subtle(&self) -> Color {
+        self.ink_subtle.unwrap_or(self.muted)
+    }
+
     /// A gutter or a placeholder: at least 3:1 on the base and raised surfaces.
     pub fn ink_faint(&self) -> Color {
         self.ink_faint.unwrap_or(self.muted)
@@ -155,6 +166,17 @@ impl Palette {
     /// A disabled label, exempt from contrast (WCAG 1.4.3).
     pub fn ink_disabled(&self) -> Color {
         self.ink_disabled.unwrap_or(self.muted)
+    }
+
+    /// The quiet fill under a tag or tile, the web's `bg-state-subtle`: the ink at 5%.
+    pub fn state_subtle(&self) -> Color {
+        self.state_subtle.unwrap_or(self.hover)
+    }
+
+    /// The shared muted edge: the web's `muted` role, the ink at 8%, behind `border-muted`
+    /// (an outline Card, a quiet tile, a divider). The web paints `bg-muted` with the same role.
+    pub fn border_muted(&self) -> Color {
+        self.border_muted.unwrap_or(self.border)
     }
 }
 
@@ -405,6 +427,77 @@ struct MeasurePalettes {
     dark: MeasureColors,
 }
 
+/// A container step, the web's `--reddb-container-*`: the own widths a block's layout steps at,
+/// as the web's container queries do.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ContainerStep {
+    Sm,
+    Md,
+    Lg,
+    Xl,
+    TwoXl,
+    ThreeXl,
+    FourXl,
+    FiveXl,
+    SixXl,
+    SevenXl,
+}
+
+impl ContainerStep {
+    /// The token's rem value at 16px to the rem, for an export from before containers.
+    fn fallback(self) -> f32 {
+        16. * match self {
+            Self::Sm => 24.,
+            Self::Md => 28.,
+            Self::Lg => 32.,
+            Self::Xl => 36.,
+            Self::TwoXl => 42.,
+            Self::ThreeXl => 48.,
+            Self::FourXl => 56.,
+            Self::FiveXl => 64.,
+            Self::SixXl => 72.,
+            Self::SevenXl => 80.,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+struct Containers {
+    sm: f32,
+    md: f32,
+    lg: f32,
+    xl: f32,
+    #[serde(rename = "2xl")]
+    two_xl: f32,
+    #[serde(rename = "3xl")]
+    three_xl: f32,
+    #[serde(rename = "4xl")]
+    four_xl: f32,
+    #[serde(rename = "5xl")]
+    five_xl: f32,
+    #[serde(rename = "6xl")]
+    six_xl: f32,
+    #[serde(rename = "7xl")]
+    seven_xl: f32,
+}
+
+impl Containers {
+    fn get(&self, step: ContainerStep) -> f32 {
+        match step {
+            ContainerStep::Sm => self.sm,
+            ContainerStep::Md => self.md,
+            ContainerStep::Lg => self.lg,
+            ContainerStep::Xl => self.xl,
+            ContainerStep::TwoXl => self.two_xl,
+            ContainerStep::ThreeXl => self.three_xl,
+            ContainerStep::FourXl => self.four_xl,
+            ContainerStep::FiveXl => self.five_xl,
+            ContainerStep::SixXl => self.six_xl,
+            ContainerStep::SevenXl => self.seven_xl,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Deserialize)]
 struct ContentControlHeights {
     small: f32,
@@ -462,6 +555,36 @@ impl MotionLevel {
     }
 }
 
+/// How a loop that shows activity (a loader, an indeterminate sweep) moves.
+/// It never stops: a frozen loader hides that work is happening.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LoopMotion {
+    /// Tactile, expressive and playful: each loader's own hop, stretch and easing.
+    Lively,
+    /// Calm: one constant linear speed, with no travel. Dots and bars only step
+    /// their opacity; a sweep crosses at one speed. The web's
+    /// `--reddb-motion-loop-ease: linear` and `--reddb-motion-loop-travel: 0`.
+    Steady,
+    /// Reduced motion: the resting shape in one slow opacity pulse.
+    Pulse,
+}
+
+impl LoopMotion {
+    pub const fn resolve(level: MotionLevel, reduced: bool) -> Self {
+        match (reduced, level) {
+            (true, _) => Self::Pulse,
+            (false, MotionLevel::Calm) => Self::Steady,
+            _ => Self::Lively,
+        }
+    }
+
+    /// The pulse's opacity `phase` (0..1) into its 2s cycle, as Tailwind's
+    /// `animate-pulse`: 1 at either end, 0.5 halfway.
+    pub fn pulse_opacity(phase: f32) -> f32 {
+        0.75 + 0.25 * (std::f32::consts::TAU * phase).cos()
+    }
+}
+
 /// Numeric motion parameters projected 1:1 from `tokens-ir.json`.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 pub struct MotionSpec {
@@ -471,6 +594,10 @@ pub struct MotionSpec {
     pub glow_opacity: f32,
     pub press_duration_ms: u32,
     pub slide_duration_ms: u32,
+    /// The level's press and hover curve, the web `--reddb-easing-spring`:
+    /// it overshoots a little more at each level.
+    #[serde(default, deserialize_with = "cubic_bezier")]
+    pub spring_easing: Option<[f32; 4]>,
     pub spring_overshoot: f32,
     pub celebration_particles: usize,
     /// The spring a moving part settles on; `None` moves nothing.
@@ -481,12 +608,15 @@ pub struct MotionSpec {
     pub stagger_ms: u32,
 }
 
-/// The three spring presets shared with the web (`--reddb-spring-*`).
+/// The spring presets shared with the web (`--reddb-spring-*`). Each level
+/// that moves settles on its own: snappy (tactile), bouncy (expressive) and
+/// springy (playful); gentle never overshoots.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SpringName {
     Snappy,
     Bouncy,
+    Springy,
     Gentle,
 }
 
@@ -528,7 +658,8 @@ impl SpringSpec {
     pub fn default_for(name: SpringName) -> Self {
         match name {
             SpringName::Snappy => Self::new(240., 0.15),
-            SpringName::Bouncy => Self::new(400., 0.35),
+            SpringName::Bouncy => Self::new(400., 0.3),
+            SpringName::Springy => Self::new(440., 0.45),
             SpringName::Gentle => Self::new(400., 0.),
         }
     }
@@ -555,7 +686,14 @@ fn position(stiffness: f64, damping: f64, t: f64) -> f64 {
 struct Springs {
     snappy: SpringSpec,
     bouncy: SpringSpec,
+    /// Token documents older than the playful spring fall back to the default.
+    #[serde(default = "springy_default")]
+    springy: SpringSpec,
     gentle: SpringSpec,
+}
+
+fn springy_default() -> SpringSpec {
+    SpringSpec::default_for(SpringName::Springy)
 }
 
 impl Springs {
@@ -563,6 +701,7 @@ impl Springs {
         match name {
             SpringName::Snappy => self.snappy,
             SpringName::Bouncy => self.bouncy,
+            SpringName::Springy => self.springy,
             SpringName::Gentle => self.gentle,
         }
     }
@@ -578,6 +717,7 @@ impl MotionSpec {
                 glow_opacity: 0.0,
                 press_duration_ms: 0,
                 slide_duration_ms: 0,
+                spring_easing: Some([0.2, 0.0, 0.0, 1.0]),
                 spring_overshoot: 0.0,
                 celebration_particles: 0,
                 settle_spring: None,
@@ -585,13 +725,14 @@ impl MotionSpec {
             },
             MotionLevel::Tactile => Self {
                 press_scale: 0.975,
-                hover_lift_px: 0.0,
+                hover_lift_px: 1.0,
                 sheen_opacity: 0.14,
                 glow_opacity: 0.08,
                 press_duration_ms: 110,
                 slide_duration_ms: 180,
-                spring_overshoot: 0.06,
-                celebration_particles: 0,
+                spring_easing: Some([0.22, 1.18, 0.36, 1.0]),
+                spring_overshoot: 0.15,
+                celebration_particles: 8,
                 settle_spring: Some(SpringName::Snappy),
                 stagger_ms: 24,
             },
@@ -602,7 +743,8 @@ impl MotionSpec {
                 glow_opacity: 0.22,
                 press_duration_ms: 140,
                 slide_duration_ms: 240,
-                spring_overshoot: 0.24,
+                spring_easing: Some([0.22, 1.28, 0.36, 1.0]),
+                spring_overshoot: 0.3,
                 celebration_particles: 16,
                 settle_spring: Some(SpringName::Bouncy),
                 stagger_ms: 32,
@@ -614,13 +756,26 @@ impl MotionSpec {
                 glow_opacity: 0.34,
                 press_duration_ms: 180,
                 slide_duration_ms: 280,
-                spring_overshoot: 0.44,
+                spring_easing: Some([0.34, 1.56, 0.64, 1.0]),
+                spring_overshoot: 0.45,
                 celebration_particles: 28,
-                settle_spring: Some(SpringName::Bouncy),
+                settle_spring: Some(SpringName::Springy),
                 stagger_ms: 40,
             },
         }
     }
+}
+
+/// Reads a CSS `cubic-bezier(x1, y1, x2, y2)`; any other easing is `None`.
+pub(crate) fn parse_cubic_bezier(value: &str) -> Option<[f32; 4]> {
+    let inner = value.trim().strip_prefix("cubic-bezier(")?.strip_suffix(')')?;
+    let mut parts = inner.split(',').map(|part| part.trim().parse::<f32>().ok());
+    let curve = [parts.next()??, parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(curve)
+}
+
+fn cubic_bezier<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<[f32; 4]>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.as_deref().and_then(parse_cubic_bezier))
 }
 
 #[derive(Deserialize)]
@@ -667,6 +822,7 @@ pub(crate) struct Tokens {
     control_insets: Densities<f32>,
     trail_gaps: Option<Densities<f32>>,
     description_list_breakpoint: Option<f32>,
+    containers: Option<Containers>,
 }
 
 impl Tokens {
@@ -792,6 +948,10 @@ impl Tokens {
 
     pub(crate) fn description_list_breakpoint(&self) -> Pixels {
         px(self.description_list_breakpoint.unwrap_or(448.))
+    }
+
+    pub(crate) fn container(&self, step: ContainerStep) -> Pixels {
+        px(self.containers.map_or_else(|| step.fallback(), |containers| containers.get(step)))
     }
 
     pub(crate) fn spring(&self, name: SpringName) -> SpringSpec {
@@ -977,6 +1137,51 @@ mod tests {
         for level in MotionLevel::ALL {
             assert_eq!(motion.get(level), MotionSpec::default_for(level), "{level:?}");
         }
+    }
+
+    #[test]
+    fn the_four_levels_are_a_progression() {
+        let specs = MotionLevel::ALL.map(MotionSpec::default_for);
+        let settle = |s: &MotionSpec| s.settle_spring.map_or(0, |n| SpringSpec::default_for(n).settle_ms);
+        for pair in specs.windows(2) {
+            let (lower, higher) = (&pair[0], &pair[1]);
+            assert!(higher.press_scale < lower.press_scale);
+            assert!(higher.hover_lift_px > lower.hover_lift_px);
+            assert!(higher.sheen_opacity > lower.sheen_opacity);
+            assert!(higher.glow_opacity > lower.glow_opacity);
+            assert!(higher.press_duration_ms > lower.press_duration_ms);
+            assert!(higher.slide_duration_ms > lower.slide_duration_ms);
+            assert!(higher.spring_overshoot > lower.spring_overshoot);
+            assert!(higher.celebration_particles > lower.celebration_particles);
+            assert!(higher.stagger_ms > lower.stagger_ms);
+            assert!(settle(higher) > settle(lower));
+            // The press curve's overshoot handle rises with the level, as on the web.
+            assert!(higher.spring_easing.unwrap()[1] > lower.spring_easing.unwrap()[1]);
+        }
+        assert_eq!(specs[0].settle_spring, None);
+    }
+
+    #[test]
+    fn reads_the_level_press_curve_from_css() {
+        assert_eq!(
+            parse_cubic_bezier("cubic-bezier(0.34, 1.56, 0.64, 1)"),
+            Some([0.34, 1.56, 0.64, 1.])
+        );
+        assert_eq!(parse_cubic_bezier("linear(0, 1)"), None);
+        assert_eq!(parse_cubic_bezier("cubic-bezier(0.2, 0, 1)"), None);
+    }
+
+    #[test]
+    fn loaders_never_rest_steady_at_calm_and_pulse_when_reduced() {
+        assert_eq!(LoopMotion::resolve(MotionLevel::Calm, false), LoopMotion::Steady);
+        for level in MotionLevel::ALL {
+            assert_eq!(LoopMotion::resolve(level, true), LoopMotion::Pulse);
+        }
+        for level in [MotionLevel::Tactile, MotionLevel::Expressive, MotionLevel::Playful] {
+            assert_eq!(LoopMotion::resolve(level, false), LoopMotion::Lively);
+        }
+        assert_eq!(LoopMotion::pulse_opacity(0.), 1.);
+        assert!((LoopMotion::pulse_opacity(0.5) - 0.5).abs() < 1e-6);
     }
 
     #[test]

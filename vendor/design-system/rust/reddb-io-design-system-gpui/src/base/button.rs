@@ -1,5 +1,5 @@
 use super::{Tone, feedback};
-use crate::{Appearance, ControlSize, TextRole, TypeRole as _};
+use crate::{Appearance, ControlSize, IconName, TextRole, TypeRole as _};
 use gpui_kit::{
     App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement, Refineable as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
@@ -18,6 +18,10 @@ pub enum ButtonVariant {
     Primary,
     #[default]
     Secondary,
+    /// A compact command with a quiet body: the faintest fill and the subtle
+    /// edge at rest, the control edge and the hover fill under a pointer. The
+    /// quiet default at `Xs` and below.
+    Soft,
     Ghost,
     /// A bare label for dense inline actions: no fill or edge in any state, a
     /// minimal inset, and hover or press strengthening only the ink.
@@ -69,6 +73,22 @@ pub(crate) fn resolve_button_colors(
             };
             let fg = c.foreground.gpui();
             (bg, fg, c.border.gpui(), c.surface.gpui(), fg, fg)
+        }
+        (ButtonVariant::Soft, Tone::Neutral) => {
+            let bg = if selected {
+                p.selected.gpui()
+            } else {
+                // state-subtle: the ink at 5%.
+                p.ink.gpui().opacity(0.05)
+            };
+            let fg = p.ink.gpui();
+            let colors = a.workspace_colors();
+            (bg, fg, colors.edge_subtle().gpui(), p.hover.gpui(), fg, colors.edge.gpui())
+        }
+        (ButtonVariant::Soft, tone) => {
+            let c = feedback::colors(a, tone);
+            let fg = c.foreground.gpui();
+            (c.surface.gpui(), fg, transparent, c.surface.gpui(), fg, c.border.gpui())
         }
         (ButtonVariant::Ghost, Tone::Neutral) => {
             let bg = if selected {
@@ -125,7 +145,9 @@ pub struct Button {
     block: bool,
     disabled: bool,
     loading: bool,
+    done: bool,
     tooltip: Option<SharedString>,
+    accessible_label: Option<SharedString>,
     icon: Option<Icon>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     style: StyleRefinement,
@@ -155,11 +177,20 @@ impl Button {
             block: false,
             disabled: false,
             loading: false,
+            done: false,
             tooltip: None,
+            accessible_label: None,
             icon: None,
             on_click: None,
             style: StyleRefinement::default(),
         }
+    }
+
+    /// Accessible name in place of the visible label, matching Web `aria-label`: for a
+    /// control whose short label (`Dismiss`) needs its subject (`Dismiss Release notes`).
+    pub fn accessible_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessible_label = Some(label.into());
+        self
     }
 
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
@@ -169,6 +200,14 @@ impl Button {
 
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = tone;
+        self
+    }
+
+    /// Finished state, matching Web `<Button done>`: the spinner or icon becomes
+    /// a check that pops in on the motion level's settle spring. Change the
+    /// label too (`Copied`, `Saved`) and clear it after a moment. Ignored while loading.
+    pub fn done(mut self, done: bool) -> Self {
+        self.done = done;
         self
     }
 
@@ -226,11 +265,11 @@ impl RenderOnce for Button {
         let a = &self.appearance.for_app(cx);
         let s = a.spatial();
         let height = a.control_height(self.size);
-        // At `xs` and below, a Button with no emphasis is a bare text action when
-        // the region is quiet (Tiny in the Application Theme); explicit wins.
+        // At `xs` and below, a Button with no emphasis is a soft command when the
+        // region is quiet (Tiny in the Application Theme); explicit wins.
         let variant = self.variant.unwrap_or_else(|| {
             let small = matches!(self.size.unwrap_or(a.control_size()), ControlSize::ThreeXs | ControlSize::TwoXs | ControlSize::Xs);
-            if a.quiet_defaults() && small { ButtonVariant::Text } else { ButtonVariant::Secondary }
+            if a.quiet_defaults() && small { ButtonVariant::Soft } else { ButtonVariant::Secondary }
         });
         let quiet = variant == ButtonVariant::Text;
         // The Spec's text emphasis keeps only a minimal inline inset.
@@ -253,7 +292,7 @@ impl RenderOnce for Button {
             .id(self.id.clone())
             .test_support()
             .role(Role::Button)
-            .aria_label(self.label.clone())
+            .aria_label(self.accessible_label.clone().unwrap_or_else(|| self.label.clone()))
             .relative()
             .flex()
             .flex_none()
@@ -285,6 +324,10 @@ impl RenderOnce for Button {
                 el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             });
 
+        // The check settles in from 60% size, overshooting at expressive and
+        // playful; it starts at rest when the Button is first drawn done.
+        let done = self.done && !self.loading;
+        let settled = super::motion::settle_progress(self.id.clone(), done, false, a, window, cx);
         let (target, motion) = super::motion::control_motion(el, self.id, a, inactive, window, cx);
         let hot = motion.hovered || motion.pressed;
         let face = div()
@@ -305,6 +348,17 @@ impl RenderOnce for Button {
         let mut content = div().relative().top(-lift).flex().items_center().gap(px(glyph.gap));
         if self.loading {
             content = content.child(super::loading_indicator::spinner(a, px(glyph.size), fg));
+        } else if done {
+            let check = px(glyph.size) * motion.scale * (0.6 + 0.4 * settled);
+            content = content.child(
+                div()
+                    .size(px(glyph.size))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .child(IconName::check(check)),
+            );
         } else if let Some(icon) = self.icon {
             content = content.child(icon.with_size(px(glyph.size) * motion.scale));
         }

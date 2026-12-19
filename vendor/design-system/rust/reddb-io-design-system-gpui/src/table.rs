@@ -1,9 +1,10 @@
-use super::{Appearance, TextRole, TypeRole as _};
+use super::{Appearance, TextRole};
+use crate::specs::{self, SpecJustify, SpecNumeric, SpecSlot};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    TestSupportExt, UniformListScrollHandle, Window, div, px, uniform_list,
+    TestSupportExt, UniformListScrollHandle, Window, div, px, relative, uniform_list,
 };
 use std::{error::Error, fmt, rc::Rc};
 
@@ -115,6 +116,9 @@ pub struct Table {
     offset: usize,
     total: usize,
     scroll: Option<UniformListScrollHandle>,
+    size: specs::data_table::Size,
+    summary: bool,
+    end_aligned: Vec<bool>,
 }
 
 impl Table {
@@ -150,7 +154,52 @@ impl Table {
             striped: false,
             dividers: TableDividers::Horizontal,
             scroll: None,
+            size: specs::data_table::Size::default(),
+            summary: false,
+            end_aligned: Vec::new(),
         })
+    }
+
+    /// Row height on the Density row roles, from the DataTable Spec: `Xs` (row-xs) and
+    /// `Sm` (row-sm) for a dense table beside a list or inspector, `Md` (the table row, the
+    /// default) or `Lg` (control-2xl) for a roomy overview.
+    pub fn size(mut self, size: specs::data_table::Size) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Sets the table inside a surrounding section, as the web's `summary`: no frame but the
+    /// edge rule below the last row, the headings on the section's surface in their own case,
+    /// and the first column a quarter of the width.
+    pub(crate) fn summary(mut self, summary: bool) -> Self {
+        self.summary = summary;
+        self
+    }
+
+    fn slots(&self) -> specs::data_table::Slots {
+        specs::data_table::resolve(specs::data_table::Props {
+            size: self.size,
+            summary: if self.summary {
+                specs::data_table::Summary::True
+            } else {
+                specs::data_table::Summary::False
+            },
+        })
+    }
+
+    /// Sets these columns, by position, at the end with tabular figures, as the web's
+    /// `align: "end"` sets a numeric column.
+    pub(crate) fn end_aligned(mut self, columns: Vec<bool>) -> Self {
+        self.end_aligned = columns;
+        self
+    }
+
+    /// The height of one row at this size and Density.
+    pub fn row_height(&self, a: &Appearance) -> gpui_kit::Pixels {
+        self.slots()
+            .cell
+            .resolve_height(a)
+            .unwrap_or_else(|| table_row_height(a))
     }
 
     /// Alternate the background of displayed body rows with a subtle tint. Disabled by default.
@@ -204,40 +253,59 @@ impl Table {
     ) -> Stateful<Div> {
         let palette = appearance.palette();
         let spacing = appearance.spatial();
-        let row_height = table_row_height(appearance);
+        let slots = self.slots();
+        let summary = self.summary;
+        let row_height = self.row_height(appearance);
         let min_cell_width = min_cell_width(appearance);
         let numbered = self.numbered;
         let number_width = px(NUMBER_WIDTH);
         let column_count = self.columns.len() + usize::from(numbered);
-        let border = palette.border.gpui();
+        // The Spec's divider-faint colour: the web's muted rule (ink at 8%) at 60%.
+        let faint = palette.border_muted().gpui().opacity(0.6);
+        let grid_lines = self.dividers == TableDividers::Grid;
         let navigation = navigation.map(Rc::new);
         let grid = navigation.clone();
         let focus_color = appearance.workspace_colors().focus.gpui();
-        let cell = move |index: usize,
+        let end_aligned: Rc<[bool]> = numbered
+            .then_some(false)
+            .into_iter()
+            .chain((0..self.columns.len()).map(|i| self.end_aligned.get(i).copied().unwrap_or(false)))
+            .collect();
+        // A numeric column sits at the end with tabular figures, heading and cells alike.
+        let numeric = SpecSlot {
+            justify: Some(SpecJustify::End),
+            numeric: Some(SpecNumeric::Tabular),
+            ..SpecSlot::default()
+        };
+        let owned = appearance.clone();
+        let cell = move |slot: &SpecSlot,
+                         index: usize,
                          row: Option<usize>,
                          role: Role,
                          label: SharedString,
                          content: AnyElement| {
             let position = GridPosition { row, column: index };
-            div()
+            let end = end_aligned.get(index).copied().unwrap_or(false);
+            let styled = slot.apply(div().flex().items_center(), &owned);
+            let styled = if end { numeric.apply(styled, &owned) } else { styled };
+            styled
                 .id(("cell", index))
                 .test_support()
                 .role(role)
                 .aria_column_index(index)
                 .aria_label(label)
-                .flex()
                 .when(numbered && index == 0, |cell| {
                     cell.w(number_width).flex_none()
                 })
-                .when(!numbered || index != 0, |cell| {
+                .when(summary && !numbered && index == 0 && column_count > 1, |cell| {
+                    cell.w(relative(0.25)).flex_none()
+                })
+                .when((!numbered || index != 0) && !(summary && index == 0 && column_count > 1), |cell| {
                     cell.flex_1().min_w(min_cell_width)
                 })
-                .when(index + 1 < column_count, |cell| {
-                    cell.border_r_1().border_color(border)
+                .when(grid_lines && index + 1 < column_count, |cell| {
+                    cell.border_r_1().border_color(faint)
                 })
-                .h_full()
-                .items_center()
-                .px(spacing.inset_md())
                 .overflow_hidden()
                 .child(
                     div()
@@ -266,8 +334,9 @@ impl Table {
                         })
                 })
         };
-        let row = move |id: ElementId, index| {
-            div()
+        let row_owned = appearance.clone();
+        let row = move |id: ElementId, index, slot: Option<&SpecSlot>| {
+            slot.map_or_else(div, |slot| slot.apply(div(), &row_owned))
                 .id(id)
                 .test_support()
                 .role(Role::Row)
@@ -278,14 +347,10 @@ impl Table {
                 .h(row_height)
                 .items_center()
         };
-        let header = row("column-headings".into(), 0)
-            .border_b_1()
-            .border_color(border)
-            .bg(palette.sunken.gpui())
-            .text_color(palette.ink.gpui())
+        // The headings read as an eyebrow: muted caption capitals on the sunken band, over
+        // the edge rule. The accessible name keeps the column's own case.
+        let header = row("column-headings".into(), 0, Some(&slots.header))
             .font_family(appearance.sans_family())
-            .type_role(appearance, TextRole::Caption)
-            .font_weight(FontWeight::MEDIUM)
             .children(
                 numbered
                     .then(|| SharedString::from("#"))
@@ -293,8 +358,12 @@ impl Table {
                     .chain(self.columns.iter().cloned())
                     .enumerate()
                     .map(|(index, name)| {
-                        let text = div().truncate().child(name.clone()).into_any_element();
-                        cell(index, None, Role::ColumnHeader, name, text)
+                        let label = if summary { name.clone() } else { name.to_uppercase().into() };
+                        let text = div()
+                            .truncate()
+                            .child(label)
+                            .into_any_element();
+                        cell(&slots.head, index, None, Role::ColumnHeader, name, text)
                     }),
             );
         let minimum_width = min_cell_width * self.columns.len() as f32
@@ -329,10 +398,11 @@ impl Table {
                             .font_family(row_appearance.mono_family())
                             .child(number.clone())
                             .into_any_element();
-                        cell(0, Some(index), Role::Cell, number, content)
+                        cell(&slots.cell, 0, Some(index), Role::Cell, number, content)
                     });
                     let data_cells = rows[index].iter().enumerate().map(|(column, data)| {
                         cell(
+                            &slots.cell,
                             column + usize::from(numbered),
                             Some(index),
                             Role::Cell,
@@ -340,14 +410,14 @@ impl Table {
                             (data.content)(&row_appearance),
                         )
                     });
-                    row(("result", index).into(), offset + index + 1)
+                    // The frame closes the last row, as the web's `last:border-b-0`.
+                    let rule = (dividers != TableDividers::None && index + 1 < row_count)
+                        .then_some(&slots.row);
+                    row(("result", index).into(), offset + index + 1, rule)
                         .bg(if striped && (offset + index) % 2 == 1 {
                             stripe
                         } else {
                             canvas
-                        })
-                        .when(dividers != TableDividers::None, |r| {
-                            r.border_b_1().border_color(border)
                         })
                         .when(selected_row == Some(index), |row| {
                             row.bg(selection).aria_selected(true)
@@ -387,7 +457,9 @@ impl Table {
                         .child(empty_message),
                 )
             });
-        div()
+        slots
+            .frame
+            .apply(div(), appearance)
             .id(self.id.clone())
             .role(if navigation.is_some() {
                 Role::Grid
@@ -401,9 +473,6 @@ impl Table {
             .min_h_0()
             .min_w_0()
             .overflow_x_scroll()
-            .rounded(appearance.radius())
-            .border_1()
-            .border_color(border)
             .child(content)
             .when_some(navigation, |table, nav| {
                 table

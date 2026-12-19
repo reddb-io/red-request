@@ -42,7 +42,8 @@ pub fn compute_sparks(
         CelebrationIntensity::Celebrate => 24.0,
     };
     let motion_scale = match motion {
-        MotionLevel::Calm | MotionLevel::Tactile => 0.0_f32,
+        MotionLevel::Calm => 0.0_f32,
+        MotionLevel::Tactile => 0.5,
         MotionLevel::Expressive => 1.0,
         MotionLevel::Playful => 1.45,
     };
@@ -200,6 +201,6 @@ mod tests {
         let expressive =
             compute_sparks(CelebrationIntensity::Spark, MotionLevel::Expressive, 1).len();
         let playful = compute_sparks(CelebrationIntensity::Spark, MotionLevel::Playful, 1).len();
-        assert!(tactile == 0 && expressive > 0 && expressive < playful);
+        assert!(0 < tactile && tactile < expressive && expressive < playful);
     }
 }

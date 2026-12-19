@@ -1,9 +1,9 @@
 use super::{LoadingIndicator, LoadingIndicatorSize, Tone, feedback};
-use crate::{Appearance, ControlSize, Surface, TextRole, specs::card as spec};
+use crate::{Appearance, ControlSize, Surface, TextRole, TypeRole as _, specs::card as spec};
 use gpui_kit::{
     AnyElement, App, BoxShadow, ElementId, FontWeight, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, SharedString, Styled, TestSupportExt, Window, div, px,
-    transparent_black,
+    prelude::FluentBuilder as _, transparent_black,
 };
 
 /// Edge treatment of a Card, matching Web `CardVariant`.
@@ -21,6 +21,15 @@ pub enum CardPadding {
     Sm,
     #[default]
     Md,
+}
+
+/// Corner radius of a Card. The web Card keeps the panel radius; a composition that squares
+/// its tiles (a compact FeatureGrid) sets `rounded-none` on it, and `None` here.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CardRadius {
+    None,
+    #[default]
+    Panel,
 }
 
 /// Alignment of footer actions inside a Card, matching Web `CardActionsAlign`.
@@ -42,6 +51,7 @@ pub struct Card {
     variant: CardVariant,
     tone: Tone,
     padding: CardPadding,
+    radius: CardRadius,
     actions_align: CardActionsAlign,
     raised: bool,
     busy: bool,
@@ -65,6 +75,7 @@ impl Card {
             variant: CardVariant::Outline,
             tone: Tone::Neutral,
             padding: CardPadding::Md,
+            radius: CardRadius::Panel,
             actions_align: CardActionsAlign::End,
             raised: false,
             busy: false,
@@ -130,6 +141,12 @@ impl Card {
 
     pub fn padding(mut self, padding: CardPadding) -> Self {
         self.padding = padding;
+        self
+    }
+
+    /// Corner radius; defaults to the panel radius, as the web Card.
+    pub fn radius(mut self, radius: CardRadius) -> Self {
+        self.radius = radius;
         self
     }
 
@@ -202,11 +219,12 @@ impl RenderOnce for Card {
             },
         });
         let (bg, fg, desc_fg, border) = match self.tone {
+            // The web's outline edge is `border-muted`: the translucent `muted` role.
             Tone::Neutral => (
                 palette.raised.gpui(),
                 palette.ink.gpui(),
                 palette.muted.gpui(),
-                palette.border.gpui(),
+                palette.border_muted().gpui(),
             ),
             tone => {
                 let c = feedback::colors(a, tone);
@@ -229,7 +247,8 @@ impl RenderOnce for Card {
                 .apply(div(), a)
                 .border_color(divider)
                 .bg(bg)
-                .text_color(fg),
+                .text_color(fg)
+                .when(self.radius == CardRadius::None, |root| root.rounded(px(0.))),
             a,
             !self.raised,
         );
@@ -240,9 +259,13 @@ impl RenderOnce for Card {
             ]);
         }
 
-        let chrome_bg = match (self.variant, self.tone) {
-            (CardVariant::Outline, Tone::Neutral) => palette.sunken.gpui(),
-            _ => bg,
+        // The web tints an outline Card's header and footer with the sunken surface at 65% and
+        // 80% over the raised ground.
+        let (header_bg, footer_bg) = match (self.variant, self.tone) {
+            (CardVariant::Outline, Tone::Neutral) => {
+                (palette.sunken.gpui().opacity(0.65), palette.sunken.gpui().opacity(0.8))
+            }
+            _ => (bg, bg),
         };
 
         if self.header.is_some()
@@ -253,7 +276,7 @@ impl RenderOnce for Card {
             let mut header_box = slots
                 .header
                 .apply(div(), a)
-                .bg(chrome_bg)
+                .bg(header_bg)
                 .border_b_1()
                 .border_color(divider);
             if let Some(custom) = self.header {
@@ -262,7 +285,7 @@ impl RenderOnce for Card {
                 let mut meta = div().flex_1().min_w_0().flex().flex_col().gap(s.gap_sm());
                 if let Some(title) = self.title {
                     meta = meta.child(
-                        a.text(TextRole::Heading)
+                        div().type_role_tight(a, TextRole::Heading)
                             .font_weight(FontWeight::BOLD)
                             .text_color(fg)
                             .child(title),
@@ -288,7 +311,7 @@ impl RenderOnce for Card {
             } else {
                 if let Some(title) = self.title {
                     header_box = header_box.child(
-                        a.text(TextRole::Heading)
+                        div().type_role_tight(a, TextRole::Heading)
                             .font_weight(FontWeight::BOLD)
                             .text_color(fg)
                             .child(title),
@@ -322,7 +345,7 @@ impl RenderOnce for Card {
             let mut footer_box = slots
                 .footer
                 .apply(div(), a)
-                .bg(chrome_bg)
+                .bg(footer_bg)
                 .border_t_1()
                 .border_color(divider);
             footer_box = match self.actions_align {

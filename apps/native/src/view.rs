@@ -9,8 +9,8 @@ use reddb_design_system_gpui::{
     app::{ListRow, ListRowVariant, SidebarPanel, SidebarRailItem, SplitView},
     base::{
         Badge, Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow, IconButton,
-        Input as DsInput, InputGroup, InputGroupSize, Navbar, TabItem, Tabs, TabsVariant, Text,
-        WindowControlAction, WindowControls, perform_window_action,
+        Input as DsInput, InputGroup, InputGroupSize, Navbar, SelectEmphasis, TabItem, Tabs,
+        TabsVariant, Text, WindowControlAction, WindowControls, perform_window_action,
     },
     data::{KeyValueRow, KeyValueTable},
     gpui::{
@@ -101,11 +101,11 @@ impl Desktop {
             ))
     }
 
-    /// A quiet text command, the DS ghost button at the small control size.
+    /// A compact command, the DS Soft button at the extra-small control size.
     fn command(&self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> DsButton {
-        DsButton::new(&self.skin, id, label)
-            .variant(ButtonVariant::Text)
-            .size(ControlSize::Sm)
+        // Xs with no explicit variant: the DS gives the quiet Soft command (the
+        // faint fill and subtle edge at row-xs), as Tauri's compact commands.
+        DsButton::new(&self.skin, id, label).size(ControlSize::Xs)
     }
 
     /// A form field: the DS Input in the body family; code-like fields add `.mono(true)`.
@@ -584,6 +584,7 @@ impl Desktop {
                         .addon(
                             self.method_select
                                 .render(&self.skin, "http-method", "HTTP method")
+                                .emphasis(SelectEmphasis::Strong)
                                 .disabled(busy),
                         )
                         .field(

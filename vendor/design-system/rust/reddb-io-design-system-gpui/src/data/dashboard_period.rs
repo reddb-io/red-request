@@ -1,6 +1,7 @@
 use crate::{
-    Appearance, ButtonStyle, TextRole, TypeRole as _,
-    base::{CalendarOptions, ControlGroup, DateRange, Field, Popover, RangeCalendar, Tooltip},
+    Appearance, ButtonStyle, IconName, TextRole, TypeRole as _,
+    base::{CalendarOptions, ControlGroup, DateRange, Field, Popover, RangeCalendar, SelectSize, Tooltip},
+    specs::select as select_spec,
 };
 pub use gpui_kit::component::time_field::HourCycle;
 use gpui_kit::{
@@ -426,11 +427,20 @@ impl Render for DashboardPeriodFilter {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let a = &self.appearance;
         let summary = self.summary();
-        let row = a.control_height(None);
-        let trigger = Button::new("input")
-            .ghost()
-            .with_size(Size::Size(row))
-            .flex_1()
+        let p = a.palette();
+        let spacing = a.spatial();
+        let muted = p.muted.gpui();
+        // The web trigger is a Button: its glyphs take the label role's glyph size.
+        let glyph = gpui_kit::px(a.label_glyph().size);
+        let has_value = self.selected.is_some();
+        // The Select Spec's md frame: its row, control edge, radius, height floor and inset,
+        // the field the web's trigger button draws at its md size.
+        let frame = select_spec::resolve(select_spec::Props { size: SelectSize::Md, ..Default::default() }).root;
+        let trigger = frame
+            .apply_styled(Button::new("input").ghost(), a)
+            .h(spacing.control_height_md())
+            .py_0()
+            .bg(p.canvas.gpui())
             .min_w_0()
             .accessibility_label(format!("{summary}, {}", self.label))
             .aria_expanded(self.open)
@@ -443,11 +453,20 @@ impl Render for DashboardPeriodFilter {
                     .items_center()
                     .justify_between()
                     .gap(a.small_gap())
-                    .child(a.text(a.field_role()).truncate().child(summary))
                     .child(
-                        Icon::new(gpui_kit::assets::IconName::Calendar)
-                            .with_size(a.text_size(a.field_role()))
-                            .flex_shrink_0(),
+                        a.text(TextRole::Label)
+                            .min_w_0()
+                            .truncate()
+                            .text_color(p.ink.gpui())
+                            .child(summary),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(muted)
+                            // The clear button sits over the frame's end, as the web's.
+                            .when(has_value, |el| el.mr(spacing.target_min()))
+                            .child(IconName::ChevronDown.render(glyph)),
                     ),
             )
             .on_click(cx.listener(|v, _, window, cx| {
@@ -464,23 +483,34 @@ impl Render for DashboardPeriodFilter {
                 cx.notify();
             }));
         let clear = self.selected.map(|_| {
-            a.button("clean", "×", ButtonStyle::Segment { selected: false }, None)
-                .accessibility_label(format!("Clear {}", self.label))
-                .on_click(cx.listener(|v, _, window, cx| {
-                    v.trigger.focus(window, cx);
-                    v.commit(None, window, cx);
-                }))
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(spacing.target_min())
+                .child(
+                    Button::new("clean")
+                        .ghost()
+                        .size_full()
+                        .p_0()
+                        .accessibility_label(format!("Clear {}", self.label))
+                        .text_color(muted)
+                        .child(IconName::X.render(glyph))
+                        .on_click(cx.listener(|v, _, window, cx| {
+                            v.trigger.focus(window, cx);
+                            v.commit(None, window, cx);
+                        })),
+                )
         });
         let anchor = div()
             .id(self.id.clone())
             .test_support()
+            .relative()
             .flex()
+            .w_full()
             .min_w_0()
             .items_center()
-            .rounded(a.radius())
-            .border_1()
-            .border_color(a.workspace_colors().edge.gpui())
-            .bg(a.palette().canvas.gpui())
             .child(trigger)
             .children(clear)
             .on_key_down(

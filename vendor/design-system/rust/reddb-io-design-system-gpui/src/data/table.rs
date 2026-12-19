@@ -11,6 +11,9 @@ use gpui_kit::{
 };
 use std::{cmp::Ordering, rc::Rc};
 
+/// A DataTable row height, from the shared Spec (`data-table.spec.json`).
+pub use crate::specs::data_table::Size as DataTableSize;
+
 /// A display column. Its position in the model remains stable while it is hidden.
 pub struct DataColumn {
     pub label: SharedString,
@@ -74,7 +77,8 @@ impl DataColumn {
         self
     }
 
-    /// Sorts values that parse as numbers by their numeric value.
+    /// Sorts values that parse as numbers by their numeric value, and sets the column at
+    /// the end with tabular figures, as the web's `align: "end"` does.
     pub fn numeric(mut self) -> Self {
         self.numeric = true;
         self
@@ -199,6 +203,8 @@ pub struct DataTable {
     numbered: bool,
     striped: bool,
     dividers: TableDividers,
+    size: DataTableSize,
+    summary: bool,
     bulk_bar_position: TableBulkBarPosition,
     table_actions: Vec<TableActionItem>,
     row_href: Option<Rc<dyn Fn(usize) -> Option<SharedString>>>,
@@ -251,6 +257,8 @@ impl DataTable {
             numbered: false,
             striped: false,
             dividers: TableDividers::Horizontal,
+            size: DataTableSize::default(),
+            summary: false,
             bulk_bar_position: TableBulkBarPosition::Inline,
             table_actions: Vec::new(),
             row_href: None,
@@ -279,6 +287,28 @@ impl DataTable {
         self.dividers = dividers;
         self.table = self.table.dividers(dividers);
         self
+    }
+
+    /// Row height on the Density row roles, from the shared Spec: `Xs` (row-xs) and `Sm`
+    /// (row-sm) for a dense table beside a list or inspector, `Md` (the table row, the
+    /// default) or `Lg` (control-2xl) for a roomy overview. The web's `size`.
+    pub fn size(mut self, size: DataTableSize) -> Self {
+        self.size = size;
+        self.table = self.table.size(size);
+        self
+    }
+
+    /// Sets the table inside a surrounding section, as the web's `summary`: no frame but the
+    /// edge rule below the last row, and the headings on the section's surface in their own case.
+    pub fn summary(mut self, summary: bool) -> Self {
+        self.summary = summary;
+        self.table = self.table.summary(summary);
+        self
+    }
+
+    /// The height of one row at this size and Density.
+    pub fn row_height(&self, a: &Appearance) -> gpui_kit::Pixels {
+        self.table.row_height(a)
     }
 
     /// Configures inline vs floating bulk action dock placement.
@@ -858,7 +888,7 @@ impl DataTable {
                 "pageup" | "pagedown" => {
                     let body = self.vertical.0.borrow();
                     let height = body.base_handle.bounds().size.height;
-                    let step = ((height / crate::table::table_row_height(a)).floor() as usize).max(1);
+                    let step = ((height / self.table.row_height(a)).floor() as usize).max(1);
                     cursor.row = last_row.map(|last| {
                         let row = cursor.row.unwrap_or(0);
                         if key.as_str() == "pageup" {
@@ -1049,6 +1079,14 @@ impl DataTable {
             .expect("projected rows match the visible columns")
             .striped(self.striped)
             .dividers(self.dividers)
+            .size(self.size)
+            .summary(self.summary)
+            .end_aligned(
+                self.visible_columns
+                    .iter()
+                    .map(|&column| self.columns[column].numeric)
+                    .collect(),
+            )
             .with_page_range(offset, self.total)
             .track_scroll(&self.vertical);
         self.table = if self.numbered {

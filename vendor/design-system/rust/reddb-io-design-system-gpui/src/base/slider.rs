@@ -1,4 +1,4 @@
-use crate::{Appearance, TypeRole as _};
+use crate::{Appearance, TextRole, TypeRole as _};
 use gpui_kit as gpui;
 use gpui_kit::{
     App, Bounds, BoxShadow, Element, ElementId, Entity, GlobalElementId, Hitbox,
@@ -113,6 +113,65 @@ impl Slider {
                 state.update(cx, |state, cx| state.step_thumb(start, delta, window, cx));
             }
         };
+        // The native thumb takes the pointer, so it reports hover and press. Under
+        // the pointer the thumb grows by the level, as the web range thumb does,
+        // about its own centre, so the track and the readout stay put.
+        let native = SliderThumb::new(state)
+            .start(start)
+            .disabled(self.disabled)
+            .size_full()
+            .when(!self.disabled, |native| {
+                native.block_mouse_except_scroll().capture_any_mouse_down(
+                    move |event, window, cx| {
+                        if event.button == MouseButton::Left {
+                            pointer_focus.focus(window, cx);
+                        }
+                    },
+                )
+            });
+        let (native, frame) = super::motion::control_motion(
+            native,
+            (id.clone(), "grow").into(),
+            appearance,
+            self.disabled,
+            window,
+            cx,
+        );
+        let grown = diameter
+            * super::motion::range_scale(&appearance.motion_spec(), frame.hover, frame.press);
+        // Grabbed, or focused from the keyboard, a bubble with the value rises over
+        // the thumb on the settle spring, as the web grab bubble: 4px and faded
+        // in, at once where the level has no spring. It repeats the readout, so it
+        // stays out of the accessibility tree.
+        let shown = !self.disabled
+            && (frame.pressed || (focus.is_focused(window) && window.last_input_was_keyboard()));
+        let rise = super::motion::settle_progress(
+            (id.clone(), "bubble").into(),
+            shown,
+            self.disabled,
+            appearance,
+            window,
+            cx,
+        );
+        let bubble = (rise > 0.001).then(|| {
+            let gap = appearance.spatial().gap_sm();
+            div()
+                .absolute()
+                .bottom_full()
+                .left(grown / 2. - px(60.))
+                .w(px(120.))
+                .flex()
+                .justify_center()
+                .pb((gap - px(4.) * (1. - rise)).max(px(0.)))
+                .opacity(rise.clamp(0., 1.))
+                .child(
+                    super::overlays::overlay(appearance, cx)
+                        .px(appearance.spatial().inset_sm())
+                        .type_role_tight(appearance, TextRole::Caption)
+                        .whitespace_nowrap()
+                        .child(current.to_string()),
+                )
+        });
         let thumb = div()
             .id(id)
             .role(Role::Slider)
@@ -125,28 +184,23 @@ impl Slider {
             .aria_orientation(gpui::accesskit::Orientation::Horizontal)
             .absolute()
             .inset_s(relative(position), cx)
-            .ms(-diameter / 2., cx)
-            .top((appearance.spatial().gap_md() - diameter) / 2.)
-            .size(diameter)
+            .ms(-grown / 2., cx)
+            .top((appearance.spatial().gap_md() - grown) / 2.)
+            .size(grown)
             .rounded_full()
             .bg(color)
             .when(!self.disabled, |thumb| {
                 let motion = appearance.motion_spec();
                 let tactile = motion.press_scale < 0.999;
                 let glow = color.opacity((motion.glow_opacity * 1.4).max(0.22).min(0.6));
+                // The native thumb blocks the pointer, so its hover and press
+                // drive the glow, as they drive the grow.
+                let spread = px(if frame.pressed { 3. } else { 2. });
                 thumb
-                    .when(tactile, |thumb| {
-                        thumb
-                            .hover(move |style| {
-                                style.shadow(vec![
-                                    BoxShadow::new(px(0.), px(0.), glow).spread_radius(px(2.)),
-                                ])
-                            })
-                            .active(move |style| {
-                                style.shadow(vec![
-                                    BoxShadow::new(px(0.), px(0.), glow).spread_radius(px(3.)),
-                                ])
-                            })
+                    .when(tactile && (frame.hovered || frame.pressed), |thumb| {
+                        thumb.shadow(vec![
+                            BoxShadow::new(px(0.), px(0.), glow).spread_radius(spread),
+                        ])
                     })
                     .focus_visible(move |style| {
                         style.shadow(vec![
@@ -201,21 +255,8 @@ impl Slider {
                         }
                     })
             })
-            .child(
-                SliderThumb::new(state)
-                    .start(start)
-                    .disabled(self.disabled)
-                    .size_full()
-                    .when(!self.disabled, |native| {
-                        native.block_mouse_except_scroll().capture_any_mouse_down(
-                            move |event, window, cx| {
-                                if event.button == MouseButton::Left {
-                                    pointer_focus.focus(window, cx);
-                                }
-                            },
-                        )
-                    }),
-            );
+            .child(native)
+            .children(bubble);
         SliderSemantics {
             inner: thumb,
             disabled: self.disabled,

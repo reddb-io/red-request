@@ -3,7 +3,8 @@ use crate::developer_console::{Level, Source};
 use reddb_design_system_gpui::{
     IconName as DsIcon,
     app::{StatusBar, StatusBarItem},
-    base::{IconButton, StatusIndicator, ToggleGroup, ToggleGroupVariant, ToggleOption, Tone},
+    base::{IconButton, ToggleGroup, ToggleGroupVariant, ToggleOption, Tone},
+    data::{EventLog, EventLogLayout, EventLogSize, LogEvent},
     gpui::{component::Icon, prelude::FluentBuilder as _, *},
 };
 
@@ -125,47 +126,52 @@ impl Desktop {
 
     fn developer_body(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = self.tones();
-        let mut list = div()
-            .id("developer-entries")
-            .size_full()
-            .overflow_y_scroll();
-        let mut entries = self.developer.visible().peekable();
-        if entries.peek().is_none() {
-            list = list.child(
-                self.quiet(if self.developer.entries.is_empty() {
-                    "No activity yet. Send a request to see events."
-                } else {
-                    "No events for this filter."
-                })
-                .p(px(t.sp.inset_md)),
-            );
-        }
-        for entry in entries {
-            let id = entry.id;
-            let tone = match entry.event.level {
-                Level::Info => Tone::Success,
-                Level::Warn => Tone::Warning,
-                Level::Error => Tone::Danger,
-            };
-            list = list.child(
-                self.dense_row(("developer-entry", id), self.developer.selected == Some(id))
-                    .h(px(t.sp.row_xs))
-                    .rounded_none()
-                    .child(StatusIndicator::new(&self.skin, entry.event.source.label()).tone(tone))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(entry.event.action.clone()),
-                    )
-                    .child(self.quiet(format!("{}  {}", entry.event.metrics, entry.time)))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.developer.selected = Some(id);
-                        cx.notify();
-                    })),
-            );
-        }
+        // The DS log, unframed and filling the pane: one row-xs line per event with
+        // its status dot, source tag, message, then metrics and time as tabular figures.
+        let events: Vec<LogEvent> = self
+            .developer
+            .visible()
+            .map(|entry| {
+                let tone = match entry.event.level {
+                    Level::Info => Tone::Success,
+                    Level::Warn => Tone::Warning,
+                    Level::Error => Tone::Danger,
+                };
+                LogEvent::new(
+                    entry.id.to_string(),
+                    entry.time.clone(),
+                    entry.event.action.clone(),
+                )
+                .source(entry.event.source.label())
+                .tone(tone)
+                .duration(entry.event.metrics.clone())
+            })
+            .collect();
+        let owner = cx.entity().downgrade();
+        let log = EventLog::new(&self.skin, "developer-entries", "Developer events", events)
+            .layout(EventLogLayout::Line)
+            .size(EventLogSize::Sm)
+            // One source column, so messages align as Tauri's (App / RedDB).
+            .source_width(px(48.))
+            .framed(false)
+            .fill(true)
+            .limit(10_000)
+            .empty_label(if self.developer.entries.is_empty() {
+                "No activity yet. Send a request to see events."
+            } else {
+                "No events for this filter."
+            })
+            .when_some(self.developer.selected, |log, id| {
+                log.selected(id.to_string())
+            })
+            .on_select(move |id, _, cx| {
+                let Ok(id) = id.parse::<usize>() else { return };
+                let _ = owner.update(cx, |app, cx| {
+                    app.developer.selected = Some(id);
+                    cx.notify();
+                });
+            });
+        let list = div().size_full().min_h_0().flex().flex_col().child(log);
         let details = if let Some(entry) = self.developer.selected_entry() {
             div()
                 .size_full()

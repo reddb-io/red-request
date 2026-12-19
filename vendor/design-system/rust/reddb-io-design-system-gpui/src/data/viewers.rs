@@ -266,6 +266,8 @@ pub struct EventLog {
     on_retry: Option<RetryHandler>,
     selected: Option<SharedString>,
     on_select: Option<SelectHandler>,
+    framed: bool,
+    fill: bool,
 }
 
 type SelectHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
@@ -300,7 +302,24 @@ impl EventLog {
             on_retry: None,
             selected: None,
             on_select: None,
+            framed: true,
+            fill: false,
         }
+    }
+
+    /// `true` (default) scrolls the events in a framed region: the md radius, the muted edge
+    /// and the base surface. `false` draws them flush, with no edge, radius or surface, and the
+    /// title as the log's accessible name alone, for a host pane that frames and names the log,
+    /// such as a developer console. A follow control keeps its row.
+    pub fn framed(mut self, framed: bool) -> Self {
+        self.framed = framed;
+        self
+    }
+
+    /// Take the parent's height: the events scroll inside it, virtualized, instead of six rows.
+    pub fn fill(mut self, fill: bool) -> Self {
+        self.fill = fill;
+        self
     }
 
     /// The selected event, by id: drawn in the shared selection fill, as a selected ListRow.
@@ -475,7 +494,11 @@ impl RenderOnce for EventLog {
         let p = a.palette();
         // The Spec owns the header, the title and each event's two lines on
         // its size's row role, the same as the web recipe.
-        let slots = event_log_spec::resolve(event_log_spec::Props { size: self.size });
+        let slots = event_log_spec::resolve(event_log_spec::Props {
+            size: self.size,
+            framed: if self.framed { event_log_spec::Framed::True } else { event_log_spec::Framed::False },
+            fill: if self.fill { event_log_spec::Fill::True } else { event_log_spec::Fill::False },
+        });
         let unit = slots.row.resolve_min_height(a).unwrap_or(a.spatial().control_height_md());
         let event_height = unit * self.layout.units();
 
@@ -494,9 +517,10 @@ impl RenderOnce for EventLog {
             .cloned()
             .collect();
 
-        let mut header = slots.header.apply(div(), a).w_full().mb(a.spatial().gap_md()).child(
-            slots.title.apply(div(), a).min_w_0().child(self.label.clone()),
-        );
+        // Unframed, a host pane names the log: the title is the log's accessible name alone.
+        let mut header = slots.header.apply(div(), a).w_full().mb(a.spatial().gap_md()).when(self.framed, |header| {
+            header.child(slots.title.apply(div(), a).min_w_0().child(self.label.clone()))
+        });
         if let Some(handler) = self.on_following_change.clone() {
             let following = self.following;
             header = header.child(
@@ -537,14 +561,13 @@ impl RenderOnce for EventLog {
             focus: focus.clone(),
         };
         let events = retained.clone();
-        let mut rows = div()
+        // The Spec's scroll region: framed (radius, edge, surface) or flush, six rows tall or
+        // filling the log's height.
+        let mut rows = slots
+            .scroll
+            .apply(div(), a)
             .id((self.id.clone(), "events"))
-            .w_full()
-            .h(event_height * EVENT_LOG_VISIBLE_ROWS)
-            .rounded(a.radius())
-            .border_1()
-            .border_color(p.border.gpui())
-            .bg(p.canvas.gpui())
+            .when(!self.fill, |rows| rows.h(event_height * EVENT_LOG_VISIBLE_ROWS))
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -580,7 +603,12 @@ impl RenderOnce for EventLog {
                     select(&keys[target].id, window, cx);
                 });
         }
-        let mut list = div().w_full().flex().flex_col().gap(a.spatial().gap_sm());
+        let mut list = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(a.spatial().gap_sm())
+            .when(self.fill, |list| list.flex_1().min_h_0());
         if discarded > 0 {
             list = list.child(
                 a.text(TextRole::Caption)
@@ -596,7 +624,8 @@ impl RenderOnce for EventLog {
         };
         let mut feedback = CollectionFeedback::new((self.id.clone(), "state"), state)
             .loading_rows(self.loading_rows)
-            .retry_label(self.retry_label.clone());
+            .retry_label(self.retry_label.clone())
+            .fill(self.fill);
         if let Some(retry) = self.on_retry.clone() {
             feedback = feedback.on_retry(move |event, window, cx| retry(event, window, cx));
         }
@@ -607,7 +636,7 @@ impl RenderOnce for EventLog {
             .test_support()
             .role(Role::Log)
             .aria_label(self.label.clone())
-            .child(header)
+            .when(self.framed || self.on_following_change.is_some(), |root| root.child(header))
             .child(feedback.body(a, retained.len(), self.empty_label.clone(), list))
     }
 }

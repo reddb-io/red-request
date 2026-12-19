@@ -300,6 +300,7 @@ impl Selection {
             clearable: false,
             disabled: false,
             size: None,
+            emphasis: SelectEmphasis::Default,
             inline: false,
             bare: false,
             join: Join::default(),
@@ -372,6 +373,11 @@ impl Combobox {
 /// Button of the same size. The shared Spec owns each size's height and inset.
 pub type SelectSize = select_spec::Size;
 
+/// How a Select sets its chosen value: `Default`, or `Strong` (bold) for a
+/// value that is the row's subject, such as an HTTP method or a status. The
+/// shared Spec owns the weight.
+pub type SelectEmphasis = select_spec::Emphasis;
+
 impl From<ControlSize> for SelectSize {
     fn from(size: ControlSize) -> Self {
         match size {
@@ -396,6 +402,7 @@ pub struct SelectionField {
     clearable: bool,
     disabled: bool,
     size: Option<SelectSize>,
+    emphasis: SelectEmphasis,
     inline: bool,
     bare: bool,
     join: Join,
@@ -423,6 +430,13 @@ impl SelectionField {
     /// Sets the size: `Xs`, `Sm`, `Md` or `Lg`. A `ControlSize` converts; unset follows the region's control size.
     pub fn size(mut self, size: impl Into<SelectSize>) -> Self {
         self.size = Some(size.into());
+        self
+    }
+
+    /// Sets the chosen value in bold (`Strong`) for a value that is the row's
+    /// subject, such as an HTTP method or a status; `Default` keeps the body weight.
+    pub fn emphasis(mut self, emphasis: SelectEmphasis) -> Self {
+        self.emphasis = emphasis;
         self
     }
 
@@ -462,7 +476,7 @@ impl RenderOnce for SelectionField {
         let size = self.size.unwrap_or_else(|| appearance.control_size().into());
         // The Spec owns the row, the edge, the radius and the size's height
         // floor and inline inset, the same as the web recipe.
-        let slots = select_spec::resolve(select_spec::Props { size });
+        let slots = select_spec::resolve(select_spec::Props { size, emphasis: self.emphasis });
         let height = match size {
             SelectSize::ThreeXs => spacing.control_height_3xs(),
             SelectSize::TwoXs => spacing.control_height_2xs(),
@@ -499,6 +513,11 @@ impl RenderOnce for SelectionField {
             .menu_width(menu_width)
             .menu_max_h(spacing.control_height_md() * 8.);
         let bare = self.bare && !self.field.is_invalid();
+        // The chosen value is set as a label, as the web trigger's `text-label`;
+        // the Spec applies after it, so its emphasis owns the weight.
+        let control = control
+            .font_family(appearance.sans_family())
+            .type_role(appearance, TextRole::Label);
         let control = slots
             .root
             .apply_styled(control, appearance)
@@ -506,8 +525,6 @@ impl RenderOnce for SelectionField {
             .py_0()
             .border_color(if bare { gpui::transparent_black() } else { self.field.border_color().gpui() })
             .bg(if self.bare { gpui::transparent_black() } else { palette.canvas.gpui() })
-            .font_family(appearance.sans_family())
-            .type_role(appearance, TextRole::Body)
             .text_color(palette.ink.gpui());
         let control = self.join.apply(control);
         let selection = self.selection.clone();

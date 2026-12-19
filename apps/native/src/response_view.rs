@@ -7,8 +7,8 @@ use crate::{ResponseMode, ResponseTab};
 use reddb_design_system_gpui::{
     ControlSize, IconName, SeriesRole, TextRole,
     base::{
-        Badge, BadgeSize, BadgeVariant, ButtonVariant, CodeBlock, Disclosure, DisclosureVariant,
-        EmptyState, EmptyStateSize, StatusIndicator, TabItem, Tabs, TabsVariant, ToggleGroup,
+        Badge, ButtonVariant, CodeBlock, Disclosure, DisclosureVariant, EmptyState, EmptyStateSize,
+        StatusIndicator, TabItem, Tabs, TabsVariant, Text as DsText, ToggleGroup,
         ToggleGroupVariant, ToggleOption, Tone,
     },
     data::{HexViewer, JsonTree, KeyValueRow, KeyValueTable},
@@ -56,21 +56,24 @@ impl Desktop {
             );
         };
         if let Ok(response) = &result.result {
+            let palette = a.palette();
             let tone = if response.status.is_success() {
-                Tone::Success
+                palette.success
             } else if response.status.is_redirection() {
-                Tone::Warning
+                // The palette has no public warning ink yet; a redirect reads neutral.
+                palette.ink
             } else {
-                Tone::Danger
-            };
+                palette.danger
+            }
+            .gpui();
             status = status
                 .child(
-                    // Sm keeps the status a reading: at 3xs–xs a quiet mono badge is a tag.
-                    Badge::new(a, "response-status", response.status.to_string())
-                        .size(BadgeSize::Sm)
-                        .variant(BadgeVariant::Text)
-                        .mono(true)
-                        .tone(tone),
+                    // The status reading: the Code role in the tone's ink, bold as the
+                    // address bar's method.
+                    DsText::new(a, response.status.to_string())
+                        .role(TextRole::Code)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(tone),
                 )
                 .child(self.quiet(format_duration(response.elapsed)))
                 .child(self.quiet(format_size(response.body.len())))
@@ -417,6 +420,8 @@ impl Desktop {
     fn raw_body(&self, text: &SharedString, cx: &Context<Self>) -> Div {
         div().flex_1().min_h_0().flex().flex_col().child(
             CodeBlock::new(&self.skin, "response-raw", text.clone())
+                .flush(true)
+                .toolbar(false)
                 .line_numbers(true)
                 .query(self.response_search.read(cx).value())
                 .virtualized(true),

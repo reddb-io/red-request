@@ -18,8 +18,8 @@ pub use design_system::{
 /// GPUI and GPUI Kit types at the version used by this crate.
 pub use gpui_kit as gpui;
 pub use tokens::{
-    Color, Density, MotionLevel, MotionSpec, Palette, Scheme, SeriesRole, Spacing, SpatialRoles,
-    SpringName, SpringSpec,
+    Color, ContainerStep, Density, LoopMotion, MotionLevel, MotionSpec, Palette, Scheme, SeriesRole, Spacing,
+    SpatialRoles, SpringName, SpringSpec,
 };
 
 use gpui_kit::component::{
@@ -251,6 +251,9 @@ pub enum TextRole {
     Code,
     Heading,
     Title,
+    /// A tag or a counter: an HTTP method, a status code, a count. The Brand
+    /// mono at 500, 10px at Tiny and the caption's 12px elsewhere.
+    Tag,
 }
 
 /// Applies a text role whole, so a size never travels without its line height.
@@ -263,7 +266,7 @@ pub(crate) trait TypeRole: Styled + Sized {
         if let Some(weight) = appearance.text_weight(role) {
             el = el.font_weight(weight);
         }
-        if matches!(role, TextRole::Code) {
+        if matches!(role, TextRole::Code | TextRole::Tag) {
             el = el.font_family(appearance.mono_family());
         }
         el
@@ -567,7 +570,7 @@ impl Appearance {
     /// Application Theme, as the web's `AppearanceRegion` resolves it. Tabs are
     /// `Text`, a ToggleGroup and an Input `Filled`, a Disclosure `Flush`, a
     /// toned Badge `Neutral` (a neutral one `Text`), and a Button at `Xs` and
-    /// below `Text`. An explicit variant always wins.
+    /// below `Soft`. An explicit variant always wins.
     pub fn quiet_defaults(&self) -> bool {
         self.theme() == ThemeDirection::Application && self.density() == Density::Tiny
     }
@@ -662,6 +665,12 @@ impl Appearance {
 
     pub fn motion(&self) -> MotionLevel {
         self.motion.resolve(self.reduced_motion)
+    }
+
+    /// How a loader shows that work is happening: it never rests. Calm runs
+    /// it at a steady linear pace; reduced motion swaps it for a slow pulse.
+    pub fn loop_motion(&self) -> LoopMotion {
+        LoopMotion::resolve(self.motion, self.reduced_motion)
     }
 
     #[inline]
@@ -794,6 +803,11 @@ impl Appearance {
         px(self.system.tokens.typography().panel_radius)
     }
 
+    /// A container step's width, `--reddb-container-*`: where a block's own-width layout steps.
+    pub fn container(&self, step: ContainerStep) -> Pixels {
+        self.system.tokens.container(step)
+    }
+
     pub fn text_size(&self, role: TextRole) -> Pixels {
         let typography = self.system.tokens.typography();
         let size = match role {
@@ -803,13 +817,12 @@ impl Appearance {
             TextRole::Code => typography.code,
             TextRole::Heading => typography.heading,
             TextRole::Title => typography.title,
+            // The tag size is the Density stop's own, `--reddb-density-type-tag`.
+            TextRole::Tag => return px(self.density_type_tag(typography.caption)),
         };
-        // Caption is the readability floor: Density never resizes it, and no
-        // scaled role drops below it. Same rule as the web type roles.
-        if matches!(role, TextRole::Caption) {
-            return px(size);
-        }
-        px((size * self.density_type_scale()).round().max(typography.caption))
+        // Every role scales with the stop, rounded to a whole pixel and never
+        // below the stop's floor. Same rule as the web type roles.
+        px((size * self.density_type_scale()).round().max(self.density_type_floor()))
     }
 
     /// The Density stop's type factor, `DENSITY_TYPE_SCALE` in the tokens:
@@ -818,6 +831,25 @@ impl Appearance {
         match self.density() {
             Density::Tiny => 0.875,
             _ => 1.,
+        }
+    }
+
+    /// The smallest size a scaled role reaches, `DENSITY_TYPE_FLOOR` in the
+    /// tokens: 11px at Tiny, so a 12px caption or eyebrow steps down with the
+    /// ladder; the Brand's 12px at every other stop.
+    fn density_type_floor(&self) -> f32 {
+        match self.density() {
+            Density::Tiny => 11.,
+            _ => 12.,
+        }
+    }
+
+    /// The tag and counter size, `DENSITY_TYPE_TAG` in the tokens: 10px at
+    /// Tiny, the caption elsewhere.
+    fn density_type_tag(&self, caption: f32) -> f32 {
+        match self.density() {
+            Density::Tiny => 10.,
+            _ => caption,
         }
     }
 
@@ -833,6 +865,7 @@ impl Appearance {
             TextRole::Code => heights.map_or(1.5, |heights| heights.code),
             TextRole::Heading => heights.map_or(1.25, |heights| heights.heading),
             TextRole::Title => heights.map_or(1.25, |heights| heights.title),
+            TextRole::Tag => heights.and_then(|heights| heights.tight).unwrap_or(1.1),
         };
         self.text_size(role) * ratio
     }
@@ -852,6 +885,7 @@ impl Appearance {
             (Some(weights), TextRole::Code) => weights.code,
             (Some(weights), TextRole::Heading) => weights.heading,
             (Some(weights), TextRole::Title) => weights.title,
+            (_, TextRole::Tag) => FontWeight::MEDIUM.0,
             (None, TextRole::Heading | TextRole::Title) => FontWeight::BOLD.0,
             (None, TextRole::Label) => FontWeight::MEDIUM.0,
             (None, _) => FontWeight::NORMAL.0,

@@ -222,6 +222,10 @@ impl RenderOnce for Tabs {
             },
         });
         let quiet = variant == TabsVariant::Text;
+        // In a quiet region the quiet strip's active label takes the red copy
+        // role (series highlight text, 4.5:1 on every ground), as the web's
+        // `accent`. Text only: no red fill, outline or edge.
+        let accent = quiet && appearance.quiet_defaults();
         let spatial = appearance.spatial();
         // The web holds each trigger to its step's control height exactly.
         let trigger_height = match self.size {
@@ -298,7 +302,7 @@ impl RenderOnce for Tabs {
             let (tab, motion) = super::motion::selection_motion(
                 tab, id.clone(), appearance, disabled, window, cx,
             );
-            let tab = nav_control_surface(tab, appearance, item.label.clone(), active, disabled, Some(motion), quiet);
+            let tab = nav_control_surface(tab, appearance, item.label.clone(), active, disabled, Some(motion), quiet, accent);
             list = list.child(
                 slots
                     .trigger
@@ -541,7 +545,7 @@ pub(super) fn nav_control<
     selected: bool,
     disabled: bool,
 ) -> T {
-    nav_control_surface(control, appearance, label, selected, disabled, None, false)
+    nav_control_surface(control, appearance, label, selected, disabled, None, false, false)
 }
 
 fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + FluentBuilder>(
@@ -554,8 +558,17 @@ fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + 
     // The quiet `text` emphasis: no selected surface; the active label takes
     // the full ink and the others the muted ink.
     quiet: bool,
+    // The active label in the red copy role (`Tabs` in a quiet region).
+    accent: bool,
 ) -> T {
     let palette = appearance.palette();
+    let active_ink = if accent {
+        appearance
+            .series_text_color(crate::SeriesRole::Highlight)
+            .map_or(palette.primary.gpui(), |color| color.gpui())
+    } else {
+        palette.ink.gpui()
+    };
     let face_selected = selected && !quiet;
     let focus = appearance.workspace_colors().focus.gpui();
     let ink = palette.ink.gpui();
@@ -568,7 +581,7 @@ fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + 
         .relative()
         .font_family(appearance.sans_family())
         .type_role(appearance, appearance.label_role())
-        .text_color(if quiet && !selected { palette.muted.gpui() } else { ink })
+        .text_color(if quiet && !selected { palette.muted.gpui() } else if selected { active_ink } else { ink })
         .when(face_selected && motion.is_none(), |control| control.bg(palette.selected.gpui()))
         .when_some(motion, |control, frame| control.child(frame.selection_face(appearance, face_selected)))
         .when(disabled, |control| {

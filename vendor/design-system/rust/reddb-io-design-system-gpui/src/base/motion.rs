@@ -1,4 +1,4 @@
-use crate::{Appearance, SpringSpec};
+use crate::{Appearance, MotionSpec, SpringSpec};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, BoxShadow, Div, ElementId, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, StatefulInteractiveElement, Styled, Window,
@@ -119,8 +119,8 @@ pub(super) fn transition_progress(
     next.value
 }
 
-/// A binary position that settles on the motion level's spring, overshooting
-/// at expressive and playful. A reversal starts from the last painted value.
+/// A binary position that settles on the motion level's spring: a hint of
+/// give at tactile, a bounce at expressive and a ring at playful. A reversal starts from the last painted value.
 #[derive(Clone, Copy)]
 struct Settle {
     target: bool,
@@ -329,6 +329,10 @@ struct Interaction {
 pub(super) struct ControlFrame {
     pub hovered: bool,
     pub pressed: bool,
+    /// How far the hover has eased in, 0 to 1 (only where the control lifts).
+    pub hover: f32,
+    /// How far the press has eased in, 0 to 1.
+    pub press: f32,
     pub scale: f32,
     pub lift: Pixels,
     pub glow: f32,
@@ -387,10 +391,10 @@ fn interaction<E: Styled + StatefulInteractiveElement>(
     let pressed = current.keyboard || current.pointer;
     let (mut hover, mut press) = animation.get();
     let ms = if disabled { 0 } else { spec.press_duration_ms };
-    let curve = appearance
-        .system
-        .tokens
-        .press_easing
+    // The level's own curve, as the web's `--reddb-easing-spring`.
+    let curve = spec
+        .spring_easing
+        .or(appearance.system.tokens.press_easing)
         .unwrap_or(DEFAULT_CURVE);
     let animate_hover = hover.sample(current.hover && lift, time, ms, curve);
     let animate_press = press.sample(pressed, time, ms, curve);
@@ -416,6 +420,8 @@ fn interaction<E: Styled + StatefulInteractiveElement>(
     let frame = ControlFrame {
         hovered: current.hover,
         pressed,
+        hover: hover.value,
+        press: press.value,
         scale: 1. - (1. - spec.press_scale) * press.value,
         lift: px(spec.hover_lift_px * hover.value * (1. - press.value)),
         glow: spec.glow_opacity * hover.value,
@@ -447,7 +453,13 @@ fn interaction<E: Styled + StatefulInteractiveElement>(
     let key_up = key_down.clone();
     let el = el
         .on_hover(move |active, window, _| over(*active, window))
-        .on_mouse_down(MouseButton::Left, move |_, window, _| down(true, window))
+        // Capture phase: a native part that stops the press, such as a slider
+        // thumb starting a drag, still shows it.
+        .capture_any_mouse_down(move |event, window, _| {
+            if event.button == MouseButton::Left {
+                down(true, window);
+            }
+        })
         .on_mouse_up(MouseButton::Left, move |_, window, _| up(false, window))
         .on_mouse_up_out(MouseButton::Left, move |_, window, _| {
             outside(false, window)
@@ -464,6 +476,18 @@ fn interaction<E: Styled + StatefulInteractiveElement>(
             }
         });
     (el, frame)
+}
+
+/// How much a range thumb grows under the pointer, as the web `rangeScale`:
+/// 1 + depth × 3.5 on hover and 1 + depth × 5.5 while held, rounded to
+/// hundredths, where depth is the level's press depth. Calm never grows.
+pub(super) fn range_scale(spec: &MotionSpec, hover: f32, press: f32) -> f32 {
+    if spec.press_duration_ms == 0 {
+        return 1.;
+    }
+    let depth = 1. - spec.press_scale;
+    let grow = |factor: f32| ((1. + depth * factor) * 100.).round() / 100. - 1.;
+    1. + grow(3.5) * hover * (1. - press) + grow(5.5) * press
 }
 
 impl ControlFrame {
@@ -623,16 +647,39 @@ pub(crate) fn slide_reveal<E: Styled + IntoElement + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MotionLevel;
+
+    #[test]
+    fn a_range_thumb_grows_by_the_level_like_the_web() {
+        let at = |level| MotionSpec::default_for(level);
+        let rest = |level| range_scale(&at(level), 0., 0.);
+        let hover = |level| range_scale(&at(level), 1., 0.);
+        let held = |level| range_scale(&at(level), 1., 1.);
+        for level in MotionLevel::ALL {
+            assert_eq!(rest(level), 1.);
+        }
+        assert_eq!(hover(MotionLevel::Calm), 1.);
+        assert_eq!(held(MotionLevel::Calm), 1.);
+        assert!((hover(MotionLevel::Tactile) - 1.09).abs() < 1e-5);
+        assert!((held(MotionLevel::Tactile) - 1.14).abs() < 1e-5);
+        assert!((hover(MotionLevel::Playful) - 1.25).abs() < 1e-5);
+        assert!((held(MotionLevel::Playful) - 1.39).abs() < 1e-5);
+        assert!(held(MotionLevel::Expressive) > held(MotionLevel::Tactile));
+    }
 
     #[test]
     fn springs_settle_with_the_web_tokens() {
         use crate::{SpringName, SpringSpec};
-        let names = [SpringName::Snappy, SpringName::Bouncy, SpringName::Gentle];
+        let names = [SpringName::Snappy, SpringName::Bouncy, SpringName::Springy, SpringName::Gentle];
         // `--reddb-spring-*-duration` in packages/tokens/dist/tokens.css.
-        assert_eq!(names.map(|n| SpringSpec::default_for(n).settle_ms), [320, 520, 570]);
+        assert_eq!(names.map(|n| SpringSpec::default_for(n).settle_ms), [320, 540, 780, 570]);
         let bouncy = SpringSpec::default_for(SpringName::Bouncy);
-        assert!((0..52).any(|ms| bouncy.position(ms as f32 / 100.) > 1.));
-        assert!((bouncy.position(0.52) - 1.).abs() <= 0.005);
+        assert!((0..54).any(|ms| bouncy.position(ms as f32 / 100.) > 1.));
+        assert!((bouncy.position(0.54) - 1.).abs() <= 0.005);
+        // Each level that moves is springier than the one before it.
+        let peak = |name| (0..100).map(|ms| SpringSpec::default_for(name).position(ms as f32 / 100.)).fold(0., f32::max);
+        assert!(peak(SpringName::Snappy) < peak(SpringName::Bouncy));
+        assert!(peak(SpringName::Bouncy) < peak(SpringName::Springy));
         let gentle = SpringSpec::default_for(SpringName::Gentle);
         assert!((0..100).all(|ms| gentle.position(ms as f32 / 100.) <= 1.));
     }

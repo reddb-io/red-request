@@ -4,7 +4,7 @@ use gpui::{
     App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
-    px, transparent_black,
+    transparent_black,
 };
 use gpui_kit as gpui;
 
@@ -265,8 +265,8 @@ impl RenderOnce for Badge {
             (true, Tone::Neutral, None) => BadgeVariant::Text,
             (true, _, _) => BadgeVariant::Neutral,
         });
-        // A small mono badge in a quiet region is a tag: two pixels under the
-        // caption role and semibold, as the web's `tag`.
+        // A small mono badge in a quiet region is a tag: the tag role, the
+        // Brand mono at 500 and 10px at Tiny, as the web's `tag`.
         let tag = quiet
             && self.mono
             && matches!(self.size, BadgeSize::ThreeXs | BadgeSize::TwoXs | BadgeSize::Xs);
@@ -342,6 +342,8 @@ impl RenderOnce for Badge {
             .role(Role::Label)
             .aria_label(self.label.clone())
             .flex_none()
+            // A tag is a pill, as the web's `tag`.
+            .when(tag, |badge| badge.rounded_full())
             .border_color(border)
             .bg(surface)
             .text_color(ink)
@@ -349,15 +351,7 @@ impl RenderOnce for Badge {
             .type_role_tight(appearance, role)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap();
-        let badge = if tag {
-            let size = appearance.text_size(TextRole::Caption) - px(2.);
-            badge
-                .text_size(size)
-                .line_height(size * appearance.tight_line_height())
-                .font_weight(FontWeight::SEMIBOLD)
-        } else {
-            badge
-        };
+        let badge = if tag { badge.type_role_tight(appearance, TextRole::Tag) } else { badge };
         badge.child(self.label)
     }
 }

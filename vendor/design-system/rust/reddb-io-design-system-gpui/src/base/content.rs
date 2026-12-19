@@ -1,5 +1,5 @@
-use super::{EmptyState, LoadingIndicator, Tone, feedback, typography::Text};
-use crate::{Appearance, IconName, TextRole, TypeRole as _, specs::icon as icon_spec};
+use super::{Button, ButtonVariant, EmptyState, LoadingIndicator, Tone, feedback, typography::Text};
+use crate::{Appearance, ControlSize, IconName, TextRole, TypeRole as _, specs::{code_block as code_block_spec, icon as icon_spec}};
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, HighlightStyle, Image as GpuiImage, InteractiveElement as _,
     IntoElement, ObjectFit, ParentElement, Pixels, RenderOnce, Role, ScrollStrategy, SharedString,
@@ -300,12 +300,23 @@ impl StatusIndicator {
 
 /// The dot alone, for a composite that writes the label itself.
 pub(crate) fn status_dot(appearance: &Appearance, tone: Tone) -> impl IntoElement + use<> {
+    // The web mark: the tone's text-grade fill ringed by its edge stop; neutral is the
+    // muted ink ringed by the control edge.
+    let (fill, edge) = match tone {
+        Tone::Neutral => (appearance.palette().muted, appearance.workspace_colors().edge),
+        tone => {
+            let colors = feedback::colors(appearance, tone);
+            (colors.foreground, colors.border)
+        }
+    };
     div()
         .flex_none()
         .w(px(8.))
         .h(px(8.))
         .rounded(px(9999.))
-        .bg(feedback::colors(appearance, tone).foreground.gpui())
+        .border_1()
+        .border_color(edge.gpui())
+        .bg(fill.gpui())
 }
 
 impl RenderOnce for StatusIndicator {
@@ -600,6 +611,10 @@ pub struct CodeBlock {
     language: Option<SharedString>,
     virtualized: bool,
     line_numbers: bool,
+    flush: bool,
+    toolbar: bool,
+    copy_label: SharedString,
+    copied_label: SharedString,
     query: SharedString,
     highlight: Option<Vec<std::ops::Range<usize>>>,
     current_match: Option<usize>,
@@ -714,6 +729,10 @@ impl CodeBlock {
             language: None,
             virtualized: false,
             line_numbers: false,
+            flush: false,
+            toolbar: true,
+            copy_label: "Copy code".into(),
+            copied_label: "Copied".into(),
             query: SharedString::default(),
             highlight: None,
             current_match: None,
@@ -723,6 +742,28 @@ impl CodeBlock {
     /// Numbers each line in a decorative gutter in the faint ink, as the web's `lineNumbers`.
     pub fn line_numbers(mut self, line_numbers: bool) -> Self {
         self.line_numbers = line_numbers;
+        self
+    }
+
+    /// Draws no frame or radius, for a block that fills a well whose ground and
+    /// edges are already drawn (a response pane), as the web's `flush`.
+    pub fn flush(mut self, flush: bool) -> Self {
+        self.flush = flush;
+        self
+    }
+
+    /// Shows the toolbar (the language and the copy Button over a rule), as the
+    /// web's `toolbar`. On by default; off for a pane that already offers copy.
+    pub fn toolbar(mut self, toolbar: bool) -> Self {
+        self.toolbar = toolbar;
+        self
+    }
+
+    /// The copy Button's label, and the one it shows once the code is copied,
+    /// as the web's `copyLabel` and `copiedLabel`.
+    pub fn copy_labels(mut self, copy: impl Into<SharedString>, copied: impl Into<SharedString>) -> Self {
+        self.copy_label = copy.into();
+        self.copied_label = copied.into();
         self
     }
 
@@ -766,8 +807,6 @@ impl CodeBlock {
 impl RenderOnce for CodeBlock {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let s = a.spatial();
-        let p = a.palette();
         let state = window.use_keyed_state((self.id.clone(), "lines"), cx, |_, _| CodeLines::default());
         if !state.read(cx).holds(&self.code) {
             let index = CodeLines::index(self.code.clone());
@@ -784,27 +823,48 @@ impl RenderOnce for CodeBlock {
             .into();
         let current = self.current_match.filter(|index| *index < matches.len());
         let digits = ranges.len().to_string().len();
-        let mut root = div()
+        // The Spec owns the frame (radius, muted edge, no ground: code is data on
+        // its own background), the toolbar and the insets, the same as the web.
+        let slots = code_block_spec::resolve(code_block_spec::Props {
+            flush: if self.flush { code_block_spec::Flush::True } else { code_block_spec::Flush::False },
+        });
+        let mut root = slots
+            .root
+            .apply(div(), a)
             .id(self.id.clone())
             .test_support()
             .role(Role::Region)
-            .w_full()
             .min_w_0()
-            .overflow_hidden()
-            .rounded(a.panel_radius())
-            .border_1()
-            .border_color(p.border.gpui())
-            .bg(p.sunken.gpui())
-            .flex()
-            .flex_col();
-        if let Some(lang) = self.language {
+            .overflow_hidden();
+        if self.toolbar {
+            // The source last copied: the label reads "Copied" until the code changes, as the web's.
+            let copied = window.use_keyed_state((self.id.clone(), "copied"), cx, |_, _| None::<SharedString>);
+            let label = if copied.read(cx).as_ref() == Some(&self.code) {
+                self.copied_label.clone()
+            } else {
+                self.copy_label.clone()
+            };
+            let source = self.code.clone();
             root = root.child(
-                div()
-                    .px(s.inset_sm())
-                    .py(s.gap_sm())
-                    .border_b_1()
-                    .border_color(p.border.gpui())
-                    .child(Text::new(a, lang).role(TextRole::Caption).muted(true)),
+                slots
+                    .toolbar
+                    .apply(div(), a)
+                    .child(match self.language {
+                        Some(lang) => slots.language.apply(div(), a).min_w_0().truncate().child(lang).into_any_element(),
+                        None => div().into_any_element(),
+                    })
+                    .child(
+                        Button::new(a, (self.id.clone(), "copy"), label)
+                            .variant(ButtonVariant::Secondary)
+                            .size(ControlSize::Sm)
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(source.to_string()));
+                                copied.update(cx, |copied, cx| {
+                                    *copied = Some(source.clone());
+                                    cx.notify();
+                                });
+                            }),
+                    ),
             );
         }
         // One line: the faint, right-aligned number (the code family keeps every digit
@@ -831,7 +891,7 @@ impl RenderOnce for CodeBlock {
             row.child(code_line(a, &code[range.clone()], range, &marks, current))
         };
         if !self.virtualized {
-            let mut body = div().p(s.inset_md()).flex().flex_col();
+            let mut body = slots.pre.apply(div(), a).flex().flex_col();
             for index in 0..ranges.len() {
                 body = body.child(draw(a, &self.code, &ranges, index));
             }
@@ -853,7 +913,7 @@ impl RenderOnce for CodeBlock {
         root.size_full()
             .min_h_0()
             .child(
-                div().flex_1().min_h_0().flex().flex_col().p(s.inset_md()).child(
+                slots.pre.apply(div(), a).flex_1().min_h_0().flex().flex_col().child(
                     gpui_kit::uniform_list((self.id, "code-lines"), ranges.len(), move |visible, _, _| {
                         let line = appearance.spatial().row_code();
                         visible

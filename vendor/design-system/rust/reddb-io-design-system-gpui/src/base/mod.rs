@@ -59,7 +59,7 @@ pub use button::{Button, ButtonVariant, IconButton};
 pub use calendar::{
     Calendar, CalendarLabels, CalendarOptions, Date, DateRange, RangeCalendar, Weekday,
 };
-pub use card::{Card, CardActionsAlign, CardPadding, CardVariant};
+pub use card::{Card, CardActionsAlign, CardPadding, CardRadius, CardVariant};
 pub use celebration::{Celebration, CelebrationIntensity, SparkParticle, compute_sparks};
 pub use choice::{Checkbox, CheckboxState, RadioGroup, RadioOption, Switch};
 pub use date_picker::{DatePicker, DateRangePicker};
@@ -86,7 +86,7 @@ pub use overlays::{Popover, PopoverPanel, Tooltip};
 pub use progress::{Progress, RadialProgress, Tone};
 pub use scroll_area::{ScrollArea, ScrollAreaOrientation, ScrollAreaVariant};
 pub use search::CollectionQuery;
-pub use selection::{Combobox, SearchSelect, Select, SelectOption, SelectSize, Selection, SelectionField};
+pub use selection::{Combobox, SearchSelect, Select, SelectEmphasis, SelectOption, SelectSize, Selection, SelectionField};
 pub use skeleton::{Skeleton, SkeletonShape};
 pub use slider::{Slider, SliderEvent, SliderState, SliderValue};
 pub use snackbar::{Snackbar, SnackbarMotion, SnackbarPosition, SnackbarPresentation};

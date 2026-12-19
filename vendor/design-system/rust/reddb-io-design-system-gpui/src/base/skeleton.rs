@@ -71,7 +71,9 @@ impl RenderOnce for Skeleton {
                 .rounded(appearance.radius()),
             SkeletonShape::Circle => root.size(tokens.skeleton_circle()).rounded_full(),
         };
-        let fill = if self.animated && appearance.motion() != crate::MotionLevel::Calm {
+        // A placeholder shows that content is loading, so it pulses at calm
+        // too; reduced motion holds it still, as the web's `motion-reduce:opacity-75`.
+        let fill = if self.animated && appearance.loop_motion() != crate::LoopMotion::Pulse {
             KitSkeleton::new().size_full().bg(color).into_any_element()
         } else {
             div().size_full().bg(color).into_any_element()

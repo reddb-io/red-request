@@ -23,7 +23,8 @@ pub use json_tree::{JsonTree, JsonTreeError, JsonTreeEvent};
 pub use key_value_table::{KeyValueRow, KeyValueTable, KeyValueTableSize};
 pub use kpi_card::{KpiCard, KpiCardLayout, KpiCardSize, KpiPolarity, KpiTick};
 pub use table::{
-    DataColumn, DataTable, DataTableEdit, DataTableEvent, DataTableQuery, SortDirection,
+    DataColumn, DataTable, DataTableEdit, DataTableEvent, DataTableQuery, DataTableSize,
+    SortDirection,
     TableActionItem, TableActionTone, TableBulkBarPosition,
 };
 pub use table_explorer::{ExplorerError, ExplorerRecord, TableExplorer};
@@ -61,7 +62,10 @@ pub use charts_dense::{
     FunnelStage, HorizonChart, HorizonSeries, PercentileFan, PercentilePoint, SmallMultipleSeries,
     SmallMultiples, StateTimeline, StateTimelineRow, StateTimelineSegment,
 };
-pub use dashboard::{ChartColor, ChartColorPreset, DashboardGrid, DashboardToolbar, GaugeChart};
+pub use dashboard::{
+    ChartColor, ChartColorPreset, DashboardFacet, DashboardFacetOption, DashboardGrid,
+    DashboardGridSize, DashboardToolbar, DashboardToolbarSize, GaugeChart, GaugeChartSize,
+};
 
 pub use viz_frame::{
     CompactUnit, MinMaxAvgBucket, RingStream, TooltipPlacement, VizAnnotationTone,

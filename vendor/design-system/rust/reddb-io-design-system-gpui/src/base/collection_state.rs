@@ -57,6 +57,7 @@ pub struct CollectionFeedback {
     refreshing_label: SharedString,
     retry_label: SharedString,
     on_retry: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    fill: bool,
 }
 
 impl CollectionFeedback {
@@ -69,6 +70,7 @@ impl CollectionFeedback {
             refreshing_label: "Refreshing".into(),
             retry_label: "Retry".into(),
             on_retry: None,
+            fill: false,
         }
     }
 
@@ -79,6 +81,12 @@ impl CollectionFeedback {
             id: None,
             ..Self::new("collection", CollectionState::Ready)
         }
+    }
+
+    /// Lets the body grow into its parent's height, for a list that fills a pane.
+    pub fn fill(mut self, fill: bool) -> Self {
+        self.fill = fill;
+        self
     }
 
     /// Uses the shared list skeleton limit of one to twenty rows.
@@ -134,6 +142,9 @@ impl CollectionFeedback {
             .flex()
             .flex_col()
             .gap(a.spatial().gap_sm());
+        if self.fill {
+            body = body.flex_1().min_h_0();
+        }
         if let CollectionState::Error(message) = self.state {
             body = body.child(ContentState::new(
                 a,

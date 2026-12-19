@@ -532,7 +532,7 @@ impl SidebarNavigation {
     pub fn section(mut self, title: impl AsRef<str>, links: impl IntoElement) -> Self {
         let a = &self.appearance;
         let group = div().flex().flex_col().gap(a.small_gap())
-            .child(a.text(TextRole::Caption).text_color(a.palette().muted.gpui()).child(title.as_ref().to_uppercase()))
+            .child(a.text(TextRole::Caption).text_color(a.palette().ink_subtle().gpui()).child(title.as_ref().to_uppercase()))
             .child(div().border_l_1().border_color(a.palette().border.gpui()).pl(a.spatial().inset_sm()).child(links));
         self.children.push(group.into_any_element());
         self

@@ -189,7 +189,7 @@ impl RenderOnce for Text {
         let role = match self.role {
             TextRole::Body => Some(text::Role::Body),
             TextRole::Caption => Some(text::Role::Caption),
-            TextRole::Code => Some(text::Role::Code),
+            TextRole::Code | TextRole::Tag => Some(text::Role::Code),
             // Existing native consumers can also request heading typography on body copy.
             TextRole::Label | TextRole::Heading | TextRole::Title => None,
         };
@@ -222,7 +222,7 @@ impl RenderOnce for Text {
     }
 }
 
-/// Uppercase muted micro-label above a section or title.
+/// Uppercase micro-label above a section or title, in subtle ink.
 #[derive(IntoElement)]
 pub struct Eyebrow {
     appearance: Appearance,
@@ -244,7 +244,7 @@ impl RenderOnce for Eyebrow {
         a.text(TextRole::Caption)
             .font_family(a.sans_family())
             .font_weight(FontWeight::MEDIUM)
-            .text_color(a.palette().muted.gpui())
+            .text_color(a.palette().ink_subtle().gpui())
             .child(self.text.to_uppercase())
     }
 }

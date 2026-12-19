@@ -28,6 +28,7 @@ pub struct SummaryTable {
 
 impl SummaryTable {
     pub fn new(grid: DataTable, mut priorities: Vec<SummaryPriority>) -> Self {
+        let grid = grid.summary(true);
         priorities.resize(grid.columns().len(), SummaryPriority::Always);
         if !priorities.contains(&SummaryPriority::Always) && !priorities.is_empty() {
             priorities[0] = SummaryPriority::Always;
@@ -46,9 +47,10 @@ impl SummaryTable {
         window: &Window,
         event: impl Fn(DataTableEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
-        let height =
-            crate::table::table_row_height(a) * (1 + self.grid.visible_rows().len().max(1)) as f32;
-        self.grid.render(a, empty, window, event).h(height + px(2.))
+        let height = self.grid.row_height(a) * (1 + self.grid.visible_rows().len().max(1)) as f32;
+        // The edge below the last row. A fixed basis: a growing grid in a column would
+        // collapse to its heading.
+        self.grid.render(a, empty, window, event).flex_none().h(height + px(1.))
     }
 }
 
