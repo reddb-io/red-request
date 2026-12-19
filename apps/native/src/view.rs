@@ -210,45 +210,74 @@ impl Desktop {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(t.sp.gap_lg))
+            .gap(px(t.sp.gap_md))
             .px(px(t.sp.inset_md))
             .child(
-                Text::new(a, self.project_name())
-                    .role(TextRole::Body)
-                    .medium(true)
+                div()
+                    .flex_1()
                     .min_w_0()
-                    .flex_1(),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        Text::new(a, self.project_name())
+                            .role(TextRole::Body)
+                            .medium(true)
+                            .truncate(),
+                    )
+                    .child(Eyebrow::new(a, "Collections")),
             )
             .child(
                 self.command("import-yaml", "Import…")
                     .tooltip("Import requests from YAML")
                     .disabled(locked)
                     .on_click(cx.listener(|app, _, window, cx| app.import_yaml(window, cx))),
-            );
-        let create = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(t.sp.gap_md))
-            .px(px(t.sp.inset_md))
-            .pb(px(t.sp.inset_sm))
-            .child(
-                div().flex_1().min_w_0().child(
-                    self.product_field("collection-name", &self.collection_name, "Collection name")
-                        .disabled(locked),
-                ),
             )
             .child(
-                self.icon_button(
-                    "add-collection",
-                    "Add collection",
-                    Icon::default().path(ADD_ICON),
-                    false,
-                )
-                .tooltip("Add collection")
-                .disabled(locked)
-                .on_click(cx.listener(|app, _, window, cx| app.add_collection(window, cx))),
+                self.command("new-collection", "Collection")
+                    .icon(Icon::default().path(ADD_ICON))
+                    .tooltip("New collection")
+                    .disabled(locked)
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.set_creating_collection(true, window, cx)
+                    })),
             );
+        let create = self.creating_collection.then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(t.sp.gap_md))
+                .px(px(t.sp.inset_md))
+                .pb(px(t.sp.inset_sm))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        self.product_field(
+                            "collection-name",
+                            &self.collection_name,
+                            "Collection name",
+                        )
+                        .disabled(locked),
+                    ),
+                )
+                .child(
+                    self.icon_button(
+                        "add-collection",
+                        "Add collection",
+                        Icon::default().path(ADD_ICON),
+                        false,
+                    )
+                    .tooltip("Add collection (Enter)")
+                    .disabled(locked)
+                    .on_click(cx.listener(|app, _, window, cx| app.add_collection(window, cx))),
+                )
+                .child(
+                    self.icon_button("cancel-collection", "Cancel", Icon::from(DsIcon::X), false)
+                        .tooltip("Cancel")
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.set_creating_collection(false, window, cx)
+                        })),
+                )
+        });
         let mut list = div().p(px(t.sp.gap_lg)).flex().flex_col();
         for (&collection, name) in &self.workspace.data.collections {
             let collapsed = self.collapsed.contains(&collection);
@@ -345,10 +374,12 @@ impl Desktop {
                     .size(EmptyStateSize::Small),
             );
         }
-        SidebarPanel::new("request-list", "Collections", list)
-            .header(header)
-            .controls(create)
-            .render(a)
+        let panel = SidebarPanel::new("request-list", "Collections", list).header(header);
+        match create {
+            Some(create) => panel.controls(create),
+            None => panel,
+        }
+        .render(a)
     }
 
     fn request_row(
@@ -377,7 +408,6 @@ impl Desktop {
             live_name,
         )
         .variant(ListRowVariant::Nav)
-        .depth(1)
         .selected(selected)
         .inert(busy)
         .leading_width(px(t.sp.section_gap + t.sp.gap_lg))

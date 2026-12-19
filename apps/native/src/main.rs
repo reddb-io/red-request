@@ -24,7 +24,7 @@ use red_request_native::{
 };
 use reddb_design_system_gpui::base::{Select, SelectOption};
 use reddb_design_system_gpui::data::JsonTreeEvent;
-use reddb_design_system_gpui::gpui::component::input::InputState;
+use reddb_design_system_gpui::gpui::component::input::{InputEvent, InputState};
 use reddb_design_system_gpui::gpui::*;
 use reddb_design_system_gpui::{Appearance, Assets, Density, MotionLevel, Scheme};
 
@@ -98,6 +98,9 @@ struct Desktop {
     method_synced: Option<(Uuid, String)>,
     _method_changes: Subscription,
     collection_name: Entity<InputState>,
+    /// The collection-name field shows only while a collection is being created.
+    creating_collection: bool,
+    _collection_name_events: Subscription,
     variable_name: Entity<InputState>,
     variable_value: Entity<InputState>,
     secret_value: Entity<InputState>,
@@ -165,6 +168,17 @@ impl Desktop {
             cx.new(|cx| InputState::new(window, cx).placeholder("Variable name"));
         let response_field_observers = [&response_search, &response_path, &response_var_name]
             .map(|field| cx.observe(field, |_, _, cx| cx.notify()));
+        let collection_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Collection name"));
+        let collection_name_events = cx.subscribe_in(
+            &collection_name,
+            window,
+            |app: &mut Self, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    app.add_collection(window, cx);
+                }
+            },
+        );
         let method_select = Select::new(&skin, method_options(None), window, cx);
         let method_changes =
             method_select
@@ -204,8 +218,9 @@ impl Desktop {
             method_select,
             method_synced: None,
             _method_changes: method_changes,
-            collection_name: cx
-                .new(|cx| InputState::new(window, cx).placeholder("Collection name")),
+            collection_name,
+            creating_collection: false,
+            _collection_name_events: collection_name_events,
             variable_name: cx.new(|cx| InputState::new(window, cx).placeholder("Name")),
             variable_value: cx.new(|cx| InputState::new(window, cx).placeholder("Value")),
             secret_value: cx.new(|cx| {
@@ -532,8 +547,29 @@ impl Desktop {
         if result.is_ok() {
             self.collection_name
                 .update(cx, |field, cx| field.set_value("", window, cx));
+            self.creating_collection = false;
         }
         self.report(result, cx);
+    }
+
+    /// Opens or closes the collection-name field; opening focuses it.
+    fn set_creating_collection(
+        &mut self,
+        creating: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.creating_collection = creating;
+        if creating {
+            self.collection_name
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+        } else {
+            self.collection_name
+                .update(cx, |field, cx| field.set_value("", window, cx));
+        }
+        cx.notify();
     }
 
     fn import_yaml(&mut self, window: &mut Window, cx: &mut Context<Self>) {
