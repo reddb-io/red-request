@@ -9,9 +9,8 @@ use reddb_design_system_gpui::{
     app::{ListRow, ListRowSize, ListRowVariant, SidebarPanel, SidebarRailItem, SplitView},
     base::{
         Badge, Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow, IconButton,
-        Input as DsInput, InputGroup, InputGroupSize, Navbar, SelectEmphasis, TabItem, Tabs,
-        TabsSize, TabsVariant, Text, TextInk, WindowControlAction, WindowControls,
-        perform_window_action,
+        Input as DsInput, InputGroup, Navbar, SelectEmphasis, TabItem, Tabs, TabsSize, TabsVariant,
+        Text, TextInk, WindowControlAction, WindowControls, perform_window_action,
     },
     data::{KeyValueRow, KeyValueTable},
     gpui::{
@@ -283,8 +282,9 @@ impl Desktop {
                         })),
                 )
         });
-        // The panel body carries the side inset (inset-sm); the list leads with
-        // inset-md below the heading, Tauri's 38 from eyebrow to first group.
+        // The panel body carries the side inset (inset-sm). The list leads with
+        // inset-md so the panel heading reads apart from its content; the DS
+        // panel puts the first group right under it (reported as a Tiny gap).
         let mut list = div()
             .pt(px(t.sp.inset_md))
             .pb(px(t.sp.gap_lg))
@@ -301,7 +301,8 @@ impl Desktop {
                 .filter(|request| request.collection == Some(collection))
                 .count();
             let owner = cx.entity().downgrade();
-            // Each later group opens with gap-lg above it, Tauri's break between collections.
+            // Each later group opens with gap-lg above it, so a label sits closer to
+            // its own rows than to the group before (reported as a Tiny gap).
             let first_group = list_is_empty;
             list_is_empty = false;
             list = list.child(
@@ -314,7 +315,7 @@ impl Desktop {
                             name.clone(),
                         )
                         .variant(ListRowVariant::Group)
-                        // Sm: Tauri's group line, 18 from the label to the first row.
+                        // Sm: the default Md group row centres the label between groups.
                         .size(ListRowSize::Sm)
                         .count(count)
                         .expanded(!collapsed)
@@ -601,9 +602,7 @@ impl Desktop {
             )
             .child(
                 div().flex_1().min_w_0().child(
-                    // Lg: 28 at Tiny, Tauri's address bar; the group sizes its Send too.
                     InputGroup::new(&self.skin, "request-address", "Request")
-                        .size(InputGroupSize::Lg)
                         .mono(true)
                         .addon(
                             self.method_select
@@ -648,7 +647,8 @@ impl Desktop {
                     .map(|(_, value, label)| TabItem::new(*value, *label, div())),
             )
             .variant(TabsVariant::Text)
-            // Md sets the Label role (12 at Tiny), Tauri's 12.25 request tabs.
+            // Md (Label role, 12 at Tiny): the editor's primary navigation, a step
+            // above the section eyebrows below it (reported as a Tiny gap).
             .size(TabsSize::Md)
             .list_only(true)
             .value(current)
@@ -794,7 +794,8 @@ impl Desktop {
         .editable(true)
         .disabled(busy)
         .toggleable(true)
-        // As Tauri: no Name/Value heading row; empty inputs carry the placeholders.
+        // No Name/Value heading row: the section titles it and empty inputs carry
+        // the placeholders (reported as a Tiny gap).
         .header_hidden(true)
         .mono(true)
         .mono_keys(true)

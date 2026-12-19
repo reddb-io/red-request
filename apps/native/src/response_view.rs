@@ -9,7 +9,7 @@ use reddb_design_system_gpui::{
     base::{
         Badge, ButtonVariant, CodeBlock, Disclosure, DisclosureVariant, EmptyState, EmptyStateSize,
         NumberTicker, NumberTickerFamily, NumberTickerFormat, StatusIndicator, TabItem, Tabs,
-        TabsSize, TabsVariant, Text as DsText, ToggleGroup, ToggleGroupVariant, ToggleOption, Tone,
+        TabsVariant, Text as DsText, ToggleGroup, ToggleGroupVariant, ToggleOption, Tone,
     },
     data::{HexViewer, JsonTree, KeyValueRow, KeyValueTable},
     gpui::{prelude::FluentBuilder as _, *},
@@ -126,7 +126,9 @@ impl Desktop {
             .find(|(tab, _, _)| *tab == self.response_tab)
             .map_or("body", |(_, value, _)| *value);
         // A list-only tablist that fills the column; the content region beside it
-        // stays application-owned so each section keeps its own scrolling.
+        // stays application-owned so each section keeps its own scrolling. The
+        // gap-sm wrapper lines the tab text up with the status line above; flush,
+        // it sits left of it (reported as a Tiny gap).
         let nav = div().flex_none().p(px(t.sp.gap_sm)).child(
             Tabs::new(
                 a,
@@ -142,8 +144,6 @@ impl Desktop {
             )
             .axis(Axis::Vertical)
             .variant(TabsVariant::Text)
-            // Md: vertical tabs take the row-md pitch (28 at Tiny), Tauri's section nav.
-            .size(TabsSize::Md)
             .list_only(true)
             .fill(true)
             .value(current)
