@@ -126,6 +126,15 @@ impl Desktop {
             .child(text.into())
     }
 
+    /// An explanatory hint under a section label: the caption in the faint ink.
+    fn hint(&self, text: impl Into<SharedString>) -> Div {
+        let t = self.tones();
+        self.skin
+            .text(TextRole::Caption)
+            .text_color(t.faint)
+            .child(text.into())
+    }
+
     fn icon_button(
         &self,
         id: impl Into<ElementId>,
@@ -646,7 +655,7 @@ impl Desktop {
                     .child(section_label(&self.skin, "PATH PARAMETERS"));
                 if path_parameters(&url).next().is_none() {
                     params =
-                        params.child(self.quiet("Use :name in the URL to add a path parameter."));
+                        params.child(self.hint("Use :name in the URL to add a path parameter."));
                 }
                 for name in path_parameters(&url) {
                     if let Some(field) = editor.path.get(name) {
@@ -885,7 +894,7 @@ impl Desktop {
                     )
             })
             .when(editor.auth_mode != AuthMode::None, |panel| {
-                panel.child(self.quiet("Use {{name}} to reference a project variable or secret."))
+                panel.child(self.hint("Use {{name}} to reference a project variable or secret."))
             })
     }
 
@@ -1111,7 +1120,7 @@ impl Desktop {
                         .text(TextRole::Title)
                         .child("Variables and secrets"),
                 )
-                .child(self.quiet("Use {{name}} in a request to reference a variable or secret."))
+                .child(self.hint("Use {{name}} in a request to reference a variable or secret."))
                 .child(
                     self.skin
                         .field("variable-name", &self.variable_name, "Name")
@@ -1198,7 +1207,7 @@ impl Desktop {
                     .text(TextRole::Title)
                     .child(format!("{label} sync")),
             )
-            .child(self.quiet("Keep this workspace in sync with a RedDB database you choose."));
+            .child(self.hint("Keep this workspace in sync with a RedDB database you choose."));
         if let Some(connection) = &self.cloud_connection {
             if let Some(target) = &connection.target {
                 panel = panel.child(self.skin.text(TextRole::Heading).child(format!("{} / {}", target.organization, target.name)))

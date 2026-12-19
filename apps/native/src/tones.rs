@@ -16,6 +16,8 @@ pub struct Tones {
     pub border: Hsla,
     pub ink: Hsla,
     pub muted: Hsla,
+    /// The faint rung of the text ladder, for hints (Tauri's #52525b).
+    pub faint: Hsla,
     /// Spacing, insets, control heights and icon sizes of the current density.
     pub sp: SpatialRoles,
     pub caption: Pixels,
@@ -32,6 +34,7 @@ impl Tones {
             border: palette.border.gpui(),
             ink: palette.ink.gpui(),
             muted,
+            faint: palette.ink_faint().gpui(),
             sp: appearance.spatial(),
             caption: appearance.text_size(TextRole::Caption),
         }
