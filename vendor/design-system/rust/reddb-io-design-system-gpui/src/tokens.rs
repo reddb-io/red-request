@@ -213,6 +213,9 @@ pub struct Type {
     pub code: f32,
     pub heading: f32,
     pub title: f32,
+    /// The display role's size. Absent in an export older than the role, where
+    /// display reads the title's.
+    pub(crate) display: Option<f32>,
     pub radius: f32,
     pub panel_radius: f32,
     pub(crate) label: Option<f32>,
@@ -234,6 +237,8 @@ pub(crate) struct TypeFamilies {
     pub label: String,
     pub heading: String,
     pub title: String,
+    /// Absent in an export older than the display role.
+    pub display: Option<String>,
     pub eyebrow: String,
 }
 
@@ -244,6 +249,8 @@ pub(crate) struct TypeLineHeights {
     pub code: f32,
     pub heading: f32,
     pub title: f32,
+    /// Absent in an export older than the display role.
+    pub display: Option<f32>,
     /// Absent in an export older than the label role.
     pub label: Option<f32>,
     /// One line inside a chip, a key or a menu row.
@@ -258,6 +265,9 @@ pub(crate) struct TypeWeights {
     pub heading: f32,
     pub title: f32,
     pub label: f32,
+    /// Absent in an export older than the display role.
+    #[serde(default)]
+    pub display: Option<f32>,
     /// The DS-local step between medium and bold. Absent in an older export.
     #[serde(default)]
     pub semibold: Option<f32>,

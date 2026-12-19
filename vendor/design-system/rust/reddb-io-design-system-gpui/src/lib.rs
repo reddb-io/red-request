@@ -251,6 +251,9 @@ pub enum TextRole {
     Code,
     Heading,
     Title,
+    /// The largest reading: a hero headline or a headline metric, tracked
+    /// tighter than the title in the Marketing Theme.
+    Display,
     /// A tag or a counter: an HTTP method, a status code, a count. The Brand
     /// mono at 500, 10px at Tiny and the caption's 12px elsewhere.
     Tag,
@@ -270,6 +273,7 @@ pub(crate) trait TypeRole: Styled + Sized {
             el = el.font_weight(weight);
         }
         el.font_family(appearance.text_family(role))
+            .font_features(kerned())
     }
 
     /// The role on one line inside a chip, a key or a menu row, as the web's `leading-tight`.
@@ -280,6 +284,17 @@ pub(crate) trait TypeRole: Styled + Sized {
 }
 
 impl<T: Styled> TypeRole for T {}
+
+/// The face's own kerning, which the web applies by default (`font-kerning: auto`).
+/// GPUI's DirectWrite shaper asks for ligatures only, so without it every pair the
+/// font kerns, such as `Wa` or `AV`, sets wider than in the browser. Text inherits it
+/// from the role that sets its family.
+pub(crate) fn kerned() -> gpui_kit::FontFeatures {
+    static KERN: std::sync::LazyLock<gpui_kit::FontFeatures> = std::sync::LazyLock::new(|| {
+        gpui_kit::FontFeatures(Arc::new(vec![("kern".into(), 1)]))
+    });
+    KERN.clone()
+}
 
 #[derive(Clone, Copy)]
 pub enum ButtonStyle {
@@ -817,6 +832,7 @@ impl Appearance {
             TextRole::Code => typography.code,
             TextRole::Heading => typography.heading,
             TextRole::Title => typography.title,
+            TextRole::Display => typography.display.unwrap_or(typography.title),
             // The tag size is the Density stop's own, `--reddb-density-type-tag`.
             TextRole::Tag => return px(self.density_type_tag(typography.caption)),
         };
@@ -865,6 +881,7 @@ impl Appearance {
             TextRole::Code => heights.map_or(1.5, |heights| heights.code),
             TextRole::Heading => heights.map_or(1.25, |heights| heights.heading),
             TextRole::Title => heights.map_or(1.25, |heights| heights.title),
+            TextRole::Display => heights.map_or(1.25, |heights| heights.display.unwrap_or(heights.title)),
             TextRole::Tag => heights.and_then(|heights| heights.tight).unwrap_or(1.1),
         };
         self.text_size(role) * ratio
@@ -898,8 +915,9 @@ impl Appearance {
             (Some(weights), TextRole::Code) => weights.code,
             (Some(weights), TextRole::Heading) => weights.heading,
             (Some(weights), TextRole::Title) => weights.title,
+            (Some(weights), TextRole::Display) => weights.display.unwrap_or(weights.title),
             (_, TextRole::Tag | TextRole::Eyebrow) => FontWeight::MEDIUM.0,
-            (None, TextRole::Heading | TextRole::Title) => FontWeight::BOLD.0,
+            (None, TextRole::Heading | TextRole::Title | TextRole::Display) => FontWeight::BOLD.0,
             (None, TextRole::Label) => FontWeight::MEDIUM.0,
             (None, _) => FontWeight::NORMAL.0,
         };
@@ -928,6 +946,7 @@ impl Appearance {
             (Some(f), TextRole::Label) => &f.label,
             (Some(f), TextRole::Heading) => &f.heading,
             (Some(f), TextRole::Title) => &f.title,
+            (Some(f), TextRole::Display) => f.display.as_ref().unwrap_or(&f.title),
             (Some(f), TextRole::Eyebrow) => &f.eyebrow,
         };
         SharedString::from(family.clone())

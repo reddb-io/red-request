@@ -84,11 +84,11 @@ impl RenderOnce for Heading {
         let a = &self.appearance;
         let role = self.resolved_role();
         let mut el = match role {
-            TextRole::Title | TextRole::Heading => {
-                let visual = if matches!(role, TextRole::Title) {
-                    heading::Role::Title
-                } else {
-                    heading::Role::Heading
+            TextRole::Display | TextRole::Title | TextRole::Heading => {
+                let visual = match role {
+                    TextRole::Display => heading::Role::Display,
+                    TextRole::Title => heading::Role::Title,
+                    _ => heading::Role::Heading,
                 };
                 heading::resolve(heading::Props { role: visual })
                     .root
@@ -254,7 +254,11 @@ impl RenderOnce for Text {
             TextRole::Caption => Some(text::Role::Caption),
             TextRole::Code | TextRole::Tag => Some(text::Role::Code),
             // Existing native consumers can also request heading typography on body copy.
-            TextRole::Label | TextRole::Heading | TextRole::Title | TextRole::Eyebrow => None,
+            TextRole::Label
+            | TextRole::Heading
+            | TextRole::Title
+            | TextRole::Display
+            | TextRole::Eyebrow => None,
         };
         let mut el = if let Some(role) = role {
             text::resolve(text::Props { ink, role })
@@ -414,7 +418,7 @@ impl ParentElement for Prose {
 }
 
 impl RenderOnce for Prose {
-    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let a = self.appearance.clone();
         let mut el = a
             .text(TextRole::Body)
@@ -432,11 +436,32 @@ impl RenderOnce for Prose {
             el = el.child(block);
             previous = level;
         }
-        if let Some(max_w) = self.measure.max_width() {
+        // The web's `prose` measure is 65ch: 65 advances of the body face's zero at the
+        // body size, so the reading width follows Density and the Theme's type.
+        let max_w = match self.measure {
+            Measure::Prose => Some(prose_measure(&a, window)),
+            measure => measure.max_width(),
+        };
+        if let Some(max_w) = max_w {
             el = el.max_w(max_w);
         }
         el
     }
+}
+
+/// 65ch of the body role, as CSS measures `ch`: the advance of `0` in the body face.
+fn prose_measure(a: &Appearance, window: &Window) -> gpui_kit::Pixels {
+    let size = a.text_size(TextRole::Body);
+    let font = gpui_kit::Font {
+        weight: a.text_weight(TextRole::Body).unwrap_or_default(),
+        ..gpui_kit::font(a.text_family(TextRole::Body))
+    };
+    let text = window.text_system();
+    let id = text.resolve_font(&font);
+    text.advance(id, size, '0')
+        .map_or(Measure::Prose.max_width().unwrap_or(px(624.)), |advance| {
+            advance.width * 65.
+        })
 }
 
 /// Section header band pairing optional eyebrow, title, description, and trailing actions.

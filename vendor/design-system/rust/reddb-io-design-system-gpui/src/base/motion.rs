@@ -305,6 +305,75 @@ pub(crate) fn arrival_frame(appearance: &Appearance, step: usize, elapsed: Durat
     })
 }
 
+/// Which cells of a live table just took a new value, so each shows a write
+/// receipt: the web `ReceiptTracker` (`kits/data/src/core/receipts.ts`). A
+/// cell counts only when it was already shown: a first load, a new row or a
+/// new column is not a write.
+pub(crate) struct Receipts<K> {
+    values: Option<HashMap<K, gpui_kit::SharedString>>,
+    marked: HashMap<K, Instant>,
+}
+
+impl<K> Default for Receipts<K> {
+    fn default() -> Self {
+        Self { values: None, marked: HashMap::new() }
+    }
+}
+
+impl<K: Eq + Hash + Clone> Receipts<K> {
+    /// Reads the shown cells and their values at `now`.
+    pub(crate) fn update(&mut self, cells: impl IntoIterator<Item = (K, gpui_kit::SharedString)>, now: Instant) {
+        let values: HashMap<K, gpui_kit::SharedString> = cells.into_iter().collect();
+        if let Some(before) = &self.values {
+            for (key, value) in &values {
+                if before.get(key).is_some_and(|old| old != value) {
+                    self.marked.insert(key.clone(), now);
+                }
+            }
+        }
+        self.marked
+            .retain(|key, at| values.contains_key(key) && now.saturating_duration_since(*at) < RECEIPT_MEMORY);
+        self.values = Some(values);
+    }
+
+    /// Forgets the table, so the next update is a first load.
+    pub(crate) fn reset(&mut self) {
+        self.values = None;
+        self.marked.clear();
+    }
+
+    /// How strong each receipt's wash is at `now`, 0 to 1.
+    pub(crate) fn frames(&self, appearance: &Appearance, now: Instant) -> HashMap<K, f32> {
+        self.marked
+            .iter()
+            .filter_map(|(key, at)| receipt_frame(appearance, now.saturating_duration_since(*at)).map(|wash| (key.clone(), wash)))
+            .collect()
+    }
+}
+
+/// How long a receipt is remembered, as the web `RECEIPT_MEMORY_MS`.
+pub(crate) const RECEIPT_MEMORY: Duration = Duration::from_millis(1000);
+
+/// The strength of a write receipt's success wash `elapsed` after the write, as
+/// the web `reddb-cell-receipt`: it runs 1.6 × the gentle spring's settle time
+/// on the Density's tempo, holds full for the first 37.5% and then fades on the
+/// gentle spring. Calm and reduced motion hold it, then clear it at once.
+pub(crate) fn receipt_frame(appearance: &Appearance, elapsed: Duration) -> Option<f32> {
+    let gentle = appearance.spring(crate::SpringName::Gentle);
+    let fade = gentle.settle_ms as f32 / 1000. * appearance.motion_tempo();
+    let total = fade * 1.6;
+    let t = elapsed.as_secs_f32();
+    if t >= total {
+        return None;
+    }
+    let hold = total - fade;
+    if t < hold || appearance.settle().is_none() {
+        return Some(1.);
+    }
+    let progress = gentle.position((t - hold) / fade * gentle.settle_ms as f32 / 1000.);
+    Some((1. - progress).clamp(0., 1.))
+}
+
 /// A selection edge moving between siblings, as the web Tabs indicator: its
 /// offset from the selected sibling, in sibling sizes, settling to 0 on the
 /// motion level's spring. A move mid-slide starts from where the edge is.
@@ -869,7 +938,13 @@ mod tests {
         use gpui_kit::{HeadlessAppContext, platform};
         let text = platform::current_platform(true).text_system();
         let mut app = HeadlessAppContext::with_asset_source(text, std::sync::Arc::new(crate::Assets));
-        let appearance = app.update(|cx| Appearance::initialize(cx, Scheme::Light));
+        // Installing the Kit reads the host's reduced motion (Windows with
+        // animation effects off reads as reduced). Motion is what is under test.
+        let appearance = app.update(|cx| {
+            let appearance = Appearance::initialize(cx, Scheme::Light);
+            cx.set_reduce_motion(false);
+            appearance.for_app(cx)
+        });
         let tactile = appearance.with_motion(MotionLevel::Tactile);
         let (_, run) = tactile.settle().expect("tactile settles");
         let ms = |ms: f32| Duration::from_secs_f32(ms / 1000.);
@@ -885,6 +960,52 @@ mod tests {
         assert_eq!(arrival_frame(&playful, 0, Duration::ZERO).map(|frame| frame.offset), Some(px(12.)));
         // Calm is simply there.
         assert_eq!(arrival_frame(&appearance.with_motion(MotionLevel::Calm), 0, Duration::ZERO), None);
+    }
+
+    #[test]
+    fn a_write_receipt_holds_the_wash_then_fades_it_on_the_gentle_spring() {
+        use crate::{Appearance, Scheme};
+        use gpui_kit::{HeadlessAppContext, platform};
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, std::sync::Arc::new(crate::Assets));
+        // Installing the Kit reads the host's reduced motion (Windows with
+        // animation effects off reads as reduced). Motion is what is under test.
+        let appearance = app.update(|cx| {
+            let appearance = Appearance::initialize(cx, Scheme::Light);
+            cx.set_reduce_motion(false);
+            appearance.for_app(cx)
+        });
+        let ms = |ms: f32| Duration::from_secs_f32(ms / 1000.);
+        // 1.6 × the gentle spring's 570ms at this Density: a 342ms hold, then a 570ms fade.
+        let tempo = appearance.motion_tempo();
+        let (hold, total) = (342. * tempo, 912. * tempo);
+        for level in [MotionLevel::Tactile, MotionLevel::Playful] {
+            let a = appearance.with_motion(level);
+            assert_eq!(receipt_frame(&a, ms(hold - 10.)), Some(1.));
+            let fading = receipt_frame(&a, ms(hold + 120. * tempo)).expect("still fading");
+            assert!(fading > 0. && fading < 1.);
+            assert_eq!(receipt_frame(&a, ms(total + 1.)), None);
+        }
+        // Calm holds the highlight, then clears it at once.
+        let calm = appearance.with_motion(MotionLevel::Calm);
+        assert_eq!(receipt_frame(&calm, ms(total - 10.)), Some(1.));
+        assert_eq!(receipt_frame(&calm, ms(total + 1.)), None);
+        assert!(Duration::from_secs_f32(total / 1000.) < RECEIPT_MEMORY);
+    }
+
+    #[test]
+    fn only_a_shown_cell_that_takes_a_new_value_gets_a_receipt() {
+        let start = Instant::now();
+        let cells = |values: &[(&'static str, &'static str)]| {
+            values.iter().map(|(key, value)| (*key, gpui_kit::SharedString::from(*value))).collect::<Vec<_>>()
+        };
+        let mut receipts = Receipts::default();
+        receipts.update(cells(&[("a", "queued")]), start);
+        assert!(receipts.marked.is_empty());
+        receipts.update(cells(&[("a", "done"), ("b", "queued")]), start);
+        assert_eq!(receipts.marked.keys().copied().collect::<Vec<_>>(), ["a"]);
+        receipts.update(cells(&[("a", "done"), ("b", "queued")]), start + RECEIPT_MEMORY);
+        assert!(receipts.marked.is_empty());
     }
 
     #[test]

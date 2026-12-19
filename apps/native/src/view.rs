@@ -292,7 +292,8 @@ impl Desktop {
                         })),
                 )
         });
-        let mut list = div().p(px(t.sp.gap_lg)).flex().flex_col();
+        // The panel body carries the side inset (inset-sm); the list adds only the rhythm above and below.
+        let mut list = div().py(px(t.sp.gap_lg)).flex().flex_col();
         for (&collection, name) in &self.workspace.data.collections {
             let collapsed = self.collapsed.contains(&collection);
             let count = self
@@ -388,6 +389,9 @@ impl Desktop {
                     .size(EmptyStateSize::Small),
             );
         }
+        // The header replaces the panel's drawn heading: the project over the
+        // Collections eyebrow with the commands beside it, as Tauri's; the DS
+        // heading is one Heading-role title with controls on a second row.
         let panel = SidebarPanel::new("request-list", "Collections", list).header(header);
         match create {
             Some(create) => panel.controls(create),

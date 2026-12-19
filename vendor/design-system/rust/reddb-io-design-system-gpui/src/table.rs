@@ -38,6 +38,8 @@ pub(crate) struct GridNavigation {
     pub on_gesture: GridListener,
     /// Rows still arriving, by display index: drawn below their place and faded.
     pub arrivals: Rc<std::collections::HashMap<usize, crate::base::motion::ArrivalFrame>>,
+    /// Write receipts, by display row and data column: the success wash's strength.
+    pub receipts: Rc<std::collections::HashMap<(usize, usize), f32>>,
 }
 
 pub(crate) const NUMBER_WIDTH: f32 = 56.;
@@ -155,6 +157,8 @@ pub struct Table {
     size: specs::data_table::Size,
     summary: bool,
     end_aligned: Vec<bool>,
+    /// Draws the label as the caption above the headings, as the web's `<caption>`.
+    caption: bool,
 }
 
 impl Table {
@@ -193,6 +197,7 @@ impl Table {
             size: specs::data_table::Size::default(),
             summary: false,
             end_aligned: Vec::new(),
+            caption: false,
         })
     }
 
@@ -209,6 +214,13 @@ impl Table {
     /// and the first column a quarter of the width.
     pub(crate) fn summary(mut self, summary: bool) -> Self {
         self.summary = summary;
+        self
+    }
+
+    /// Draws the label as the caption above the headings, inside the frame. A summary
+    /// table never does: its section names it, as the web's SummaryTable hides it.
+    pub(crate) fn caption(mut self, caption: bool) -> Self {
+        self.caption = caption;
         self
     }
 
@@ -451,9 +463,15 @@ impl Table {
                 .h(row_height)
                 .items_center()
         };
+        // The web's collapsed borders draw a rule below its row: the heading band keeps
+        // the full row height over its edge rule, and a ruled body row keeps its rule
+        // within the row, so the last row, which has none, ends a pixel short.
+        let rule_width = px(1.);
+        let ruled = self.dividers != TableDividers::None;
         // The headings read as an eyebrow: muted caption capitals on the sunken band, over
         // the edge rule. The accessible name keeps the column's own case.
         let header = row("column-headings".into(), 0, Some(&slots.header))
+            .h(row_height + rule_width)
             .font_family(appearance.sans_family())
             .children(
                 numbered
@@ -465,6 +483,7 @@ impl Table {
                         let label = if summary { name.clone() } else { name.to_uppercase().into() };
                         let text = slots.text.apply(div(), appearance).child(label).into_any_element();
                         cell(&slots.head, index, None, Role::ColumnHeader, name, text)
+                            .h(row_height + rule_width)
                     }),
             );
         let canvas = palette.canvas.gpui();
@@ -484,6 +503,8 @@ impl Table {
         let inspected = navigation.as_ref().and_then(|nav| nav.inspected_row);
         let row_hover = navigation.as_ref().and_then(|nav| nav.on_row_hover.clone());
         let arrivals = navigation.as_ref().map(|nav| nav.arrivals.clone()).unwrap_or_default();
+        let receipts = navigation.as_ref().map(|nav| nav.receipts.clone()).unwrap_or_default();
+        let wash = crate::base::feedback::colors(appearance, crate::base::Tone::Success).surface.gpui();
         let muted = palette.muted.gpui();
         let row_count = self.rows.len();
         let rows = self.rows.clone();
@@ -499,6 +520,7 @@ impl Table {
                             .child(number.clone())
                             .into_any_element();
                         cell(&slots.cell, 0, Some(index), Role::Cell, number, content)
+                            .when(ruled, |cell| cell.h(row_height - rule_width))
                     });
                     let data_cells = rows[index].iter().enumerate().map(|(column, data)| {
                         cell(
@@ -509,11 +531,17 @@ impl Table {
                             data.label.clone(),
                             (data.content)(&row_appearance),
                         )
+                        .when_some(receipts.get(&(index, column)).copied(), |cell, strength| {
+                            cell.bg(wash.opacity(strength))
+                        })
+                        .when(ruled, |cell| cell.h(row_height - rule_width))
                     });
                     // The frame closes the last row, as the web's `last:border-b-0`.
                     let rule = (dividers != TableDividers::None && index + 1 < row_count)
                         .then_some(&slots.row);
+                    let last = ruled && rule.is_none();
                     row(("result", index).into(), offset + index + 1, rule)
+                        .when(last, |row| row.h(row_height - rule_width))
                         .bg(if striped && (offset + index) % 2 == 1 {
                             stripe
                         } else {
@@ -536,19 +564,24 @@ impl Table {
                 })
                 .collect()
         })
-        .flex_1()
+        // The list asks for all its rows, each one row high, as the web's table
+        // does; a shorter host shrinks it and the rows scroll.
+        .h(row_height * row_count as f32 - if ruled && row_count > 0 { rule_width } else { px(0.) })
         .min_h_0()
         .w_full()
         .when_some(self.scroll.as_ref(), |list, handle| {
             list.track_scroll(handle)
         });
+        let caption = (self.caption && !summary).then(|| {
+            slots.caption.apply(div(), appearance).child(self.label.clone())
+        });
         let content = div()
             .flex()
             .flex_col()
             .min_w(minimum_width)
-            .h_full()
             .min_h_0()
             .w_full()
+            .children(caption)
             .child(header)
             .child(body)
             .when(row_count == 0, |view| {
@@ -572,7 +605,8 @@ impl Table {
             .aria_label(self.label.clone())
             .aria_row_count(self.total + 1)
             .aria_column_count(column_count)
-            .flex_1()
+            // The frame hugs its rows, as the web's does; a host shorter than them
+            // shrinks it, and the rows scroll.
             .min_h_0()
             .min_w_0()
             .overflow_x_scroll()

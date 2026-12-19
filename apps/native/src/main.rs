@@ -244,10 +244,12 @@ impl Desktop {
             collapsed: Default::default(),
             sidebar_width: px(256.),
             request_fraction: 0.5,
+            // The DS rail at its default md size carries the width and tile (41 at
+            // Tiny, Tauri's rail); the width given here applies only to labelled tiles.
             rail: reddb_design_system_gpui::app::SidebarRail::new(
                 "areas",
                 "Red Request areas",
-                px(42.),
+                px(64.),
             ),
             sidebar_divider: cx.focus_handle(),
             request_divider: cx.focus_handle(),

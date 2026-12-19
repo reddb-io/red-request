@@ -11,7 +11,7 @@ use crate::{Appearance, Color, SeriesRole, TextRole, TypeRole as _};
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement, PathBuilder, Pixels, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, TextAlign, TextRun, Window,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, TextRun, Window,
     base::Toggle, canvas, div, font, point, prelude::FluentBuilder as _, px,
 };
 use std::rc::Rc;
@@ -315,7 +315,7 @@ impl RenderOnce for GaugeChart {
         let mono = a.mono_family();
         let plot = canvas(
             |_, _, _| (),
-            move |bounds, (), window, cx| {
+            move |bounds, (), window, _| {
                 let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
                 if w <= 0. || h <= 0. {
                     return;
@@ -349,11 +349,17 @@ impl RenderOnce for GaugeChart {
                             window.text_system().x_height(id, size) / 2.
                         }
                     };
-                    let origin = point(
-                        px(ox + t.x * k) - line.width() / 2.,
-                        px(oy + t.y * k) + lift - line.ascent,
-                    );
-                    let _ = line.paint(origin, line.ascent + line.descent, TextAlign::Left, None, window, cx);
+                    // SVG text: the baseline sits exactly on the point. Each shaped glyph is
+                    // painted at it, so no line box rounds the baseline, whichever text
+                    // layer renders (the patched one places a CSS line's baseline as Blink).
+                    let start = px(ox + t.x * k) - line.width() / 2.;
+                    let baseline = px(oy + t.y * k) + lift;
+                    for run in &line.runs {
+                        for glyph in &run.glyphs {
+                            let origin = point(start + glyph.position.x, baseline);
+                            let _ = window.paint_glyph(origin, run.font_id, glyph.id, size, t.color);
+                        }
+                    }
                 }
             },
         )

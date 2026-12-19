@@ -1,8 +1,15 @@
-//! The live data frame, rendered natively. It mirrors "Live data" in the
-//! /motion lab: one 260px column per motion level holding an EventLog (line
-//! layout) and a DataTable keyed by order, `inset-md` padded and `gap-md`
-//! apart. The script is the same as on the web: at 400ms two events and two
-//! rows arrive; capture ends at 2000ms.
+//! The live data frames, rendered natively. They mirror the /motion lab, one
+//! 260px column per motion level, `inset-md` padded and `gap-md` apart, with
+//! the web's script:
+//!
+//! - "Live data" (the default scene): an EventLog (line layout) and a
+//!   DataTable keyed by order; at 400ms two events and two rows arrive.
+//! - "Write receipt" (`MOTION_CAPTURE_SCENE=receipt`): a DataTable of jobs
+//!   keyed by id; at 400ms one job's state takes a new value.
+//! - "Field progress" (`MOTION_CAPTURE_SCENE=field`): a large determinate
+//!   field loader, "Backing up", at 20%; at 400ms it reads 80%.
+//!
+//! Capture ends at 2000ms.
 //!
 //! Environment: `MOTION_CAPTURE_OUT` (folder), `MOTION_CAPTURE_SCHEME`
 //! (`light` or `dark`), `MOTION_CAPTURE_DENSITY` (`tiny`, `compact`,
@@ -10,7 +17,7 @@
 //! column alone). Each frame is raw RGBA, with an index of sizes and times.
 use reddb_design_system_gpui::{
     Assets, Density, MotionLevel,
-    base::{Appearance, Scheme},
+    base::{Appearance, LoadingIndicator, LoadingIndicatorSize, LoadingIndicatorVariant, Scheme},
     data::{DataColumn, DataTable, EventLog, EventLogLayout, LogEvent},
     gpui::{
         self, AnyWindowHandle, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _,
@@ -39,8 +46,23 @@ fn rows(count: usize) -> Vec<Vec<SharedString>> {
     ROWS[..count].iter().map(|(id, region)| vec![SharedString::from(*id), SharedString::from(*region)]).collect()
 }
 
+fn jobs(written: bool) -> Vec<Vec<SharedString>> {
+    [("job-12", "done"), ("job-13", if written { "done" } else { "running" }), ("job-14", "queued")]
+        .iter()
+        .map(|(id, state)| vec![SharedString::from(*id), SharedString::from(*state)])
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scene {
+    Live,
+    Receipt,
+    Field,
+}
+
 struct Frame {
     base: Appearance,
+    scene: Scene,
     live: bool,
     levels: Vec<MotionLevel>,
     tables: Vec<DataTable>,
@@ -58,13 +80,19 @@ impl Render for Frame {
         self.base.canvas().size_full().flex().children(self.levels.iter().enumerate().map(|(index, level)| {
             let a = base.with_motion(*level);
             let key = level.key();
-            div()
-                .w(px(COLUMN))
-                .flex_shrink_0()
-                .p(spatial.inset_md())
-                .flex()
-                .flex_col()
-                .gap(spatial.gap_md())
+            let column = div().w(px(COLUMN)).flex_shrink_0().p(spatial.inset_md()).flex().flex_col().gap(spatial.gap_md());
+            if self.scene == Scene::Receipt {
+                return column.child(self.tables[index].render(&a, "No jobs", window, |_, _, _| {}));
+            }
+            if self.scene == Scene::Field {
+                return column.child(
+                    LoadingIndicator::new(&a, SharedString::from(format!("backup-{key}")), "Backing up")
+                        .variant(LoadingIndicatorVariant::Field)
+                        .size(LoadingIndicatorSize::Large)
+                        .value(if self.live { 0.8 } else { 0.2 }),
+                );
+            }
+            column
                 .child(
                     EventLog::new(&a, SharedString::from(format!("log-{key}")), "Requests", events.clone())
                         .layout(EventLogLayout::Line),
@@ -96,6 +124,12 @@ fn record_the_live_data_frame() {
         Some(level) => vec![MotionLevel::ALL[level]],
         None => MotionLevel::ALL.to_vec(),
     };
+    let scene = match std::env::var("MOTION_CAPTURE_SCENE").as_deref() {
+        Ok("receipt") => Scene::Receipt,
+        Ok("field") => Scene::Field,
+        _ => Scene::Live,
+    };
+    let receipt = scene == Scene::Receipt;
     let (width, height) = (COLUMN * levels.len() as f32, HEIGHT);
     gpui::application().with_assets(Assets).run(move |cx| {
         // Windows with animation effects off reads as reduced motion; record full motion.
@@ -117,18 +151,19 @@ fn record_the_live_data_frame() {
                     let tables = levels
                         .iter()
                         .map(|level| {
-                            DataTable::new(
-                                SharedString::from(format!("orders-{}", level.key())),
-                                "Orders",
-                                vec![DataColumn::new("Order").key("id"), DataColumn::new("Region").key("region")],
-                                rows(2),
-                                cx,
-                            )
-                            .unwrap()
-                            .with_row_key("id")
+                            let (id, label, columns, first) = if receipt {
+                                let columns = vec![DataColumn::new("Job").key("id"), DataColumn::new("State").key("state")];
+                                ("jobs", "Jobs", columns, jobs(false))
+                            } else {
+                                let columns = vec![DataColumn::new("Order").key("id"), DataColumn::new("Region").key("region")];
+                                ("orders", "Orders", columns, rows(2))
+                            };
+                            DataTable::new(SharedString::from(format!("{id}-{}", level.key())), label, columns, first, cx)
+                                .unwrap()
+                                .with_row_key("id")
                         })
                         .collect();
-                    let root = cx.new(|_| Frame { base: base.clone(), live: false, levels: levels.clone(), tables });
+                    let root = cx.new(|_| Frame { base: base.clone(), scene, live: false, levels: levels.clone(), tables });
                     frame = Some(root.clone());
                     root
                 },
@@ -153,8 +188,9 @@ fn record_the_live_data_frame() {
                     cx.update(|cx| {
                         frame.update(cx, |frame, cx| {
                             frame.live = true;
+                            let next = if frame.scene == Scene::Receipt { jobs(true) } else { rows(4) };
                             for table in &mut frame.tables {
-                                table.replace_rows(rows(4)).unwrap();
+                                table.replace_rows(next.clone()).unwrap();
                             }
                             cx.notify();
                         })

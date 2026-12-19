@@ -306,7 +306,7 @@ impl RenderOnce for Tabs {
             let (tab, motion) = super::motion::selection_motion(
                 tab, id.clone(), appearance, disabled, window, cx,
             );
-            let tab = nav_control_surface(tab, appearance, item.label.clone(), active, disabled, Some(motion), quiet, accent);
+            let tab = nav_control_surface(tab, appearance, item.label.clone(), active, disabled, Some(motion), quiet, accent, None);
             list = list.child(
                 slots
                     .trigger
@@ -549,7 +549,20 @@ pub(super) fn nav_control<
     selected: bool,
     disabled: bool,
 ) -> T {
-    nav_control_surface(control, appearance, label, selected, disabled, None, false, false)
+    nav_control_surface(control, appearance, label, selected, disabled, None, false, false, None)
+}
+
+/// A navigation control whose label is set in `weight`, as a web Button's is.
+pub(super) fn nav_control_weighted<
+    T: Styled + StatefulInteractiveElement + ParentElement + FluentBuilder,
+>(
+    control: T,
+    appearance: &Appearance,
+    label: SharedString,
+    disabled: bool,
+    weight: FontWeight,
+) -> T {
+    nav_control_surface(control, appearance, label, false, disabled, None, false, false, Some(weight))
 }
 
 fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + FluentBuilder>(
@@ -564,6 +577,8 @@ fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + 
     quiet: bool,
     // The active label in the red copy role (`Tabs` in a quiet region).
     accent: bool,
+    // The label's weight when it is not the selected/unselected pair's.
+    weight: Option<FontWeight>,
 ) -> T {
     let palette = appearance.palette();
     let active_ink = if accent {
@@ -603,11 +618,11 @@ fn nav_control_surface<T: Styled + StatefulInteractiveElement + ParentElement + 
         })
         .child(
             div()
-                .font_weight(if selected {
+                .font_weight(weight.unwrap_or(if selected {
                     FontWeight::MEDIUM
                 } else {
                     FontWeight::NORMAL
-                })
+                }))
                 .child(label),
         )
 }

@@ -1,5 +1,5 @@
 use crate::base::Pagination;
-use crate::base::motion::Arrivals;
+use crate::base::motion::{Arrivals, Receipts};
 use crate::table::{
     ColumnWidth, GridGesture, GridNavigation, GridPosition, NUMBER_WIDTH, RowHoverListener,
     TableDividers, min_cell_width,
@@ -206,6 +206,8 @@ pub struct DataTable {
     dividers: TableDividers,
     size: DataTableSize,
     summary: bool,
+    /// Keeps the caption for assistive technology alone, as the web's `captionHidden`.
+    caption_hidden: bool,
     bulk_bar_position: TableBulkBarPosition,
     table_actions: Vec<TableActionItem>,
     row_href: Option<Rc<dyn Fn(usize) -> Option<SharedString>>>,
@@ -223,6 +225,8 @@ pub struct DataTable {
     row_key: Option<usize>,
     /// Rows that joined the page since the last rebuild, entering on the settle spring.
     arrivals: Arrivals<SharedString>,
+    /// Cells that took a new value, by row key and source column: a write receipt.
+    receipts: Receipts<(SharedString, usize)>,
 }
 
 impl DataTable {
@@ -266,6 +270,7 @@ impl DataTable {
             dividers: TableDividers::Horizontal,
             size: DataTableSize::default(),
             summary: false,
+            caption_hidden: false,
             bulk_bar_position: TableBulkBarPosition::Inline,
             table_actions: Vec::new(),
             row_href: None,
@@ -280,6 +285,7 @@ impl DataTable {
             widths: RefCell::new(None),
             row_key: None,
             arrivals: Arrivals::default(),
+            receipts: Receipts::default(),
         };
         grid.rebuild();
         Ok(grid)
@@ -305,6 +311,14 @@ impl DataTable {
     pub fn size(mut self, size: DataTableSize) -> Self {
         self.size = size;
         self.table = self.table.size(size);
+        self
+    }
+
+    /// Keeps the caption for assistive technology alone, as the web's `captionHidden`,
+    /// when a heading or a pane beside the table already names it.
+    pub fn caption_hidden(mut self, hidden: bool) -> Self {
+        self.caption_hidden = hidden;
+        self.table = self.table.caption(!hidden);
         self
     }
 
@@ -477,11 +491,13 @@ impl DataTable {
 
     /// Names each row by this column's value, as the web `rowKey`, so rows added to
     /// the page are told apart from rows that stayed: they rise in on the motion
-    /// level's settle spring, one stagger step apart. Without it a row is its index.
+    /// level's settle spring, one stagger step apart, and a cell that takes a new
+    /// value shows a write receipt. Without it a row is its index.
     pub fn with_row_key(mut self, key: &str) -> Self {
         if let Some(column) = self.columns.iter().position(|column| column.key.as_str() == key) {
             self.row_key = Some(column);
             self.arrivals.reset();
+            self.receipts.reset();
             self.rebuild();
         }
         self
@@ -801,7 +817,25 @@ impl DataTable {
             .enumerate()
             .filter_map(|(index, &row)| arriving.get(&self.key_of(row)).map(|frame| (index, *frame)))
             .collect();
-        if !arrivals.is_empty() {
+        // A cell that took a new value holds the success wash, then fades it on
+        // the gentle spring, as the web's `data-cell-receipt`; calm clears it at once.
+        let washes = self.receipts.frames(a, Instant::now());
+        let receipts: HashMap<(usize, usize), f32> = if washes.is_empty() {
+            HashMap::new()
+        } else {
+            self.visible_rows
+                .iter()
+                .enumerate()
+                .flat_map(|(index, &row)| {
+                    let key = self.key_of(row);
+                    let washes = &washes;
+                    self.visible_columns.iter().enumerate().filter_map(move |(position, &column)| {
+                        washes.get(&(key.clone(), column)).map(|wash| ((index, position), *wash))
+                    })
+                })
+                .collect()
+        };
+        if !arrivals.is_empty() || !receipts.is_empty() {
             window.request_animation_frame();
         }
         let grid = self.table.render_grid(
@@ -831,6 +865,7 @@ impl DataTable {
                     grid_event(DataTableEvent(gesture), window, cx)
                 }),
                 arrivals: Rc::new(arrivals),
+                receipts: Rc::new(receipts),
             }),
             widths,
         );
@@ -849,7 +884,7 @@ impl DataTable {
         });
         div()
             .id((self.id.clone(), "paged"))
-            .size_full()
+            .w_full()
             .flex()
             .flex_col()
             .min_h_0()
@@ -1090,7 +1125,17 @@ impl DataTable {
         }
         self.visible_rows = Rc::new(visible_rows);
         let keys: Vec<SharedString> = self.visible_rows.iter().map(|&row| self.key_of(row)).collect();
-        self.arrivals.update(keys, Instant::now());
+        let now = Instant::now();
+        let cells: Vec<_> = self
+            .visible_rows
+            .iter()
+            .zip(&keys)
+            .flat_map(|(&row, key)| {
+                self.rows[row].iter().enumerate().map(move |(column, value)| ((key.clone(), column), value.clone()))
+            })
+            .collect();
+        self.arrivals.update(keys, now);
+        self.receipts.update(cells, now);
         if let Some(cursor) = &mut self.cursor {
             cursor.column = cursor
                 .column
@@ -1140,6 +1185,7 @@ impl DataTable {
             .dividers(self.dividers)
             .size(self.size)
             .summary(self.summary)
+            .caption(!self.caption_hidden)
             .end_aligned(
                 self.visible_columns
                     .iter()
@@ -1193,7 +1239,11 @@ mod arrival_tests {
         let text = platform::current_platform(true).text_system();
         let mut app = HeadlessAppContext::with_asset_source(text, std::sync::Arc::new(crate::Assets));
         app.update(|cx| {
-            let a = Appearance::initialize(cx, Scheme::Light).with_motion(MotionLevel::Tactile);
+            // Installing the Kit reads the host's reduced motion (Windows with
+            // animation effects off reads as reduced). Motion is what is under test.
+            let a = Appearance::initialize(cx, Scheme::Light);
+            cx.set_reduce_motion(false);
+            let a = a.for_app(cx).with_motion(MotionLevel::Tactile);
             let row = |id: &str, region: &str| vec![SharedString::from(id.to_owned()), region.to_owned().into()];
             let columns = || vec![DataColumn::new("ID").key("id"), DataColumn::new("Region").key("region")];
             let mut grid = DataTable::new("requests", "Requests", columns(), vec![row("1", "sao"), row("2", "fra")], cx)
@@ -1212,9 +1262,41 @@ mod arrival_tests {
             // A whole new result replaces the rows; it does not arrive.
             grid.replace_rows(vec![row("7", "sao"), row("8", "fra")]).unwrap();
             assert!(arriving(&grid).is_empty());
-            // Calm is simply there.
+            // Calm is simply there, and so is every row under the platform's reduced motion.
             grid.replace_rows(vec![row("7", "sao"), row("8", "fra"), row("9", "gru")]).unwrap();
+            assert_eq!(arriving(&grid), [SharedString::from("9")]);
             assert!(grid.arrivals.frames(&a.with_motion(MotionLevel::Calm), Instant::now()).is_empty());
+            cx.set_reduce_motion(true);
+            assert!(grid.arrivals.frames(&a.for_app(cx), Instant::now()).is_empty());
+        });
+    }
+
+    #[test]
+    fn a_cell_that_takes_a_new_value_gets_a_receipt_by_its_row_key() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, std::sync::Arc::new(crate::Assets));
+        app.update(|cx| {
+            // Installing the Kit reads the host's reduced motion (Windows with
+            // animation effects off reads as reduced). Motion is what is under test.
+            let a = Appearance::initialize(cx, Scheme::Light);
+            cx.set_reduce_motion(false);
+            let a = a.for_app(cx).with_motion(MotionLevel::Tactile);
+            let row = |id: &str, state: &str| vec![SharedString::from(id.to_owned()), state.to_owned().into()];
+            let columns = vec![DataColumn::new("Job").key("id"), DataColumn::new("State").key("state")];
+            let mut grid = DataTable::new("jobs", "Jobs", columns, vec![row("1", "queued"), row("2", "queued")], cx)
+                .unwrap()
+                .with_row_key("id");
+            let receipts = |grid: &DataTable| {
+                let mut cells: Vec<_> = grid.receipts.frames(&a, Instant::now()).into_keys().collect();
+                cells.sort();
+                cells
+            };
+            assert!(receipts(&grid).is_empty());
+            // Job 2 moved ahead and job 1 finished: only the changed cell is a write.
+            grid.replace_rows(vec![row("2", "queued"), row("1", "done")]).unwrap();
+            assert_eq!(receipts(&grid), [(SharedString::from("1"), 1)]);
+            // Calm holds the highlight too: it clears at once later, without motion.
+            assert!(!grid.receipts.frames(&a.with_motion(MotionLevel::Calm), Instant::now()).is_empty());
         });
     }
 }

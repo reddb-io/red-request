@@ -1,7 +1,8 @@
-use super::navigation::nav_control;
-use crate::{Appearance, IconName, TextRole, specs::disclosure as disclosure_spec};
+use super::navigation::nav_control_weighted;
+use crate::{Appearance, IconName, TextRole, TypeRole as _, specs::disclosure as disclosure_spec};
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window,
     base::{Button, Collapsible},
@@ -27,6 +28,8 @@ pub struct Disclosure {
     variant: Option<DisclosureVariant>,
     content: Option<AnyElement>,
     on_open_change: Option<OpenChange>,
+    /// Drawn inside another frame, such as a Callout's: see [`Disclosure::plain`].
+    plain: Option<Hsla>,
 }
 
 impl Disclosure {
@@ -46,7 +49,16 @@ impl Disclosure {
             variant: None,
             content: None,
             on_open_change: None,
+            plain: None,
         }
+    }
+
+    /// Drawn inside a frame that already has one, as the web Callout draws its
+    /// Disclosure: no border and no panel inset, the trigger flush with the text
+    /// beside it and set in the body role, bold, in `ink`.
+    pub(crate) fn plain(mut self, ink: Hsla) -> Self {
+        self.plain = Some(ink);
+        self
     }
 
     /// Supplies a controlled open value. Without it the button owns the open state.
@@ -104,22 +116,31 @@ impl RenderOnce for Disclosure {
         let variant = self.variant.unwrap_or(if appearance.quiet_defaults() { DisclosureVariant::Flush } else { DisclosureVariant::Framed });
         let slots = disclosure_spec::resolve(disclosure_spec::Props { variant });
         let flush = variant == DisclosureVariant::Flush;
+        let plain = self.plain;
+        let framed = !flush && plain.is_none();
         let ink = appearance.palette().ink.gpui();
         let icon = if open {
             IconName::ChevronUp
         } else {
             IconName::ChevronDown
         };
-        let trigger = nav_control(
+        // The web's trigger is a Button at size `sm`: the caption role at medium
+        // weight, the caption's glyph, and a flush header that keeps its row.
+        let trigger = nav_control_weighted(
             Button::new((self.id.clone(), "trigger"))
                 .accessibility_label(self.label.clone())
                 .aria_expanded(open)
                 .disabled(self.disabled),
             appearance,
             if flush { self.label.to_uppercase().into() } else { self.label.clone() },
-            false,
             self.disabled,
+            if plain.is_some() { FontWeight::BOLD } else { FontWeight::MEDIUM },
         )
+        .when(framed, |trigger| {
+            trigger
+                .px(appearance.spatial().inset_sm())
+                .type_role(appearance, TextRole::Caption)
+        })
         .when(flush, |trigger| {
             // A flush header changes only its ink under a pointer.
             slots
@@ -128,6 +149,17 @@ impl RenderOnce for Disclosure {
                 .rounded(px(0.))
                 .hover(move |style| style.text_color(ink))
         })
+        .h(if flush {
+            appearance.spatial().row_sm()
+        } else {
+            appearance.spatial().control_height_sm()
+        })
+        .when_some(plain, |trigger, ink| {
+            trigger
+                .px(px(0.))
+                .type_role(appearance, TextRole::Body)
+                .text_color(ink)
+        })
         .w_full()
         .justify_between()
         .gap(appearance.spatial().gap_md())
@@ -135,7 +167,7 @@ impl RenderOnce for Disclosure {
             div()
                 .flex_shrink_0()
                 .text_color(appearance.palette().muted.gpui())
-                .child(icon.render(appearance.text_size(appearance.label_role()))),
+                .child(icon.render(px(appearance.caption_glyph().size))),
         )
         .on_click(move |_, window, cx| {
             let next = local.as_ref().map_or(!open, |state| {
@@ -154,7 +186,7 @@ impl RenderOnce for Disclosure {
             .flex()
             .flex_col()
             .min_w_0()
-            .when(!flush, |root| {
+            .when(framed, |root| {
                 root.border_1().border_color(rule).rounded(appearance.radius())
             })
             .child(trigger)
@@ -168,7 +200,11 @@ impl RenderOnce for Disclosure {
                     .aria_label(self.label)
                     .min_w_0()
                     .flex_col()
-                    .when(!flush, |panel| panel.border_t_1().border_color(rule))
+                    .when(framed, |panel| panel.border_t_1().border_color(rule))
+                    // Inside a frame the body follows its title as a Callout's does.
+                    .when(plain.is_some(), |panel| {
+                        panel.p(px(0.)).pt(appearance.spatial().gap_sm())
+                    })
                     .children(self.content),
                 (self.id, "panel-reveal"),
                 appearance,

@@ -291,6 +291,7 @@ impl RenderOnce for Callout {
         };
         let content = if self.collapsible {
             Disclosure::new(a, self.id, title)
+                .plain(fg)
                 .when_some(self.open, |d, value| d.open(value))
                 .when_some(self.change, |d, change| {
                     d.on_open_change(move |v, w, cx| change(v, w, cx))
@@ -330,6 +331,10 @@ impl RenderOnce for Callout {
                     div()
                         .text_color(fg)
                         .font_weight(FontWeight::BOLD)
+                        // Beside a collapsible title, the mark centres on its trigger.
+                        .when(self.collapsible, |mark| {
+                            mark.min_h(s.control_height_sm()).flex().items_center()
+                        })
                         .child(icon),
                 )
             })

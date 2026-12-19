@@ -1,4 +1,7 @@
 use crate::base::roving::RovingFocus;
+use crate::specs::{sidebar_panel, sidebar_rail};
+pub use crate::specs::sidebar_panel::Size as SidebarPanelSize;
+pub use crate::specs::sidebar_rail::Size as SidebarRailSize;
 use crate::{Appearance, Density, TextRole, ThemeDirection};
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::{Icon, Sizable as _, tooltip::Tooltip};
@@ -76,6 +79,7 @@ pub struct SidebarRail {
     width: Pixels,
     tile_aspect: f32,
     labels: bool,
+    size: SidebarRailSize,
     focus: RovingFocus,
     scroll: ScrollHandle,
 }
@@ -88,6 +92,7 @@ impl SidebarRail {
             width,
             tile_aspect: 4.0 / 3.0,
             labels: false,
+            size: SidebarRailSize::Md,
             focus: RovingFocus::default(),
             scroll: ScrollHandle::new(),
         }
@@ -97,6 +102,13 @@ impl SidebarRail {
     /// Without labels the rail is as wide as its tiles and the tooltip carries the name.
     pub fn show_labels(mut self, labels: bool) -> Self {
         self.labels = labels;
+        self
+    }
+
+    /// The rail's width, tile and icon, relative to Density: `Xs`, `Sm`, `Md`
+    /// (the default) or `Lg`, as on the web. Labelled tiles keep their own geometry.
+    pub fn size(mut self, size: SidebarRailSize) -> Self {
+        self.size = size;
         self
     }
 
@@ -159,6 +171,21 @@ impl SidebarRail {
         let tiny = !labels;
         // Tiny folds a labelled rail to icons but keeps the labelled column.
         let collapsed = tiny && self.labels;
+        // An icon rail is drawn from its Spec: the rail's width, a square tile
+        // one control size above the rail's unit, centred, and the icon's box.
+        let plain = !self.labels;
+        let spec = sidebar_rail::resolve(sidebar_rail::Props {
+            size: self.size,
+            labelled: sidebar_rail::Labelled::False,
+        });
+        let plain_tile = spec.item.resolve_box(a).unwrap_or(s.control_height_lg());
+        // At its default size the icon steps down at Tiny, as the web theme draws it.
+        let plain_glyph = if a.density() == Density::Tiny && self.size == SidebarRailSize::Md {
+            s.icon_size_lg()
+        } else {
+            spec.glyph.resolve_box(a).unwrap_or(s.icon_size_xl())
+        };
+        let plain_width = spec.root.resolve_rail_width(a).unwrap_or(plain_tile + px(1.));
         let compact = a.density() == Density::Compact;
         let focus_color = a.workspace_colors().focus.gpui();
         let item_inset = if tiny || compact {
@@ -190,12 +217,10 @@ impl SidebarRail {
         let tiny_tile_h = s.control_height_lg();
         // Compact's square tile is two controls across, as on the web rail (about 64px wide).
         let compact_tile = s.control_height_md() * 2.;
-        // The same square the web rail draws: one tile across its column.
-        let square = (s.control_height_md() + s.inset_sm() * 2. - gutter).max(s.control_height_lg());
         let tile_width = if collapsed {
             tiny_tile_w
         } else if tiny {
-            square
+            plain_tile
         } else if compact {
             compact_tile
         } else {
@@ -204,7 +229,7 @@ impl SidebarRail {
         let tile_height = if collapsed {
             tiny_tile_h
         } else if tiny {
-            square
+            plain_tile
         } else if compact {
             compact_tile
         } else {
@@ -285,9 +310,11 @@ impl SidebarRail {
                         item.bg(p.selected.gpui()).child(
                             div()
                                 .absolute()
-                                .inset_s(px(0.), cx)
-                                .top(if tiny { px(2.) } else { item_inset })
-                                .bottom(if tiny { px(2.) } else { item_inset })
+                                // An icon tile's bar is the web's start border: on the
+                                // tile's outer edge, its whole height.
+                                .inset_s(if plain { -item_outline } else { px(0.) }, cx)
+                                .top(if plain { -item_outline } else if tiny { px(2.) } else { item_inset })
+                                .bottom(if plain { -item_outline } else if tiny { px(2.) } else { item_inset })
                                 .w(item_outline)
                                 .rounded_full()
                                 .bg(p.ink.gpui()),
@@ -297,10 +324,16 @@ impl SidebarRail {
                     .when_some(item.expanded, |el, expanded| el.aria_expanded(expanded))
                     .child(match item.face {
                         // Tiny draws the icon alone, half as tall as its square tile.
-                        Face::Icon(icon) if collapsed || a.density() == Density::Tiny => {
+                        Face::Icon(icon) if collapsed || (a.density() == Density::Tiny && !plain) => {
                             icon.with_size(s.icon_size_lg()).into_any_element()
                         }
-                        Face::Icon(icon) if tiny => icon.with_size(s.icon_size_xl()).into_any_element(),
+                        Face::Icon(icon) if plain => icon.with_size(plain_glyph).into_any_element(),
+                        Face::Initials(text) if plain => a
+                            .text(TextRole::Label)
+                            .line_height(plain_glyph)
+                            .text_color(if active { p.ink.gpui() } else { p.muted.gpui() })
+                            .child(text)
+                            .into_any_element(),
                         // A control's icon in the square Compact tile, clear of a corner count.
                         Face::Icon(icon) if compact && !tiny => {
                             icon.with_size(s.icon_size_md()).into_any_element()
@@ -375,6 +408,8 @@ impl SidebarRail {
             .min_h_0()
             .flex()
             .flex_col()
+            .items_center()
+            .when(plain, |el| el.py(s.gap_sm()))
             .gap(gap)
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
@@ -383,8 +418,17 @@ impl SidebarRail {
             div()
                 .flex()
                 .flex_col()
+                .when(plain, |el| el.w_full().items_center())
                 .gap(gap)
-                .child(div().w(tile_width).h(px(1.)).flex_none().bg(p.border.gpui()))
+                .child(
+                    div()
+                        // The web's Divider: a line with gap-sm above and below.
+                        .when(plain, |el| el.w_full().my(s.gap_sm()))
+                        .when(!plain, |el| el.w(tile_width))
+                        .h(px(1.))
+                        .flex_none()
+                        .bg(p.border.gpui()),
+                )
                 .children(footer.into_iter().map(&tile))
                 .into_any_element()
         });
@@ -393,13 +437,14 @@ impl SidebarRail {
             .test_support()
             .role(Role::Navigation)
             .aria_label(self.label.clone())
-            .w(tile_width + gutter)
+            .w(if plain { plain_width } else { tile_width + gutter })
             .h_full()
             .flex_none()
             .flex()
             .flex_col()
-            .gap(s.gap_md())
-            .px(item_inset)
+            .items_center()
+            .gap(if plain { s.gap_sm() } else { s.gap_md() })
+            .px(if plain { s.gap_sm() } else { item_inset })
             .py(edge)
             .bg(p.sunken.gpui())
             .border_e(px(1.), cx)
@@ -439,6 +484,8 @@ pub struct SidebarPanel {
     pub(super) id: ElementId,
     surface: Option<SidebarSurface>,
     pub(super) label: SharedString,
+    title_hidden: bool,
+    size: SidebarPanelSize,
     header: Option<AnyElement>,
     pub(super) controls: Option<AnyElement>,
     pub(super) body: AnyElement,
@@ -455,6 +502,8 @@ impl SidebarPanel {
         Self {
             id: id.into(),
             label: label.into(),
+            title_hidden: false,
+            size: SidebarPanelSize::Md,
             header: None,
             controls: None,
             body: body.into_any_element(),
@@ -480,6 +529,21 @@ impl SidebarPanel {
         self
     }
 
+    /// Insets and the heading's type, relative to Density: `Xs`, `Sm`, `Md`
+    /// (the default) or `Lg`, as on the web.
+    pub fn size(mut self, size: SidebarPanelSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Leaves the title out of the drawing when the controls lead the panel.
+    /// The region keeps its name.
+    pub fn title_hidden(mut self, hidden: bool) -> Self {
+        self.title_hidden = hidden;
+        self
+    }
+
+    /// Replaces the drawn heading with the caller's own header.
     pub fn header(mut self, content: impl IntoElement) -> Self {
         self.header = Some(content.into_any_element());
         self
@@ -520,9 +584,33 @@ impl SidebarPanel {
     /// A virtualized body can manage its own scrolling inside the bounded region
     /// when `.virtualized(true)` is set.
     pub fn render(self, a: &Appearance) -> AnyElement {
-        let body = div()
-            .id("sidebar-body")
-            .flex_1()
+        let spec = sidebar_panel::resolve(sidebar_panel::Props { size: self.size });
+        // The web's heading, unless the caller draws its own header or the controls lead.
+        let header = self.header.or_else(|| {
+            (!self.title_hidden).then(|| {
+                spec.header
+                    .apply(div(), a)
+                    .child(spec.title.apply(div(), a).block().child(self.label.clone()))
+                    .into_any_element()
+            })
+        });
+        let controls = self.controls.map(|controls| {
+            spec.controls
+                .apply(div(), a)
+                .when(self.title_hidden, |el| el.pt(a.spatial().inset_sm()))
+                .child(controls)
+        });
+        let footer = self.footer.map(|footer| {
+            spec.footer
+                .apply(div(), a)
+                .border_t_1()
+                .border_color(a.palette().border_muted().gpui())
+                .child(footer)
+        });
+        let body = spec
+            .body
+            .apply_styled(div().id("sidebar-body"), a)
+            .flex_col()
             .min_h_0()
             .when(self.virtualized, |el| el.overflow_hidden())
             .when(!self.virtualized, |el| el.overflow_y_scroll())
@@ -536,8 +624,10 @@ impl SidebarPanel {
             .aria_label(self.label)
             .size_full()
             .min_h_0()
+            .min_w_0()
             .flex()
             .flex_col()
+            .text_color(a.palette().ink.gpui())
             .bg(match self.surface.unwrap_or(if a.theme() == ThemeDirection::Application {
                 SidebarSurface::Base
             } else {
@@ -546,10 +636,10 @@ impl SidebarPanel {
                 SidebarSurface::Base => a.palette().canvas.gpui(),
                 SidebarSurface::Sunken => a.palette().sunken.gpui(),
             })
-            .children(self.header)
-            .children(self.controls)
+            .children(header)
+            .children(controls)
             .child(body)
-            .children(self.footer);
+            .children(footer);
         let slide_ms = a.motion_spec().slide_duration_ms;
         if slide_ms == 0 {
             panel.into_any_element()

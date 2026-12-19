@@ -43,6 +43,8 @@ pub struct LoadingIndicator {
     label_hidden: bool,
     size: LoadingIndicatorSize,
     variant: LoadingIndicatorVariant,
+    value: Option<f32>,
+    value_text: Option<SharedString>,
 }
 
 impl LoadingIndicator {
@@ -59,7 +61,26 @@ impl LoadingIndicator {
             label_hidden: false,
             size: LoadingIndicatorSize::default(),
             variant: LoadingIndicatorVariant::default(),
+            value: None,
+            value_text: None,
         }
+    }
+
+    /// With the `Field` variant, how much is done, 0 to 1, clamped: the field
+    /// fills with the brand red up to it and the indicator becomes a progress
+    /// bar. Each new value counts in on the motion level's settle time; calm
+    /// and reduced motion step to it. Without it the field loops as an
+    /// indeterminate wait. Other variants ignore it.
+    pub fn value(mut self, value: f32) -> Self {
+        self.value = Some(value);
+        self
+    }
+
+    /// With a `value`, the announced progress text, such as "42%" or "3 of 7
+    /// tables". Defaults to the rounded percentage.
+    pub fn value_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.value_text = Some(text.into());
+        self
     }
 
     /// Sets how the wait is drawn. Every shape keeps moving: calm runs it at a
@@ -313,8 +334,48 @@ fn field(a: &Appearance, size: gpui::Pixels, fill: gpui::Hsla, ink: gpui::Hsla) 
     frame.child(pour).child(outline).into_any_element()
 }
 
+/// How much is done, 0 to 1, as the web `fieldProgress`: a value that is not
+/// finite reads 0, and anything outside 0..1 is clamped.
+fn field_progress(value: f32) -> f32 {
+    if value.is_finite() { value.clamp(0., 1.) } else { 0. }
+}
+
+/// The default announced text, as the web `fieldValueText`: 0.42 reads "42%".
+fn field_value_text(progress: f32) -> String {
+    format!("{}%", (field_progress(progress) * 100.).round() as u8)
+}
+
+/// The share of the glyph box a bottom-anchored window covers so that
+/// `shown` of the field is red. The field spans 0..100 inside the
+/// `-4 -4 108 108` view box, as the web clips the path's own box.
+fn field_window(shown: f32) -> f32 {
+    (100. * field_progress(shown) + 4.) / 108.
+}
+
+/// A determinate `field`: the outline holds in the muted ink and the red
+/// fills from the bottom to `shown`. Nothing loops or pulses; the R is never
+/// drawn.
+fn field_progress_shape(size: gpui::Pixels, shown: f32, fill: gpui::Hsla, ink: gpui::Hsla) -> gpui::AnyElement {
+    let shape = |path: &'static str, color: gpui::Hsla| {
+        div().size(size).flex_shrink_0().child(Icon::default().path(path).with_size(size).text_color(color))
+    };
+    let pour = div()
+        .absolute()
+        .left_0()
+        .bottom_0()
+        .w(size)
+        .h(size * field_window(shown))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(shape("reddb/icons/reddb-field.svg", fill));
+    let outline = div().absolute().left_0().top_0().child(shape("reddb/icons/reddb-field-outline.svg", ink));
+    div().relative().size(size).flex_shrink_0().child(pour).child(outline).into_any_element()
+}
+
 impl RenderOnce for LoadingIndicator {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let appearance = &self.appearance.for_app(cx);
         let tokens = &appearance.system.tokens;
         let (index, role) = match self.size {
@@ -333,11 +394,26 @@ impl RenderOnce for LoadingIndicator {
             .measure_colors(appearance.scheme())
             .primary_text
             .unwrap_or(palette.primary);
-        div()
-            .id(self.id)
-            .test_support()
-            .role(Role::Status)
-            .aria_label(self.label.clone())
+        let progress = (self.variant == LoadingIndicatorVariant::Field)
+            .then_some(self.value)
+            .flatten()
+            .map(field_progress);
+        // The fill counts toward each new value and never shows more than is done.
+        let shown = progress.map(|target| {
+            let reading = super::motion::count_toward(self.id.clone(), f64::from(target), appearance, window, cx);
+            field_progress(reading as f32).min(target)
+        });
+        let root = div().id(self.id).test_support().aria_label(self.label.clone());
+        let root = match progress {
+            Some(progress) => root
+                .role(Role::ProgressIndicator)
+                .aria_min_numeric_value(0.)
+                .aria_max_numeric_value(100.)
+                .aria_numeric_value(f64::from((progress * 100.).round()))
+                .aria_value(self.value_text.clone().unwrap_or_else(|| field_value_text(progress).into())),
+            None => root.role(Role::Status),
+        };
+        root
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -349,9 +425,10 @@ impl RenderOnce for LoadingIndicator {
             .child(match self.variant {
                 LoadingIndicatorVariant::Spinner => spinner(appearance, px(glyph_size), color.gpui()),
                 LoadingIndicatorVariant::Orbit => orbit(appearance, px(glyph_size), color.gpui()),
-                LoadingIndicatorVariant::Field => {
-                    field(appearance, px(glyph_size), palette.primary.gpui(), palette.muted.gpui())
-                }
+                LoadingIndicatorVariant::Field => match shown {
+                    Some(shown) => field_progress_shape(px(glyph_size), shown, palette.primary.gpui(), palette.muted.gpui()),
+                    None => field(appearance, px(glyph_size), palette.primary.gpui(), palette.muted.gpui()),
+                },
                 variant => beats(appearance, variant, px(glyph_size), color.gpui()),
             })
             .children((!self.label_hidden).then_some(self.label))
@@ -360,7 +437,27 @@ impl RenderOnce for LoadingIndicator {
 
 #[cfg(test)]
 mod tests {
-    use super::{FIELD_START, field_pose};
+    use super::{FIELD_START, field_pose, field_progress, field_value_text, field_window};
+
+    #[test]
+    fn a_determinate_field_clamps_its_value_and_reads_it_as_a_percentage() {
+        assert_eq!(field_progress(-0.2), 0.);
+        assert_eq!(field_progress(1.7), 1.);
+        assert_eq!(field_progress(f32::NAN), 0.);
+        assert_eq!(field_value_text(0.424), "42%");
+        assert_eq!(field_value_text(2.), "100%");
+    }
+
+    #[test]
+    fn the_fill_window_reds_exactly_the_share_of_the_field_the_web_clips() {
+        // The field spans 0..100 in a -4..104 box: empty covers only the
+        // margin below it, full reaches the field's top edge.
+        assert!((field_window(0.) - 4. / 108.).abs() < 1e-6);
+        assert!((field_window(1.) - 104. / 108.).abs() < 1e-6);
+        // Half done: the window's top edge sits on the field's middle, 50.
+        let top = 104. - 108. * field_window(0.5);
+        assert!((top - 50.).abs() < 1e-4);
+    }
 
     #[test]
     fn the_field_loop_starts_and_ends_empty_and_rests_filled() {
