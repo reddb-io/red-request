@@ -119,13 +119,14 @@ pub struct Text {
     id: Option<ElementId>,
     content: SharedString,
     role: TextRole,
-    muted: Option<bool>,
+    ink: Option<TextInk>,
     tone: Option<TextTone>,
     medium: bool,
     style: StyleRefinement,
 }
 
-/// Text's ink, matching the web's `ink`: `Default` or `Muted`.
+/// Text's ink, matching the web's `ink`: `Default`, `Muted`, or `Hint` for a
+/// hint or a description, whose grey the [Plane](crate::Plane) picks.
 pub type TextInk = text::Ink;
 
 /// A status ink for copy, matching the web's Text `tone`: a [Tone], or
@@ -195,7 +196,7 @@ impl Text {
             id: None,
             content: content.into(),
             role: TextRole::Body,
-            muted: None,
+            ink: None,
             tone: None,
             medium: false,
             style: StyleRefinement::default(),
@@ -210,9 +211,10 @@ impl Text {
         self
     }
 
-    /// Sets the ink by its web name: `Default`, or `Muted` for secondary copy.
+    /// Sets the ink by its web name: `Default`, `Muted` for secondary copy, or
+    /// `Hint` for a hint or a description.
     pub fn ink(mut self, ink: TextInk) -> Self {
-        self.muted = Some(matches!(ink, TextInk::Muted));
+        self.ink = Some(ink);
         self
     }
 
@@ -227,7 +229,7 @@ impl Text {
     }
 
     pub fn muted(mut self, muted: bool) -> Self {
-        self.muted = Some(muted);
+        self.ink = Some(if muted { TextInk::Muted } else { TextInk::Default });
         self
     }
 
@@ -237,11 +239,11 @@ impl Text {
     }
 
     fn resolved_ink(&self) -> text::Ink {
-        if self.muted.unwrap_or(matches!(self.role, TextRole::Caption)) {
+        self.ink.unwrap_or(if matches!(self.role, TextRole::Caption) {
             text::Ink::Muted
         } else {
             text::Ink::Default
-        }
+        })
     }
 }
 
@@ -268,6 +270,7 @@ impl RenderOnce for Text {
             let palette = a.palette();
             a.text(self.role).text_color(match ink {
                 text::Ink::Muted => palette.muted.gpui(),
+                text::Ink::Hint => a.hint_ink(),
                 text::Ink::Default => palette.ink.gpui(),
             })
         }

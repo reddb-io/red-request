@@ -118,6 +118,10 @@ impl Appearance {
         self.paired_glyphs()[0]
     }
 
+    pub(crate) fn body_glyph(&self) -> GlyphSpacing {
+        self.paired_glyphs()[2]
+    }
+
     pub(crate) fn label_glyph(&self) -> GlyphSpacing {
         if self.filter_controls { self.caption_glyph() } else { self.paired_glyphs()[1] }
     }
@@ -413,16 +417,20 @@ impl RenderOnce for LoadingIndicator {
                 .aria_value(self.value_text.clone().unwrap_or_else(|| field_value_text(progress).into())),
             None => root.role(Role::Status),
         };
+        // The web root is `inline-flex items-center justify-center`: given more
+        // room than it needs, such as stretched in a column, it centres the
+        // glyph and the label.
         root
             .flex()
             .flex_shrink_0()
             .items_center()
+            .justify_center()
             .gap(px(gap))
             .font_family(appearance.sans_family())
             .type_role_tight(appearance, role)
             .font_weight(FontWeight::NORMAL)
             .text_color(palette.muted.gpui())
-            .child(match self.variant {
+            .child(div().id("loading-indicator-glyph").test_support().flex_shrink_0().child(match self.variant {
                 LoadingIndicatorVariant::Spinner => spinner(appearance, px(glyph_size), color.gpui()),
                 LoadingIndicatorVariant::Orbit => orbit(appearance, px(glyph_size), color.gpui()),
                 LoadingIndicatorVariant::Field => match shown {
@@ -430,7 +438,7 @@ impl RenderOnce for LoadingIndicator {
                     None => field(appearance, px(glyph_size), palette.primary.gpui(), palette.muted.gpui()),
                 },
                 variant => beats(appearance, variant, px(glyph_size), color.gpui()),
-            })
+            }))
             .children((!self.label_hidden).then_some(self.label))
     }
 }
@@ -492,5 +500,101 @@ mod tests {
             assert!(early.drawn > 0. && early.drawn < 1.);
             assert_eq!(field_pose(0.4, steady).drawn, 1.);
         }
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::LoadingIndicator;
+    use crate::{
+        Appearance, Scheme,
+        base::{Card, CollectionFeedback, CollectionState},
+    };
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, HeadlessAppContext, InteractiveElement as _, IntoElement,
+        ParentElement as _, Render, Styled as _, TestSupportExt as _, Window, WindowBounds,
+        WindowOptions, div, open_window, platform, point, px, size, test::TestWindowExt as _,
+    };
+    use std::sync::Arc;
+
+    struct Frame {
+        appearance: Appearance,
+    }
+
+    impl Render for Frame {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let a = &self.appearance;
+            let frame = |id: &'static str| div().id(id).test_support().w(px(300.));
+            a.canvas()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                // Stretched across a column, as a web flex column stretches it.
+                .child(
+                    frame("stretch")
+                        .flex()
+                        .flex_col()
+                        .child(LoadingIndicator::new(a, "stretched", "Loading").label_hidden(true)),
+                )
+                // The web Card body is a block, so its inline busy status keeps the start.
+                .child(
+                    frame("card-frame").child(
+                        Card::new(a)
+                            .id("card")
+                            .busy(true)
+                            .busy_label_hidden(true)
+                            .child(div().id("card-text").test_support().child("Replicas")),
+                    ),
+                )
+                // Above a list the web status is inline, at the start.
+                .child(frame("feed-frame").child(CollectionFeedback::new("feed", CollectionState::Refreshing).body(
+                    a,
+                    1,
+                    "No items",
+                    div().child("Item"),
+                )))
+        }
+    }
+
+    fn centre(bounds: Bounds<gpui_kit::Pixels>) -> f32 {
+        f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.
+    }
+
+    #[test]
+    fn a_stretched_indicator_centres_its_glyph_as_the_web_one_does_and_a_card_or_list_status_keeps_the_start() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let handle = app.update(|cx| {
+            let appearance = Appearance::initialize(cx, Scheme::Light);
+            open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(600.), px(600.)),
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| Frame { appearance }),
+            )
+            .unwrap()
+            .0
+        });
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let stretch = window.find("stretch").bounds();
+            let glyph = window.within("stretch").find("loading-indicator-glyph").bounds();
+            assert!((centre(glyph) - centre(stretch)).abs() < 0.5, "{glyph:?} in {stretch:?}");
+            let text = window.find("card-text").bounds();
+            let glyph = window.within("card-frame").find("loading-indicator-glyph").bounds();
+            assert!((glyph.origin.x - text.origin.x).abs() < px(0.5), "{glyph:?} beside {text:?}");
+            let feed = window.find("feed-frame").bounds();
+            let glyph = window.within("feed-frame").find("loading-indicator-glyph").bounds();
+            assert!((glyph.origin.x - feed.origin.x).abs() < px(0.5), "{glyph:?} in {feed:?}");
+        })
+        .unwrap();
     }
 }

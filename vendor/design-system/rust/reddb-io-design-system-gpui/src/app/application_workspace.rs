@@ -301,6 +301,11 @@ impl WorkspaceFrame<'_> {
     }
 
     fn finish(self, tabs: Option<AnyElement>, content: AnyElement) -> AnyElement {
+        // A hint in the workspace reads the page's plane.
+        crate::on_plane(crate::Plane::Canvas, self.finish_on_plane(tabs, content)).into_any_element()
+    }
+
+    fn finish_on_plane(self, tabs: Option<AnyElement>, content: AnyElement) -> AnyElement {
         let workspace = self.workspace;
         let group = |role| {
             if workspace.landmarks {

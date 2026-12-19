@@ -6,7 +6,7 @@
 
 #![allow(dead_code)]
 
-use crate::{Appearance, TextRole, TypeRole as _};
+use crate::{Appearance, LetterSpacing, TextRole, TypeRole as _};
 use gpui_kit::{AnyElement, Div, ElementId, FontFeatures, FontWeight, IntoElement as _, Pixels, Styled, px, transparent_black};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecDirection { Column, Row }
@@ -17,16 +17,30 @@ use gpui_kit::{AnyElement, Div, ElementId, FontFeatures, FontWeight, IntoElement
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecMinHeight { Zero, Control3xs, Control2xs, ControlXs, ControlSm, ControlMd, ControlLg, ControlXl, Control2xl, TableRow, RowCode, Row2xs, RowXs, RowSm, RowMd, TargetMin }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecMinWidth { Zero, TargetMin }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecThickness { GapSm, GapMd }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecBox { IconSm, IconMd, IconLg, IconXl, Glyph, GlyphCaption, ControlXs, ControlSm, ControlMd, ControlLg, ControlXl }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecBox { IconSm, IconMd, IconLg, IconXl, Glyph, GlyphCaption, ControlXs, ControlSm, ControlMd, ControlLg, ControlXl, RailTileXs, RailTileSm, RailTileMd, RailTileLg }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecRailWidth { Xs, Sm, Md, Lg }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecRadius { None, Sm, Md, Lg, Full }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecSurface { Transparent, Base, Raised, Sunken, Overlay, Primary, Muted, Subtle }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecSurface { Transparent, Base, Raised, Sunken, Overlay, Primary, Muted, Subtle, Selected }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecBorder { None, Muted, ControlEdge, ControlEdgeSubtle, Primary, Transparent, Divider, Edge, EdgeDivider, DividerFaint }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecText { Foreground, InkMuted, InkSubtle, OnPrimary, OnFeedback }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecText { Foreground, InkMuted, InkSubtle, InkHint, OnPrimary, OnFeedback, Primary }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecTypeRole { Caption, Label, Body, Code, Heading, Title, Eyebrow, Display }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecWeight { Regular, Medium, Semibold, Bold }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecFamily { Sans, Code }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecNumeric { Tabular }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecTracking { Normal, Tight, Tighter, Wide }
+
+impl SpecTracking {
+    /// The Brand letter spacing this names.
+    pub fn letter_spacing(self) -> LetterSpacing {
+        match self {
+            SpecTracking::Normal => LetterSpacing::Normal,
+            SpecTracking::Tight => LetterSpacing::Tight,
+            SpecTracking::Tighter => LetterSpacing::Tighter,
+            SpecTracking::Wide => LetterSpacing::Wide,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecTextAlign { Start, Center, End }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecOverflow { Visible, Hidden, Auto }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub enum SpecMotion { None, Tactile, HoverLift, SurfacePop, SlideReveal }
@@ -63,6 +77,8 @@ pub struct SpecSlot {
     pub weight: Option<SpecWeight>,
     pub family: Option<SpecFamily>,
     pub numeric: Option<SpecNumeric>,
+    /// The letter spacing: a tracked face of the sans, as GPUI carries tracking in the family.
+    pub tracking: Option<SpecTracking>,
     pub text_align: Option<SpecTextAlign>,
     pub overflow: Option<SpecOverflow>,
     pub truncate: Option<bool>,
@@ -144,6 +160,11 @@ impl SpecSlot {
             SpecBox::ControlMd => s.control_height_md(),
             SpecBox::ControlLg => s.control_height_lg(),
             SpecBox::ControlXl => s.control_height_xl(),
+            // The rail's own width, without its edge, less a gap-md each side.
+            SpecBox::RailTileXs => Self::rail_inner(s.control_height_xs(), a) - s.gap_md() * 2.,
+            SpecBox::RailTileSm => Self::rail_inner(s.control_height_sm(), a) - s.gap_md() * 2.,
+            SpecBox::RailTileMd => Self::rail_inner(s.control_height_md(), a) - s.gap_md() * 2.,
+            SpecBox::RailTileLg => Self::rail_inner(s.control_height_lg(), a) - s.gap_md() * 2.,
         })
     }
 
@@ -158,8 +179,15 @@ impl SpecSlot {
                 SpecRailWidth::Md => s.control_height_md(),
                 SpecRailWidth::Lg => s.control_height_lg(),
             };
-            (unit + s.inset_sm() * 2.).max(s.target_min() + s.gap_sm() * 2.) + px(1.)
+            Self::rail_inner(unit, a) + px(1.)
         })
+    }
+
+    /// An icon rail's width inside its edge: one control with an inset each side,
+    /// never narrower than a touch target with its gutters.
+    fn rail_inner(unit: Pixels, a: &Appearance) -> Pixels {
+        let s = a.spatial();
+        (unit + s.inset_sm() * 2.).max(s.target_min() + s.gap_sm() * 2.)
     }
 
     fn resolve_padding(p: SpecPadding, a: &Appearance) -> Pixels {
@@ -251,11 +279,12 @@ impl SpecSlot {
                 SpecSurface::Base => el.bg(p.canvas.gpui()),
                 SpecSurface::Raised => el.bg(p.raised.gpui()),
                 SpecSurface::Sunken => el.bg(p.sunken.gpui()),
-                SpecSurface::Overlay => el.bg(p.raised.gpui()),
+                SpecSurface::Overlay => el.bg(p.overlay().gpui()),
                 SpecSurface::Primary => el.bg(p.primary.gpui()),
                 // The web's `bg-muted` and `bg-state-subtle`, from the Theme's own roles.
                 SpecSurface::Muted => el.bg(p.border_muted().gpui()),
                 SpecSurface::Subtle => el.bg(p.state_subtle().gpui()),
+                SpecSurface::Selected => el.bg(p.selected.gpui()),
             };
         }
         if let Some(border) = self.border {
@@ -279,8 +308,10 @@ impl SpecSlot {
                 SpecText::Foreground => el.text_color(p.ink.gpui()),
                 SpecText::InkMuted => el.text_color(p.muted.gpui()),
                 SpecText::InkSubtle => el.text_color(p.ink_subtle().gpui()),
+                SpecText::InkHint => el.text_color(a.hint_ink()),
                 SpecText::OnPrimary => el.text_color(p.on_primary.gpui()),
                 SpecText::OnFeedback => el.text_color(p.on_primary.gpui()),
+                SpecText::Primary => el.text_color(p.primary.gpui()),
             };
         }
         let role = self.type_role.map(|role| match role {
@@ -312,6 +343,12 @@ impl SpecSlot {
                 (SpecFamily::Sans, Some(r)) => a.text_family(r),
                 (SpecFamily::Code, _) => a.mono_family(),
             });
+        }
+        // A sans text's tracking, as the web's `tracking-*`: code keeps its own spacing.
+        let code = self.family == Some(SpecFamily::Code)
+            || (self.family.is_none() && matches!(role, Some(TextRole::Code | TextRole::Tag)));
+        if let (Some(tracking), false) = (self.tracking, code) {
+            el = el.font_family(a.tracked_sans_family(tracking.letter_spacing()));
         }
         if self.numeric == Some(SpecNumeric::Tabular) {
             el = el.font_features(FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1), ("lnum".into(), 1)])));
@@ -474,6 +511,74 @@ pub mod list_row {
     }
 }
 
+pub mod node_badge {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct Slots {
+        pub dot: SpecSlot,
+        pub name: SpecSlot,
+        pub root: SpecSlot,
+        pub status: SpecSlot,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub enum Labelled {
+        False,
+        #[default]
+        True,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub enum Status {
+        Degraded,
+        Offline,
+        Online,
+        #[default]
+        Unknown,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct Props {
+        pub labelled: Labelled,
+        pub status: Status,
+    }
+
+    pub fn resolve(props: Props) -> Slots {
+        let mut slots = Slots::default();
+        slots.dot.shrink = Some(false);
+        slots.dot.radius = Some(SpecRadius::Full);
+        slots.name.text = Some(SpecText::Foreground);
+        slots.name.family = Some(SpecFamily::Code);
+        slots.root.direction = Some(SpecDirection::Row);
+        slots.root.align = Some(SpecAlign::Center);
+        slots.root.gap = Some(SpecGap::Md);
+        slots.root.radius = Some(SpecRadius::Full);
+        slots.root.border = Some(SpecBorder::Muted);
+        slots.root.type_role = Some(SpecTypeRole::Caption);
+        match props.labelled {
+            Labelled::False => {
+            }
+            Labelled::True => {
+                slots.status.text = Some(SpecText::InkMuted);
+            }
+        }
+        match props.status {
+            Status::Degraded => {
+            }
+            Status::Offline => {
+            }
+            Status::Online => {
+            }
+            Status::Unknown => {
+                slots.dot.surface = Some(SpecSurface::Transparent);
+                slots.dot.border = Some(SpecBorder::ControlEdge);
+            }
+        }
+        slots
+    }
+}
+
 pub mod page_frame {
     use super::*;
 
@@ -599,8 +704,10 @@ pub mod sidebar_panel {
     pub struct Slots {
         pub body: SpecSlot,
         pub controls: SpecSlot,
+        pub eyebrow: SpecSlot,
         pub footer: SpecSlot,
         pub header: SpecSlot,
+        pub lead: SpecSlot,
         pub root: SpecSlot,
         pub title: SpecSlot,
         pub toolbar: SpecSlot,
@@ -627,6 +734,9 @@ pub mod sidebar_panel {
         slots.controls.direction = Some(SpecDirection::Column);
         slots.controls.gap = Some(SpecGap::Md);
         slots.controls.shrink = Some(false);
+        slots.eyebrow.min_width = Some(SpecMinWidth::Zero);
+        slots.eyebrow.text = Some(SpecText::InkSubtle);
+        slots.eyebrow.type_role = Some(SpecTypeRole::Eyebrow);
         slots.footer.direction = Some(SpecDirection::Column);
         slots.footer.gap = Some(SpecGap::Md);
         slots.footer.shrink = Some(false);
@@ -637,6 +747,8 @@ pub mod sidebar_panel {
         slots.header.gap = Some(SpecGap::Md);
         slots.header.min_width = Some(SpecMinWidth::Zero);
         slots.header.shrink = Some(false);
+        slots.lead.direction = Some(SpecDirection::Column);
+        slots.lead.min_width = Some(SpecMinWidth::Zero);
         slots.root.direction = Some(SpecDirection::Column);
         slots.root.min_width = Some(SpecMinWidth::Zero);
         slots.root.text = Some(SpecText::Foreground);
@@ -712,12 +824,20 @@ pub mod sidebar_rail {
 
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     pub struct Slots {
+        pub current: SpecSlot,
         pub glyph: SpecSlot,
         pub item: SpecSlot,
         pub label: SpecSlot,
         pub list: SpecSlot,
         pub region: SpecSlot,
         pub root: SpecSlot,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub enum Indicator {
+        #[default]
+        Bar,
+        Tint,
     }
 
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -738,12 +858,15 @@ pub mod sidebar_rail {
 
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     pub struct Props {
+        pub indicator: Indicator,
         pub labelled: Labelled,
         pub size: Size,
     }
 
     pub fn resolve(props: Props) -> Slots {
         let mut slots = Slots::default();
+        slots.current.surface = Some(SpecSurface::Selected);
+        slots.current.text = Some(SpecText::Foreground);
         slots.glyph.square = Some(SpecBox::IconXl);
         slots.item.align = Some(SpecAlign::Center);
         slots.item.justify = Some(SpecJustify::Center);
@@ -772,6 +895,14 @@ pub mod sidebar_rail {
         slots.root.shrink = Some(false);
         slots.root.surface = Some(SpecSurface::Sunken);
         slots.root.text = Some(SpecText::Foreground);
+        match props.indicator {
+            Indicator::Bar => {
+            }
+            Indicator::Tint => {
+                slots.current.surface = Some(SpecSurface::Raised);
+                slots.current.text = Some(SpecText::Primary);
+            }
+        }
         match props.labelled {
             Labelled::False => {
             }
@@ -812,6 +943,18 @@ pub mod sidebar_rail {
         }
         if props.labelled == Labelled::False && props.size == Size::Lg {
             slots.item.square = Some(SpecBox::ControlXl);
+        }
+        if props.indicator == Indicator::Tint && props.labelled == Labelled::False && props.size == Size::Xs {
+            slots.item.square = Some(SpecBox::RailTileXs);
+        }
+        if props.indicator == Indicator::Tint && props.labelled == Labelled::False && props.size == Size::Sm {
+            slots.item.square = Some(SpecBox::RailTileSm);
+        }
+        if props.indicator == Indicator::Tint && props.labelled == Labelled::False && props.size == Size::Md {
+            slots.item.square = Some(SpecBox::RailTileMd);
+        }
+        if props.indicator == Indicator::Tint && props.labelled == Labelled::False && props.size == Size::Lg {
+            slots.item.square = Some(SpecBox::RailTileLg);
         }
         slots
     }
@@ -1710,8 +1853,9 @@ pub mod field {
 
     pub fn resolve(_props: Props) -> Slots {
         let mut slots = Slots::default();
-        slots.help.text = Some(SpecText::InkMuted);
-        slots.help.type_role = Some(SpecTypeRole::Caption);
+        slots.help.text = Some(SpecText::InkHint);
+        slots.help.type_role = Some(SpecTypeRole::Label);
+        slots.help.weight = Some(SpecWeight::Regular);
         slots.label.text = Some(SpecText::Foreground);
         slots.label.type_role = Some(SpecTypeRole::Label);
         slots.label.weight = Some(SpecWeight::Medium);
@@ -2030,6 +2174,26 @@ pub mod notification {
         slots.title.text = Some(SpecText::Foreground);
         slots.title.type_role = Some(SpecTypeRole::Body);
         slots.title.weight = Some(SpecWeight::Medium);
+        slots
+    }
+}
+
+pub mod number_ticker {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct Slots {
+        pub root: SpecSlot,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct Props {
+    }
+
+    pub fn resolve(_props: Props) -> Slots {
+        let mut slots = Slots::default();
+        slots.root.family = Some(SpecFamily::Code);
+        slots.root.numeric = Some(SpecNumeric::Tabular);
         slots
     }
 }
@@ -2523,6 +2687,7 @@ pub mod text {
     pub enum Ink {
         #[default]
         Default,
+        Hint,
         Muted,
     }
 
@@ -2546,6 +2711,9 @@ pub mod text {
         match props.ink {
             Ink::Default => {
                 slots.root.text = Some(SpecText::Foreground);
+            }
+            Ink::Hint => {
+                slots.root.text = Some(SpecText::InkHint);
             }
             Ink::Muted => {
                 slots.root.text = Some(SpecText::InkMuted);
@@ -2946,6 +3114,7 @@ pub mod data_table {
         slots.head.text = Some(SpecText::InkMuted);
         slots.head.type_role = Some(SpecTypeRole::Caption);
         slots.head.weight = Some(SpecWeight::Medium);
+        slots.head.tracking = Some(SpecTracking::Wide);
         slots.header.surface = Some(SpecSurface::Sunken);
         slots.header.text = Some(SpecText::InkMuted);
         slots.row.border = Some(SpecBorder::DividerFaint);
@@ -2981,6 +3150,7 @@ pub mod data_table {
                 slots.frame.radius = Some(SpecRadius::None);
                 slots.frame.border = Some(SpecBorder::EdgeDivider);
                 slots.header.surface = Some(SpecSurface::Transparent);
+                slots.head.tracking = Some(SpecTracking::Normal);
             }
         }
         slots
@@ -4538,6 +4708,68 @@ pub mod stat_band {
         if props.layout == Layout::Grid && props.size == Size::Lg {
             slots.item.padding = Some(SpecPadding::Lg);
             slots.metric.type_role = Some(SpecTypeRole::Title);
+        }
+        slots
+    }
+}
+
+pub mod tier {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct Slots {
+        pub action: SpecSlot,
+        pub eyebrow: SpecSlot,
+        pub features: SpecSlot,
+        pub footnote: SpecSlot,
+        pub heading: SpecSlot,
+        pub name: SpecSlot,
+        pub price: SpecSlot,
+        pub root: SpecSlot,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub enum Featured {
+        #[default]
+        False,
+        True,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct Props {
+        pub featured: Featured,
+    }
+
+    pub fn resolve(props: Props) -> Slots {
+        let mut slots = Slots::default();
+        slots.action.direction = Some(SpecDirection::Column);
+        slots.eyebrow.type_role = Some(SpecTypeRole::Eyebrow);
+        slots.features.direction = Some(SpecDirection::Column);
+        slots.features.gap = Some(SpecGap::Sm);
+        slots.features.grow = Some(true);
+        slots.features.text = Some(SpecText::Foreground);
+        slots.features.type_role = Some(SpecTypeRole::Body);
+        slots.footnote.text = Some(SpecText::InkMuted);
+        slots.footnote.type_role = Some(SpecTypeRole::Caption);
+        slots.heading.direction = Some(SpecDirection::Column);
+        slots.heading.gap = Some(SpecGap::Sm);
+        slots.name.type_role = Some(SpecTypeRole::Heading);
+        slots.price.text = Some(SpecText::Foreground);
+        slots.price.type_role = Some(SpecTypeRole::Title);
+        slots.root.direction = Some(SpecDirection::Column);
+        slots.root.gap = Some(SpecGap::LayoutSm);
+        slots.root.padding = Some(SpecPadding::Lg);
+        slots.root.min_width = Some(SpecMinWidth::Zero);
+        slots.root.height_full = Some(true);
+        slots.root.radius = Some(SpecRadius::Lg);
+        slots.root.border = Some(SpecBorder::Muted);
+        slots.root.text = Some(SpecText::Foreground);
+        match props.featured {
+            Featured::False => {
+            }
+            Featured::True => {
+                slots.root.border = Some(SpecBorder::Primary);
+            }
         }
         slots
     }

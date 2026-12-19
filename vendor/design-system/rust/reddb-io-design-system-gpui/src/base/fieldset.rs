@@ -1,6 +1,7 @@
 use crate::{Appearance, TextRole, specs::fieldset as fieldset_spec};
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, component::group_box::GroupBox, div, prelude::FluentBuilder as _,
 };
@@ -134,14 +135,16 @@ impl RenderOnce for Fieldset {
                 self.controls
                     .map_or_else(Vec::new, |controls| controls(context)),
             )
+            // Field's help: the label's size in the regular weight, in the hint's ink.
             .children(self.help.map(|help| {
                 appearance
-                    .text(TextRole::Caption)
+                    .text(appearance.label_role())
+                    .font_weight(FontWeight::NORMAL)
                     .id((self.id.clone(), "help"))
                     .test_support()
                     .role(Role::Label)
                     .aria_label(help.clone())
-                    .text_color(palette.muted.gpui())
+                    .text_color(appearance.hint_ink())
                     .child(help)
             }))
             .children(self.error.map(|error| {

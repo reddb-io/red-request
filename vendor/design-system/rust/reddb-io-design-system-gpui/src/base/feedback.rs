@@ -98,7 +98,15 @@ impl Alert {
 }
 
 impl RenderOnce for Alert {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // A hint inside reads this surface's plane.
+        let plane = crate::Plane::Tinted;
+        crate::on_plane(plane, self.render_on_plane(window, cx))
+    }
+}
+
+impl Alert {
+    fn render_on_plane(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let appearance = &self.appearance;
         let colors = colors(appearance, self.tone);
         let border = if matches!(self.tone, Tone::Neutral) {

@@ -1,10 +1,10 @@
 use super::{Button, ButtonVariant, EmptyState, LoadingIndicator, Tone, feedback, typography::Text};
 use crate::{Appearance, ControlSize, IconName, TextRole, TypeRole as _, specs::{code_block as code_block_spec, icon as icon_spec}};
 use gpui_kit::{
-    AnyElement, App, ElementId, FontWeight, HighlightStyle, Image as GpuiImage, InteractiveElement as _,
+    AnyElement, App, ElementId, Font, FontWeight, HighlightStyle, Image as GpuiImage, InteractiveElement as _,
     IntoElement, ObjectFit, ParentElement, Pixels, RenderOnce, Role, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, TestSupportExt as _,
-    UnderlineStyle, UniformListScrollHandle, Window, div, img, px,
+    TextRun, UnderlineStyle, UniformListScrollHandle, Window, div, font, img, prelude::FluentBuilder as _, px,
 };
 use std::sync::Arc;
 
@@ -1070,12 +1070,63 @@ pub enum TableSize {
     Md,
 }
 
-/// Base semantic content table matching Web `kits/base/src/Table.svelte`.
+/// A Table's dividers, matching Web `dividers`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TableDividers {
+    /// No lines: rows stand 2px apart, each with rounded ends.
+    None,
+    /// A muted line between rows (default).
+    #[default]
+    Horizontal,
+    /// Lines between rows and between columns.
+    Grid,
+}
+
+/// One Table cell: the caller's text, or an element (a Button, a Link) with the
+/// width its content needs. GPUI shares the columns before it lays an element
+/// out, so an element cell names its max-content width, as the web's automatic
+/// table layout reads it.
+pub enum TableEntry {
+    Text(SharedString),
+    Element { element: AnyElement, width: Pixels },
+}
+
+impl TableEntry {
+    /// An element cell whose content is `width` wide at its max-content.
+    pub fn element(element: impl IntoElement, width: Pixels) -> Self {
+        Self::Element { element: element.into_any_element(), width }
+    }
+}
+
+impl From<SharedString> for TableEntry {
+    fn from(text: SharedString) -> Self {
+        Self::Text(text)
+    }
+}
+
+impl From<&'static str> for TableEntry {
+    fn from(text: &'static str) -> Self {
+        Self::Text(text.into())
+    }
+}
+
+impl From<String> for TableEntry {
+    fn from(text: String) -> Self {
+        Self::Text(text.into())
+    }
+}
+
+/// Base semantic content table matching Web `kits/base/src/Table.svelte`: a caption
+/// over the table, a sunken header strip of uppercase column heads, and body rows
+/// with muted horizontal dividers, a row-header column, and the hover fill.
 #[derive(IntoElement)]
 pub struct Table {
     appearance: Appearance,
+    caption: Option<SharedString>,
     headers: Vec<SharedString>,
-    rows: Vec<Vec<SharedString>>,
+    rows: Vec<Vec<TableEntry>>,
+    row_header: Option<usize>,
+    dividers: TableDividers,
     striped: bool,
     size: TableSize,
 }
@@ -1088,11 +1139,39 @@ impl Table {
     ) -> Self {
         Self {
             appearance: appearance.clone(),
+            caption: None,
             headers: headers.into_iter().map(Into::into).collect(),
-            rows,
+            rows: rows.into_iter().map(|row| row.into_iter().map(TableEntry::Text).collect()).collect(),
+            row_header: Some(0),
+            dividers: TableDividers::Horizontal,
             striped: false,
             size: TableSize::Md,
         }
+    }
+
+    /// The table's visible name, above it, matching Web `caption`.
+    pub fn caption(mut self, caption: impl Into<SharedString>) -> Self {
+        self.caption = Some(caption.into());
+        self
+    }
+
+    /// Replaces the rows with cells that may hold elements, matching Web `cell`.
+    pub fn cells(mut self, rows: Vec<Vec<TableEntry>>) -> Self {
+        self.rows = rows;
+        self
+    }
+
+    /// The column whose cells head their rows (bold), matching Web `rowHeader`:
+    /// the first column by default, `None` for none.
+    pub fn row_header(mut self, column: Option<usize>) -> Self {
+        self.row_header = column;
+        self
+    }
+
+    /// Sets the dividers: `None`, `Horizontal` (the default) or `Grid`.
+    pub fn dividers(mut self, dividers: TableDividers) -> Self {
+        self.dividers = dividers;
+        self
     }
 
     pub fn striped(mut self, striped: bool) -> Self {
@@ -1108,7 +1187,7 @@ impl Table {
 }
 
 impl RenderOnce for Table {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let s = a.spatial();
         let p = a.palette();
@@ -1116,69 +1195,116 @@ impl RenderOnce for Table {
         // the web's `table-cell-rhythm` does, and `Sm` centres the line in row-sm.
         let (row_height, inset) = match self.size {
             TableSize::Sm => (s.row_sm(), px(0.)),
-            TableSize::Md => (s.row_md(), s.table_inset()),
+            TableSize::Md => (s.table_row(), s.table_inset()),
         };
-        let mut root = div()
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .rounded(a.panel_radius())
-            .border_1()
-            .border_color(p.border.gpui())
-            .flex()
-            .flex_col();
+        let pad = s.inset_md();
+        let body_weight = a.text_weight(TextRole::Body).unwrap_or(FontWeight::NORMAL);
+        // The web's row header is a `th`, bold by the user agent's sheet.
+        let weight = |column: usize| if self.row_header == Some(column) { FontWeight::BOLD } else { body_weight };
+        let heads: Vec<SharedString> = self.headers.iter().map(|head| head.to_uppercase().into()).collect();
+        let head_family = a.wide_family();
 
-        if !self.headers.is_empty() {
-            let mut header_row = div()
+        // The web's automatic table layout: each column takes its max-content
+        // width and the rest of the table's width in proportion to it, so a flex
+        // share equal to that width, from a zero basis, lands every column alike.
+        // The padding sits inside the share: flex reserves a cell's own padding
+        // before it shares the rest, which would widen the narrower columns.
+        let measure = |text: &SharedString, family: SharedString, role: TextRole, weight: FontWeight| {
+            let run = TextRun { len: text.len(), font: Font { weight, features: crate::kerned(), ..font(family) }, ..Default::default() };
+            window.text_system().shape_line(text.clone(), a.text_size(role), &[run], None).width
+        };
+        let columns = self.rows.iter().map(Vec::len).chain([heads.len()]).max().unwrap_or(0);
+        let mut widths = vec![px(0.); columns];
+        for (column, head) in heads.iter().enumerate() {
+            widths[column] = measure(head, head_family.clone(), TextRole::Caption, FontWeight::MEDIUM);
+        }
+        for row in &self.rows {
+            for (column, cell) in row.iter().enumerate() {
+                let width = match cell {
+                    TableEntry::Text(text) => measure(text, a.text_family(TextRole::Body), TextRole::Body, weight(column)),
+                    TableEntry::Element { width, .. } => *width,
+                };
+                widths[column] = widths[column].max(width);
+            }
+        }
+        let last = columns.saturating_sub(1);
+        let grid = self.dividers == TableDividers::Grid;
+        let column_edge = p.border_muted().gpui().opacity(0.6);
+        let cell = |column: usize, content: AnyElement| {
+            div()
+                .when(grid && column < last, |cell| cell.border_r_1().border_color(column_edge))
+                .flex_basis(px(0.))
+                .flex_grow((widths[column] + pad * 2.).as_f32())
+                .min_w_0()
+                .flex()
+                .items_center()
+                .child(div().flex_1().min_w_0().flex().items_center().px(pad).py(inset).child(content))
+        };
+
+        let mut root = div().w_full().min_w_0().flex().flex_col();
+        if let Some(caption) = self.caption {
+            root = root.child(
+                a.text(TextRole::Body)
+                    .px(pad)
+                    .pb(s.inset_sm())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.ink.gpui())
+                    .child(caption),
+            );
+        }
+        // The web collapses the borders: a divider paints on the top pixel of the
+        // row below it, and each row's floor counts it. So each body row draws the
+        // edge above it: the header's sunken edge, then the muted dividers. With no
+        // dividers the table separates its rows instead, 2px apart and around.
+        let lined = self.dividers != TableDividers::None;
+        let mut body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .when(!lined, |body| body.gap(px(2.)).py(px(2.)));
+        let headed = !heads.is_empty();
+        if headed {
+            let mut header = div()
                 .w_full()
                 .min_h(row_height)
                 .flex()
                 .flex_row()
-                .bg(p.sunken.gpui())
-                .border_b_1()
-                .border_color(p.border.gpui());
-            for col in self.headers {
-                header_row = header_row.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .px(s.inset_sm())
-                        .py(inset)
-                        .child(
-                            a.text(TextRole::Caption)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.muted.gpui())
-                                .child(col),
-                        ),
-                );
+                .when(lined, |header| header.bg(p.sunken.gpui().opacity(0.8)));
+            for (column, head) in heads.into_iter().enumerate() {
+                let head = a
+                    .text(TextRole::Caption)
+                    .font_family(head_family.clone())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.muted.gpui())
+                    .child(head);
+                header = header.child(cell(column, head.into_any_element()));
             }
-            root = root.child(header_row);
+            body = body.child(header);
         }
 
-        for (idx, row_cells) in self.rows.into_iter().enumerate() {
-            let mut row = div().w_full().min_h(row_height).flex().flex_row();
-            if idx > 0 {
-                row = row.border_t_1().border_color(p.border.gpui());
+        let divider = p.border_muted().gpui().opacity(if grid { 0.7 } else { 0.6 });
+        for (idx, cells) in self.rows.into_iter().enumerate() {
+            let mut row = div()
+                .w_full()
+                .min_h(row_height)
+                .flex()
+                .flex_row()
+                .text_color(p.ink.gpui())
+                .when(lined && idx == 0 && headed, |row| row.border_t_1().border_color(p.border.gpui()))
+                .when(lined && idx > 0, |row| row.border_t_1().border_color(divider))
+                .when(!lined, |row| row.rounded(a.radius()))
+                .when(self.striped && idx % 2 == 1, |row| row.bg(p.state_subtle().gpui()))
+                .hover(|style| style.bg(p.hover.gpui()));
+            for (column, content) in cells.into_iter().enumerate() {
+                // The role and weight sit on the cell, so an element inherits them as in a `th`.
+                let content = match content {
+                    TableEntry::Text(text) => text.into_any_element(),
+                    TableEntry::Element { element, .. } => element,
+                };
+                row = row.child(cell(column, content).type_role(a, TextRole::Body).font_weight(weight(column)));
             }
-            if self.striped && idx % 2 == 1 {
-                row = row.bg(p.sunken.gpui());
-            }
-            for cell in row_cells {
-                row = row.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .px(s.inset_sm())
-                        .py(inset)
-                        .child(Text::new(a, cell)),
-                );
-            }
-            root = root.child(row);
+            body = body.child(row);
         }
-        root
+        root.child(body)
     }
 }

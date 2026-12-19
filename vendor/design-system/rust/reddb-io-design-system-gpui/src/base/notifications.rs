@@ -54,19 +54,27 @@ impl Notification {
 }
 
 impl RenderOnce for Notification {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // A hint inside reads this surface's plane.
+        // The web Notification is an Alert with a dismiss control: a toned
+        // surface in every tone, so a hint inside reads it as Alert's does.
+        let plane = crate::Plane::Tinted;
+        crate::on_plane(plane, self.render_on_plane(window, cx))
+    }
+}
+
+impl Notification {
+    fn render_on_plane(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance.for_app(cx);
         let s = a.spatial();
         let c = feedback::colors(a, self.tone);
-        let bg = if matches!(self.tone, Tone::Neutral) {
-            a.palette().raised
-        } else {
-            c.surface
-        };
+        // Alert's colours, as the web Notification is an Alert: a neutral one
+        // is ink on the muted surface with a transparent edge.
+        let bg = c.surface;
         let border = if matches!(self.tone, Tone::Neutral) {
-            a.palette().border
+            gpui_kit::transparent_black()
         } else {
-            c.border
+            c.border.gpui()
         };
 
         let mut copy = div()
@@ -99,7 +107,7 @@ impl RenderOnce for Notification {
             .p(s.inset_md())
             .rounded(a.panel_radius())
             .border_1()
-            .border_color(border.gpui())
+            .border_color(border)
             .bg(bg.gpui())
             .flex()
             .flex_row()
@@ -245,7 +253,15 @@ impl AlertDialog {
 }
 
 impl RenderOnce for AlertDialog {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // A hint inside reads this surface's plane.
+        let plane = crate::Plane::Overlay;
+        crate::on_plane(plane, self.render_on_plane(window, cx))
+    }
+}
+
+impl AlertDialog {
+    fn render_on_plane(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let s = a.spatial();
         let p = a.palette();
@@ -271,8 +287,9 @@ impl RenderOnce for AlertDialog {
             .p(s.inset_lg())
             .rounded(a.panel_radius())
             .border_1()
-            .border_color(p.border.gpui())
-            .bg(p.raised.gpui())
+            // The web AlertDialog is a Dialog: the overlay plane and its edge.
+            .border_color(p.overlay_border().gpui())
+            .bg(p.overlay().gpui())
             .flex()
             .flex_col()
             .gap(s.layout_gap_sm())

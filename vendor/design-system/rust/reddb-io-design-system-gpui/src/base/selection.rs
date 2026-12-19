@@ -22,6 +22,9 @@ use std::{
     rc::Rc,
 };
 
+/// An empty glyph for the kit's caret slot: the trigger draws its own.
+const NO_CARET: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>"#;
+
 /// A choice with a stable value and a visible label.
 #[derive(Clone)]
 pub struct SelectOption {
@@ -503,6 +506,9 @@ impl RenderOnce for SelectionField {
         };
         let control = NativeSelect::new(&self.selection.native)
             .id(self.field.id.clone())
+            // The kit sizes its own chevron by the popup step (14px at Tiny) and
+            // in its own glyph; the Design System's caret is drawn over it below.
+            .icon(gpui::component::Icon::default().data(NO_CARET))
             .accessibility_label(self.field.control_label())
             .when_some(self.placeholder, |control, value| {
                 control.placeholder(value)
@@ -529,10 +535,31 @@ impl RenderOnce for SelectionField {
             .text_color(palette.ink.gpui());
         let control = self.join.apply(control);
         let selection = self.selection.clone();
-        let can_clear = self.clearable && !self.disabled && selection.value(cx).is_some();
+        let has_value = selection.value(cx).is_some();
+        let can_clear = self.clearable && !self.disabled && has_value;
+        // The web trigger's caret: the Design System's chevron at the label's
+        // glyph size in muted ink, at every size. It sits on the same Spec row
+        // as the trigger, so the trigger's edge and inline inset place it; the
+        // kit's clear button replaces it, as it replaced the kit's own chevron.
+        let caret = (!(self.clearable && has_value)).then(|| {
+            let row = div().absolute().top_0().left_0().size_full();
+            self.join
+                .apply(slots.root.apply_styled(row, appearance))
+                .border_color(gpui::transparent_black())
+                .flex()
+                .items_center()
+                .justify_end()
+                .when(self.disabled, |row| row.opacity(0.5))
+                .child(
+                    IconName::ChevronDown
+                        .render(px(appearance.label_glyph().size))
+                        .text_color(palette.muted.gpui()),
+                )
+        });
         let focus = (!self.disabled).then(|| self.selection.native.focus_handle(cx));
         let inline = self.inline;
         let frame = div()
+                .relative()
                 .h(height)
                 .when(can_clear, |el| {
                     el.on_key_down(move |event, window, cx| {
@@ -554,7 +581,8 @@ impl RenderOnce for SelectionField {
                         });
                     }
                 })
-                .child(control);
+                .child(control)
+                .children(caret);
         if inline {
             frame.into_any_element()
         } else {

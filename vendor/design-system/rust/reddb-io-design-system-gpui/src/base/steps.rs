@@ -141,7 +141,7 @@ impl RenderOnce for Steps {
                 .border_color(colors.muted_surface.gpui())
                 .type_role(appearance, appearance.label_role())
                 .child(if item.state == StepState::Complete {
-                    IconName::check(appearance.text_size(TextRole::Caption)).into_any_element()
+                    IconName::check(px(appearance.caption_glyph().size)).into_any_element()
                 } else {
                     (index + 1).to_string().into_any_element()
                 });

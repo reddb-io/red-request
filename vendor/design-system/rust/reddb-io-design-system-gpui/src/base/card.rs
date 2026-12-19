@@ -1,4 +1,5 @@
 use super::{LoadingIndicator, LoadingIndicatorSize, Tone, feedback};
+use crate::Plane;
 use crate::{Appearance, ControlSize, Surface, TextRole, TypeRole as _, specs::card as spec};
 use gpui_kit::{
     AnyElement, App, BoxShadow, ElementId, FontWeight, InteractiveElement, IntoElement,
@@ -331,8 +332,10 @@ impl RenderOnce for Card {
         let mut body = slots.body.apply(div(), a).flex_1();
         if self.busy {
             let id = self.id.clone().unwrap_or_else(|| "card".into());
+            // A row, so the status keeps its own width at the start, as the
+            // web's inline indicator does in the Card's block body.
             body = body.child(
-                div().mb(a.spatial().gap_sm()).child(
+                div().mb(a.spatial().gap_sm()).flex().child(
                     LoadingIndicator::new(a, (id, "busy"), self.busy_label)
                         .size(LoadingIndicatorSize::Small)
                         .label_hidden(self.busy_label_hidden),
@@ -357,10 +360,13 @@ impl RenderOnce for Card {
             root = root.child(footer_box.child(footer));
         }
 
-        if let Some(id) = self.id {
+        let card = if let Some(id) = self.id {
             root.id(id).test_support().into_any_element()
         } else {
             root.into_any_element()
-        }
+        };
+        // A hint inside reads the Card's plane: raised, or tinted in a tone.
+        let plane = if self.tone == Tone::Neutral { Plane::Raised } else { Plane::Tinted };
+        crate::on_plane(plane, card)
     }
 }

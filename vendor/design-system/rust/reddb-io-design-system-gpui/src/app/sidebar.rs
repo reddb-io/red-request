@@ -1,6 +1,7 @@
 use crate::base::roving::RovingFocus;
 use crate::specs::{sidebar_panel, sidebar_rail};
 pub use crate::specs::sidebar_panel::Size as SidebarPanelSize;
+pub use crate::specs::sidebar_rail::Indicator as SidebarRailIndicator;
 pub use crate::specs::sidebar_rail::Size as SidebarRailSize;
 use crate::{Appearance, Density, TextRole, ThemeDirection};
 use gpui_kit::base::LogicalStyledExt as _;
@@ -80,6 +81,7 @@ pub struct SidebarRail {
     tile_aspect: f32,
     labels: bool,
     size: SidebarRailSize,
+    indicator: SidebarRailIndicator,
     focus: RovingFocus,
     scroll: ScrollHandle,
 }
@@ -93,6 +95,7 @@ impl SidebarRail {
             tile_aspect: 4.0 / 3.0,
             labels: false,
             size: SidebarRailSize::Md,
+            indicator: SidebarRailIndicator::Bar,
             focus: RovingFocus::default(),
             scroll: ScrollHandle::new(),
         }
@@ -109,6 +112,15 @@ impl SidebarRail {
     /// (the default) or `Lg`, as on the web. Labelled tiles keep their own geometry.
     pub fn size(mut self, size: SidebarRailSize) -> Self {
         self.size = size;
+        self
+    }
+
+    /// How the current destination is marked, as the web's `indicator`: `Bar` (the
+    /// default), the selection fill with a start bar, or `Tint`, the raised ground and
+    /// the glyph in the brand ink with no bar, on a tile that fills the rail less its
+    /// gap each side.
+    pub fn indicator(mut self, indicator: SidebarRailIndicator) -> Self {
+        self.indicator = indicator;
         self
     }
 
@@ -176,8 +188,10 @@ impl SidebarRail {
         let plain = !self.labels;
         let spec = sidebar_rail::resolve(sidebar_rail::Props {
             size: self.size,
+            indicator: self.indicator,
             labelled: sidebar_rail::Labelled::False,
         });
+        let bar = self.indicator == SidebarRailIndicator::Bar;
         let plain_tile = spec.item.resolve_box(a).unwrap_or(s.control_height_lg());
         // At its default size the icon steps down at Tiny, as the web theme draws it.
         let plain_glyph = if a.density() == Density::Tiny && self.size == SidebarRailSize::Md {
@@ -305,9 +319,11 @@ impl SidebarRail {
                     .rounded(a.radius())
                     .border_2()
                     .border_color(transparent_black())
-                    .text_color(if active { p.ink.gpui() } else { p.muted.gpui() })
-                    .when(active, |item| {
-                        item.bg(p.selected.gpui()).child(
+                    .text_color(p.muted.gpui())
+                    // The Spec's `current` slot: its ground and its ink.
+                    .when(active, |item| spec.current.apply_styled(item, a))
+                    .when(active && bar, |item| {
+                        item.child(
                             div()
                                 .absolute()
                                 // An icon tile's bar is the web's start border: on the
@@ -331,7 +347,6 @@ impl SidebarRail {
                         Face::Initials(text) if plain => a
                             .text(TextRole::Label)
                             .line_height(plain_glyph)
-                            .text_color(if active { p.ink.gpui() } else { p.muted.gpui() })
                             .child(text)
                             .into_any_element(),
                         // A control's icon in the square Compact tile, clear of a corner count.
@@ -486,6 +501,8 @@ pub struct SidebarPanel {
     pub(super) label: SharedString,
     title_hidden: bool,
     size: SidebarPanelSize,
+    eyebrow: Option<SharedString>,
+    actions: Option<AnyElement>,
     header: Option<AnyElement>,
     pub(super) controls: Option<AnyElement>,
     pub(super) body: AnyElement,
@@ -504,6 +521,8 @@ impl SidebarPanel {
             label: label.into(),
             title_hidden: false,
             size: SidebarPanelSize::Md,
+            eyebrow: None,
+            actions: None,
             header: None,
             controls: None,
             body: body.into_any_element(),
@@ -540,6 +559,30 @@ impl SidebarPanel {
     /// The region keeps its name.
     pub fn title_hidden(mut self, hidden: bool) -> Self {
         self.title_hidden = hidden;
+        self
+    }
+
+    /// A short line under the title in the eyebrow role, uppercase and tracked
+    /// wide, such as the section the panel lists: the web's `eyebrow`.
+    pub fn eyebrow(mut self, eyebrow: impl Into<SharedString>) -> Self {
+        self.eyebrow = Some(eyebrow.into());
+        self
+    }
+
+    /// Commands at the end of the heading row, such as New: the web's `actions`.
+    pub fn actions(mut self, content: impl IntoElement) -> Self {
+        self.actions = Some(content.into_any_element());
+        self
+    }
+
+    /// Builds the heading's actions with compact `ControlSize::Sm` chrome sizing, matching Web `SidebarPanel`.
+    pub fn actions_with<E: IntoElement>(
+        mut self,
+        a: &Appearance,
+        build: impl FnOnce(&Appearance) -> E,
+    ) -> Self {
+        let chrome = a.with_control_size(crate::ControlSize::Sm);
+        self.actions = Some(build(&chrome).into_any_element());
         self
     }
 
@@ -584,14 +627,53 @@ impl SidebarPanel {
     /// A virtualized body can manage its own scrolling inside the bounded region
     /// when `.virtualized(true)` is set.
     pub fn render(self, a: &Appearance) -> AnyElement {
+        // A hint inside reads the navigation plane.
+        crate::on_plane(crate::Plane::Navigation, self.render_panel(a)).into_any_element()
+    }
+
+    fn render_panel(self, a: &Appearance) -> AnyElement {
         let spec = sidebar_panel::resolve(sidebar_panel::Props { size: self.size });
-        // The web's heading, unless the caller draws its own header or the controls lead.
+        // At Tiny the default size's title reads as the smaller sizes draw it, in
+        // the label role, as the web theme sets it.
+        let title = if a.density() == Density::Tiny && self.size == SidebarPanelSize::Md {
+            sidebar_panel::resolve(sidebar_panel::Props { size: SidebarPanelSize::Sm }).title
+        } else {
+            spec.title
+        };
+        let title_hidden = self.title_hidden;
+        let eyebrow = self.eyebrow;
+        // The browser lays the lead's lines out on fractional heights (an 11px
+        // eyebrow is 16.5px tall) and paints what follows on the nearest pixel, a
+        // half rounding up, where GPUI lands a pixel higher. Each line takes the
+        // browser's whole pixel, so the lines and the rows below land where the
+        // web draws them; the glyphs keep their own line, as the browser sets them.
+        let whole_line = |role: TextRole| px(f32::from(a.text_line_height(role)).round());
+        let title_line = whole_line(match title.type_role {
+            Some(crate::specs::SpecTypeRole::Heading) => TextRole::Heading,
+            _ => a.label_role(),
+        });
+        let actions = self.actions.map(|actions| {
+            div().ml_auto().flex().flex_shrink_0().items_center().gap(a.spatial().gap_sm()).child(actions)
+        });
+        // The web's heading, unless the caller draws its own header or the controls
+        // lead. Actions keep the row when the title is hidden.
         let header = self.header.or_else(|| {
-            (!self.title_hidden).then(|| {
-                spec.header
-                    .apply(div(), a)
-                    .child(spec.title.apply(div(), a).block().child(self.label.clone()))
-                    .into_any_element()
+            (!title_hidden || actions.is_some()).then(|| {
+                let lead = (!title_hidden).then(|| {
+                    spec.lead
+                        .apply(div(), a)
+                        .child(
+                            title.apply(div(), a).block().h(title_line).child(self.label.clone()),
+                        )
+                        .children(eyebrow.map(|eyebrow| {
+                            spec.eyebrow
+                                .apply(div(), a)
+                                .h(whole_line(TextRole::Eyebrow))
+                                .truncate()
+                                .child(eyebrow.to_uppercase())
+                        }))
+                });
+                spec.header.apply(div(), a).children(lead).children(actions).into_any_element()
             })
         });
         let controls = self.controls.map(|controls| {

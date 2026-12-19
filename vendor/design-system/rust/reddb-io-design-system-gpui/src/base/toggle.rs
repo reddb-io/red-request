@@ -26,6 +26,9 @@ pub struct ToggleButton {
     on_change: Option<Change<bool>>,
     // A segment of a `Filled` group: its selected fill alone marks it pressed.
     filled: bool,
+    // A group's segment rounds only the group's outer corners, (start, end),
+    // so its pressed fill stays square against its neighbours.
+    segment: Option<(bool, bool)>,
 }
 
 /// A ToggleGroup's emphasis: `Outline` (default), edged and split by
@@ -51,6 +54,7 @@ impl ToggleButton {
             size: None,
             on_change: None,
             filled: false,
+            segment: None,
         }
     }
 
@@ -86,6 +90,17 @@ impl ToggleButton {
         let (button, motion) = super::motion::selection_motion(
             Toggle::new(self.id.clone()), self.id, appearance, self.disabled, window, cx,
         );
+        let radius = appearance.radius();
+        let face = match self.segment {
+            Some((start, end)) => motion.selection_face_shaped(
+                appearance,
+                self.pressed,
+                div()
+                    .when(start, |face| face.rounded_s(radius, cx))
+                    .when(end, |face| face.rounded_e(radius, cx)),
+            ),
+            None => motion.selection_face(appearance, self.pressed),
+        };
         button
             .accessibility_label(self.label.clone())
             .pressed(self.pressed)
@@ -106,7 +121,7 @@ impl ToggleButton {
             .when_some(self.on_change, |button, change| {
                 button.on_change(move |pressed, _, window, cx| change(&pressed, window, cx))
             })
-            .child(motion.selection_face(appearance, self.pressed))
+            .child(face)
             .child(
                 div()
                     .absolute()
@@ -116,13 +131,10 @@ impl ToggleButton {
                     .h(px(2.))
                     .when(self.pressed && !self.filled, |indicator| indicator.bg(ink)),
             )
+            // Button's medium weight, pressed or not, as on the web: a press
+            // changes the fill and the edge, never the label's width.
             .child(
                 div()
-                    .font_weight(if self.pressed {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
                     .when_some(self.icon, |face, icon| face.child(super::Icon::new(appearance, icon).size(super::IconSize::Text)))
                     .when(self.icon.is_none(), |face| face.child(self.label)),
             )
@@ -346,7 +358,12 @@ impl RenderOnce for ToggleGroup {
                     option.label,
                     pressed,
                 )
-                .map(|mut button| { button.icon = option.icon; button.filled = filled; button })
+                .map(|mut button| {
+                    button.icon = option.icon;
+                    button.filled = filled;
+                    button.segment = Some((index == 0, index + 1 == count));
+                    button
+                })
                 .disabled(self.disabled || option.disabled)
                 .when_some(self.size, |button, size| button.size(size))
                 .when_some(change, |button, change| {
@@ -358,6 +375,9 @@ impl RenderOnce for ToggleGroup {
                 })
                 .native(window, cx)
                 .h(segment_height)
+                // Every segment reserves the 2px pressed edge, as the web's
+                // transparent bottom border does, so its label centres above it.
+                .pb(px(2.))
                 .when(self.columns.is_some(), |el| el.w(gpui_kit::relative(1. / columns as f32)))
                 .when(!filled && index / columns + 1 < rows, |el| el.border_b_1())
                 .flex_shrink_0()
@@ -416,7 +436,9 @@ impl RenderOnce for ToggleGroup {
             .items_start()
             .when(self.columns.is_some(), |el| el.w_full())
             .max_w_full()
-            .gap(appearance.spatial().gap_md())
+            // Fieldset's rhythm, as the web group is one: the legend sits
+            // `layout-gap-sm` above the segments.
+            .gap(appearance.spatial().layout_gap_sm())
             .font_family(appearance.sans_family())
             .type_role(appearance, appearance.label_role())
             .text_color(appearance.palette().ink.gpui())

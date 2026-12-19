@@ -1,4 +1,5 @@
 use super::{Appearance, ButtonStyle, Scheme, TextRole, Tone, feedback::colors as feedback_colors};
+use crate::IconName;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Div, ElementId, InteractiveElement as _,
     IntoElement, ParentElement as _, RenderOnce, Role, SharedString, Stateful,
@@ -10,6 +11,7 @@ use gpui::{
     },
     div,
     prelude::FluentBuilder as _,
+    px,
 };
 use gpui_kit as gpui;
 use std::{sync::Arc, time::Duration};
@@ -259,12 +261,12 @@ impl Snackbar {
         } else {
             a.palette().border.gpui()
         };
+        // Callout's tone set, at the caption glyph, as the web's `snackbarMarks`.
         let glyph = match self.tone {
-            Tone::Neutral => "•",
-            Tone::Info => "ⓘ",
-            Tone::Success => "✧",
-            Tone::Warning => "⚠︎",
-            Tone::Danger => "⊗",
+            Tone::Neutral | Tone::Info => IconName::Info,
+            Tone::Success => IconName::Check,
+            Tone::Warning => IconName::TriangleAlert,
+            Tone::Danger => IconName::CircleAlert,
         };
         let message_id =
             ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "message".into());
@@ -282,10 +284,18 @@ impl Snackbar {
             .py(a.spatial().gap_md())
             .child(
                 a.text(TextRole::Caption)
-                    .text_color(feedback.foreground.gpui())
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    // The web's neutral mark is `text-ink-muted`; a tone takes its foreground.
+                    .text_color(if matches!(self.tone, Tone::Neutral) {
+                        a.palette().muted.gpui()
+                    } else {
+                        feedback.foreground.gpui()
+                    })
                     .child(match self.leading {
                         Some(visual) => Self::visual_frame(a).child(visual).into_any_element(),
-                        None => glyph.into_any_element(),
+                        None => glyph.render(px(a.caption_glyph().size)).into_any_element(),
                     }),
             )
             .child(

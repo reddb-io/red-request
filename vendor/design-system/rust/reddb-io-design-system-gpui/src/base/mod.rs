@@ -100,6 +100,8 @@ mod control_group;
 pub use control_group::ControlGroup;
 
 mod input_group;
+mod number_ticker;
+pub use number_ticker::{NumberTicker, NumberTickerFormat, format_ticker_value};
 pub use input_group::{InputGroup, InputGroupSize};
 
 pub(crate) mod menu;
@@ -108,7 +110,7 @@ pub use collection_state::{CollectionFeedback, CollectionState, CollectionView};
 pub(crate) use content::status_dot;
 pub use content::{
     CodeBlock, code_matches, ContentMask, ContentState, ContentStateKind, Icon, IconColor, IconSize, Image, Indicator, Logo,
-    MathExpression, RadialContent, StateIllustration, Statistic, StatusIndicator, Table, TableSize, Timeline,
+    MathExpression, RadialContent, StateIllustration, Statistic, StatusIndicator, Table, TableDividers, TableEntry, TableSize, Timeline,
     TimelineItem,
 };
 pub use inputs::{

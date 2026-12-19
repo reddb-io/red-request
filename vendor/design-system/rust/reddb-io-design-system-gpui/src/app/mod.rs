@@ -15,7 +15,9 @@ mod workspace_tabs;
 pub use application_workspace::{
     ApplicationWorkspace, WorkspaceDocuments, WorkspaceFrame, cached_view, cached_view_with,
 };
-pub use sidebar::{SidebarPanel, SidebarPanelSize, SidebarRail, SidebarRailItem, SidebarRailSize, SidebarSurface};
+pub use sidebar::{
+    SidebarPanel, SidebarPanelSize, SidebarRail, SidebarRailIndicator, SidebarRailItem, SidebarRailSize, SidebarSurface,
+};
 pub use split_view::SplitView;
 pub use toolbar::{Toolbar, ToolbarItem};
 pub use workspace_tabs::{WorkspaceTab, WorkspaceTabEvent, WorkspaceTabs};
@@ -34,7 +36,7 @@ pub use commerce::{
 };
 pub use context_menu::ContextMenu;
 pub use primitives::{
-    ActionPanel, CardHeading, ErrorBoundary, ListRow, ListRowSize, ListRowVariant, NodeBadge, OutcomeScreen, PageHeading,
+    ActionPanel, CardHeading, ErrorBoundary, ListRow, ListRowSize, ListRowVariant, NodeBadge, NodeStatus, OutcomeScreen, PageHeading,
     PhaseSummary, Pill, SettingsRow, StatusBar, StatusBarItem, StatusBarSize, TelemetryRow,
     UsageMeter,
 };

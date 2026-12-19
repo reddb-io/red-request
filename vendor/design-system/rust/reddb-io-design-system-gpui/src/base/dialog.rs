@@ -421,7 +421,8 @@ impl Dialog {
 
 impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.render_modal(None, window, cx)
+        // A hint inside reads the overlay plane.
+        crate::on_plane(crate::Plane::Overlay, self.render_modal(None, window, cx))
     }
 }
 
@@ -453,6 +454,6 @@ impl Drawer {
 
 impl RenderOnce for Drawer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.dialog.render_modal(Some(self.side), window, cx)
+        crate::on_plane(crate::Plane::Overlay, self.dialog.render_modal(Some(self.side), window, cx))
     }
 }

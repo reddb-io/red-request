@@ -1,5 +1,5 @@
 use super::roving::RovingFocus;
-use crate::{Appearance, Color, IconName, TextRole, TypeRole as _};
+use crate::{Appearance, Color, TextRole, TypeRole as _};
 use gpui::{
     App, Axis, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -7,12 +7,18 @@ use gpui::{
         Checkbox as NativeCheckbox, Radio as NativeRadio, RadioGroup as NativeRadioGroup,
         Switch as NativeSwitch,
     },
+    component::Sizable as _,
     div,
     prelude::FluentBuilder as _,
     px,
 };
 use gpui_kit as gpui;
 use std::rc::Rc;
+
+/// The Checkbox tick keeps its own weight. The web draws it as two 2px token
+/// strokes, not the `check` icon, so it doesn't follow the icon's stroke 2,
+/// which at the tick's size would be about 1.1px.
+const CHECKBOX_MARK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"#;
 
 pub use gpui::base::CheckboxState;
 
@@ -145,7 +151,7 @@ impl ChoiceStyle {
     }
 }
 
-/// The box's scale while a check settles: 1 + press depth × 2.4 the moment it
+/// The box's scale while a check settles: 1 + press depth Ã— 2.4 the moment it
 /// is checked (1.06 at tactile), easing to 1 on the settle spring's `settled`.
 fn check_pop(press_scale: f32, settled: f32) -> f32 {
     1. + (1. - press_scale) * 2.4 * (1. - settled)
@@ -272,15 +278,14 @@ impl RenderOnce for Checkbox {
                 let check = style.glyph * 0.85;
                 indicator.child(
                     div().w(check).flex().child(
-                        div()
-                            .w(check * drawn)
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .w(check)
-                                    .flex_shrink_0()
-                                    .child(IconName::check(check).text_color(style.on_primary)),
+                        div().w(check * drawn).overflow_hidden().child(
+                            div().w(check).flex_shrink_0().child(
+                                gpui::component::Icon::default()
+                                    .data(CHECKBOX_MARK)
+                                    .with_size(check)
+                                    .text_color(style.on_primary),
                             ),
+                        ),
                     ),
                 )
             })
@@ -649,7 +654,7 @@ mod tests {
 
     #[test]
     fn a_checked_box_pops_by_the_level_and_settles_to_its_size() {
-        // The web's `reddb-check-pop`: 1 + press depth × 2.4.
+        // The web's `reddb-check-pop`: 1 + press depth Ã— 2.4.
         assert!((check_pop(0.975, 0.) - 1.06).abs() < 1e-5);
         assert!(check_pop(0.96, 0.) > check_pop(0.975, 0.));
         assert!(check_pop(0.93, 0.) > check_pop(0.96, 0.));

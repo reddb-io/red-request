@@ -10,7 +10,8 @@ use reddb_design_system_gpui::{
     base::{
         Badge, Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow, IconButton,
         Input as DsInput, InputGroup, InputGroupSize, Navbar, SelectEmphasis, TabItem, Tabs,
-        TabsSize, TabsVariant, Text, WindowControlAction, WindowControls, perform_window_action,
+        TabsSize, TabsVariant, Text, TextInk, WindowControlAction, WindowControls,
+        perform_window_action,
     },
     data::{KeyValueRow, KeyValueTable},
     gpui::{
@@ -126,14 +127,12 @@ impl Desktop {
             .child(text.into())
     }
 
-    /// An explanatory hint under a section label: the caption in ink-subtle, the
-    /// DS's faintest text ink (ink-faint is for non-text and fails AA at 11 px).
-    fn hint(&self, text: impl Into<SharedString>) -> Div {
-        let t = self.tones();
-        self.skin
-            .text(TextRole::Caption)
-            .text_color(t.subtle)
-            .child(text.into())
+    /// An explanatory hint: the caption in the DS hint ink, which the plane picks
+    /// (ink-subtle on the panes, ink-muted on raised surfaces).
+    fn hint(&self, text: impl Into<SharedString>) -> Text {
+        Text::new(&self.skin, text)
+            .role(TextRole::Caption)
+            .ink(TextInk::Hint)
     }
 
     fn icon_button(
@@ -219,27 +218,11 @@ impl Desktop {
         let t = self.tones();
         let a = &self.skin;
         let locked = busy || self.store.is_none();
-        let header = div()
-            .h(t.pane_header())
+        // The heading row's trailing actions, beside the project title, as Tauri's.
+        let actions = div()
             .flex()
-            .flex_none()
             .items_center()
             .gap(px(t.sp.gap_md))
-            .px(px(t.sp.inset_md))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        Text::new(a, self.project_name())
-                            .role(TextRole::Body)
-                            .medium(true)
-                            .truncate(),
-                    )
-                    .child(Eyebrow::new(a, "Collections")),
-            )
             .child(
                 self.command("import-yaml", "Import…")
                     .tooltip("Import requests from YAML")
@@ -256,13 +239,12 @@ impl Desktop {
                     })),
             );
         let create = self.creating_collection.then(|| {
+            // The panel's controls slot carries the insets.
             div()
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap(px(t.sp.gap_md))
-                .px(px(t.sp.inset_md))
-                .pb(px(t.sp.inset_sm))
                 .child(
                     div().flex_1().min_w_0().child(
                         self.product_field(
@@ -292,8 +274,13 @@ impl Desktop {
                         })),
                 )
         });
-        // The panel body carries the side inset (inset-sm); the list adds only the rhythm above and below.
-        let mut list = div().py(px(t.sp.gap_lg)).flex().flex_col();
+        // The panel body carries the side inset (inset-sm) and the heading its gap
+        // below; the list adds a small lead and the rhythm at the end.
+        let mut list = div()
+            .pt(px(t.sp.gap_sm))
+            .pb(px(t.sp.gap_lg))
+            .flex()
+            .flex_col();
         for (&collection, name) in &self.workspace.data.collections {
             let collapsed = self.collapsed.contains(&collection);
             let count = self
@@ -389,10 +376,11 @@ impl Desktop {
                     .size(EmptyStateSize::Small),
             );
         }
-        // The header replaces the panel's drawn heading: the project over the
-        // Collections eyebrow with the commands beside it, as Tauri's; the DS
-        // heading is one Heading-role title with controls on a second row.
-        let panel = SidebarPanel::new("request-list", "Collections", list).header(header);
+        // The DS heading: the project title over the Collections eyebrow, with
+        // the commands as its trailing actions.
+        let panel = SidebarPanel::new("request-list", self.project_name(), list)
+            .eyebrow("Collections")
+            .actions(actions);
         match create {
             Some(create) => panel.controls(create),
             None => panel,

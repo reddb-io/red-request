@@ -51,7 +51,15 @@ impl ParentElement for ApplicationShell {
 }
 
 impl RenderOnce for ApplicationShell {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // A hint inside reads this surface's plane.
+        let plane = crate::Plane::Canvas;
+        crate::on_plane(plane, self.render_on_plane(window, cx))
+    }
+}
+
+impl ApplicationShell {
+    fn render_on_plane(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let p = a.palette();
         let mut body = div().flex_1().min_h_0().w_full().flex().flex_row();
@@ -253,7 +261,15 @@ impl ParentElement for SidebarLayout {
 }
 
 impl RenderOnce for SidebarLayout {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // A hint inside reads this surface's plane.
+        let plane = crate::Plane::Canvas;
+        crate::on_plane(plane, self.render_on_plane(window, cx))
+    }
+}
+
+impl SidebarLayout {
+    fn render_on_plane(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let p = a.palette();
         let s = a.spatial();
@@ -1038,7 +1054,15 @@ impl ParentElement for PageFrame {
 }
 
 impl RenderOnce for PageFrame {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // A hint inside reads this surface's plane.
+        let plane = crate::Plane::Canvas;
+        crate::on_plane(plane, self.render_on_plane(window, cx))
+    }
+}
+
+impl PageFrame {
+    fn render_on_plane(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let p = a.palette();
         let s = a.spatial();

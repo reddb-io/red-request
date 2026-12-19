@@ -1,6 +1,6 @@
 //! Editorial elements share the typography of the surrounding document.
 use super::{Disclosure, Tone, feedback::colors};
-use crate::{Appearance, TextRole};
+use crate::{Appearance, IconName, TextRole};
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, HighlightStyle, IntoElement, ParentElement as _,
     RenderOnce, SharedString, Styled as _, StyledText, UnderlineStyle, Window,
@@ -262,19 +262,29 @@ impl Callout {
         self.change = Some(Rc::new(change));
         self
     }
-    fn label(tone: Tone) -> (&'static str, &'static str) {
+    /// Each tone's default title and its mark: a Base Icon, as on the web,
+    /// where a text symbol (ⓘ, ⚠) fell back to whatever system face had it.
+    fn label(tone: Tone) -> (&'static str, IconName) {
         match tone {
-            Tone::Neutral => ("Note", "ⓘ"),
-            Tone::Success => ("Tip", "✓"),
-            Tone::Info => ("Important", "ⓘ"),
-            Tone::Warning => ("Warning", "⚠"),
-            Tone::Danger => ("Caution", "!"),
+            Tone::Neutral => ("Note", IconName::Info),
+            Tone::Success => ("Tip", IconName::Check),
+            Tone::Info => ("Important", IconName::Info),
+            Tone::Warning => ("Warning", IconName::TriangleAlert),
+            Tone::Danger => ("Caution", IconName::CircleAlert),
         }
     }
 }
 
 impl RenderOnce for Callout {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // A hint inside reads this surface's plane.
+        let plane = crate::Plane::Tinted;
+        crate::on_plane(plane, self.render_on_plane(window, cx))
+    }
+}
+
+impl Callout {
+    fn render_on_plane(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let s = a.spatial();
         let colors = colors(a, self.tone);
@@ -328,14 +338,18 @@ impl RenderOnce for Callout {
             .when(self.rule, |el| el.border_s(px(2.), cx).border_color(edge))
             .when(self.icon, |el| {
                 el.child(
+                    // The body's glyph, centred on the title's line; beside a
+                    // collapsible title, on its trigger.
                     div()
-                        .text_color(fg)
-                        .font_weight(FontWeight::BOLD)
-                        // Beside a collapsible title, the mark centres on its trigger.
-                        .when(self.collapsible, |mark| {
-                            mark.min_h(s.control_height_sm()).flex().items_center()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .min_h(if self.collapsible {
+                            s.control_height_sm()
+                        } else {
+                            a.text_line_height(TextRole::Body)
                         })
-                        .child(icon),
+                        .child(icon.render(px(a.body_glyph().size)).text_color(fg)),
                 )
             })
             .child(div().min_w_0().flex_1().child(content))

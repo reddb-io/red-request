@@ -8,6 +8,8 @@
 //!   keyed by id; at 400ms one job's state takes a new value.
 //! - "Field progress" (`MOTION_CAPTURE_SCENE=field`): a large determinate
 //!   field loader, "Backing up", at 20%; at 400ms it reads 80%.
+//! - "Query result" (`MOTION_CAPTURE_SCENE=count`): a StatusBar reading
+//!   "1,204 rows" and "38 ms"; at 400ms a new run reads 86 rows in 12 ms.
 //!
 //! Capture ends at 2000ms.
 //!
@@ -17,7 +19,8 @@
 //! column alone). Each frame is raw RGBA, with an index of sizes and times.
 use reddb_design_system_gpui::{
     Assets, Density, MotionLevel,
-    base::{Appearance, LoadingIndicator, LoadingIndicatorSize, LoadingIndicatorVariant, Scheme},
+    app::{StatusBar, StatusBarItem},
+    base::{Appearance, LoadingIndicator, LoadingIndicatorSize, LoadingIndicatorVariant, NumberTickerFormat, Scheme},
     data::{DataColumn, DataTable, EventLog, EventLogLayout, LogEvent},
     gpui::{
         self, AnyWindowHandle, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _,
@@ -58,6 +61,7 @@ enum Scene {
     Live,
     Receipt,
     Field,
+    Count,
 }
 
 struct Frame {
@@ -91,6 +95,13 @@ impl Render for Frame {
                         .size(LoadingIndicatorSize::Large)
                         .value(if self.live { 0.8 } else { 0.2 }),
                 );
+            }
+            if self.scene == Scene::Count {
+                let (rows, ms) = if self.live { (86., 12.) } else { (1204., 38.) };
+                return column.child(StatusBar::new(&a, SharedString::from(format!("query-{key}"))).label("Query result").items([
+                    StatusBarItem::new("rows", "rows").value(rows),
+                    StatusBarItem::new("time", "").value(ms).format(NumberTickerFormat::Duration).end(),
+                ]));
             }
             column
                 .child(
@@ -127,6 +138,7 @@ fn record_the_live_data_frame() {
     let scene = match std::env::var("MOTION_CAPTURE_SCENE").as_deref() {
         Ok("receipt") => Scene::Receipt,
         Ok("field") => Scene::Field,
+        Ok("count") => Scene::Count,
         _ => Scene::Live,
     };
     let receipt = scene == Scene::Receipt;

@@ -6,6 +6,7 @@ pub mod automation;
 /// Semantic controls and typography used by the App and Data kits.
 pub mod base;
 mod design_system;
+mod plane;
 include!("kits.rs");
 /// Generated renderer-agnostic Component Specs.
 pub mod specs;
@@ -17,6 +18,7 @@ pub use design_system::{
 };
 /// GPUI and GPUI Kit types at the version used by this crate.
 pub use gpui_kit as gpui;
+pub use plane::{Plane, PlaneScope, on_plane};
 pub use tokens::{
     Color, ContainerStep, Density, LoopMotion, MotionLevel, MotionSpec, Palette, Scheme, SeriesRole, Spacing,
     SpatialRoles, SpringName, SpringSpec,
@@ -73,6 +75,9 @@ const BUNDLED_ICONS: &[(&str, &[u8])] = &[
     ("reddb/icons/send.svg", include_bytes!("../assets/icons/send.svg")),
     ("reddb/icons/settings.svg", include_bytes!("../assets/icons/settings.svg")),
     ("reddb/icons/sliders-horizontal.svg", include_bytes!("../assets/icons/sliders-horizontal.svg")),
+    ("reddb/icons/info.svg", include_bytes!("../assets/icons/info.svg")),
+    ("reddb/icons/triangle-alert.svg", include_bytes!("../assets/icons/triangle-alert.svg")),
+    ("reddb/icons/circle-alert.svg", include_bytes!("../assets/icons/circle-alert.svg")),
     ("reddb/icons/trash.svg", include_bytes!("../assets/icons/trash.svg")),
     ("reddb/icons/window-maximize.svg", include_bytes!("../assets/icons/window-maximize.svg")),
     ("reddb/icons/window-minimize.svg", include_bytes!("../assets/icons/window-minimize.svg")),
@@ -241,6 +246,16 @@ pub struct Appearance {
     filter_controls: bool,
 }
 
+/// The Brand's letter spacing (`--reddb-letter-spacing-*`), as the web's `tracking-*`.
+/// GPUI has no letter-spacing: each one is a face of the sans whose advances carry it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LetterSpacing {
+    Normal,
+    Tight,
+    Tighter,
+    Wide,
+}
+
 /// What a piece of text is. A role carries its size, line height, weight and family.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextRole {
@@ -343,11 +358,14 @@ pub enum IconName {
     Plug,
     Loader,
     SlidersHorizontal,
+    Info,
+    TriangleAlert,
+    CircleAlert,
 }
 
 impl IconName {
     /// Every glyph, in the web's `BUILTIN_ICON_NAMES` order.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 38] = [
         Self::Menu,
         Self::ChevronDown,
         Self::ArrowLeftFromLine,
@@ -383,6 +401,9 @@ impl IconName {
         Self::Plug,
         Self::Loader,
         Self::SlidersHorizontal,
+        Self::Info,
+        Self::TriangleAlert,
+        Self::CircleAlert,
     ];
 
     pub(crate) fn check(size: Pixels) -> Icon {
@@ -431,6 +452,9 @@ impl IconName {
             Self::Plug => "plug",
             Self::Loader => "loader",
             Self::SlidersHorizontal => "sliders-horizontal",
+            Self::Info => "info",
+            Self::TriangleAlert => "triangle-alert",
+            Self::CircleAlert => "circle-alert",
         }
     }
 
@@ -472,6 +496,9 @@ impl IconName {
             Self::Plug => "reddb/icons/plug.svg",
             Self::Loader => "reddb/icons/loader.svg",
             Self::SlidersHorizontal => "reddb/icons/sliders-horizontal.svg",
+            Self::Info => "reddb/icons/info.svg",
+            Self::TriangleAlert => "reddb/icons/triangle-alert.svg",
+            Self::CircleAlert => "reddb/icons/circle-alert.svg",
         }
     }
 
@@ -511,6 +538,13 @@ impl Appearance {
         let DesignSystemBundle { primary, alternate, brand } = bundle;
         let design_system::InstalledMarks { marks, symbols } = brand.install(cx)?;
         gpui_kit::init(cx);
+        // The crate's own tests only: `REDDB_TEST_REDUCE_MOTION=1` installs as a host
+        // with reduced motion does (Windows with animation effects off), so CI can
+        // prove that no test relies on the machine it runs on.
+        #[cfg(test)]
+        if std::env::var_os("REDDB_TEST_REDUCE_MOTION").is_some_and(|value| value == "1") {
+            cx.set_reduce_motion(true);
+        }
         let system = Rc::new(DesignSystem {
             scheme: Cell::new(initial_scheme),
             direction: Cell::new(primary.source.direction),
@@ -950,6 +984,25 @@ impl Appearance {
             (Some(f), TextRole::Eyebrow) => &f.eyebrow,
         };
         SharedString::from(family.clone())
+    }
+
+    /// The sans at a letter spacing, as text set apart from its role tracks: an
+    /// uppercase table heading reads `Wide`. An export older than the tracked faces
+    /// reads the sans.
+    pub fn tracked_sans_family(&self, spacing: LetterSpacing) -> SharedString {
+        let faces = self.system.tokens.typography().tracked_families.as_ref();
+        match (faces, spacing) {
+            (Some(f), LetterSpacing::Tight) => SharedString::from(f.tight.clone()),
+            (Some(f), LetterSpacing::Tighter) => SharedString::from(f.tighter.clone()),
+            (Some(f), LetterSpacing::Wide) => SharedString::from(f.wide.clone()),
+            _ => self.sans_family(),
+        }
+    }
+
+    /// The sans's wide-tracked face, the web's `tracking-wide`. The face is
+    /// named "<sans> Spaced": DirectWrite reads "Wide" in a family name as a stretch.
+    pub fn wide_family(&self) -> SharedString {
+        self.tracked_sans_family(LetterSpacing::Wide)
     }
 
     pub fn mono_family(&self) -> SharedString {

@@ -311,8 +311,12 @@ impl Table {
             let line = window.text_system().shape_line(SharedString::from(text.to_owned()), size, &[run], None);
             px(line.width.as_f32().ceil())
         };
-        // The faces the band and the cells read: a tracked role reads a tracked face.
-        let head_family = a.text_family(crate::TextRole::Caption);
+        // The faces the band and the cells read: a tracked role, or the heading's own
+        // tracking, reads a tracked face.
+        let head_family = slots.head.tracking.map_or_else(
+            || a.text_family(crate::TextRole::Caption),
+            |tracking| a.tracked_sans_family(tracking.letter_spacing()),
+        );
         let cell_family = cells.text_family(crate::TextRole::Body);
         let count = self.columns.len();
         self.columns

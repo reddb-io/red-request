@@ -1,6 +1,7 @@
 use crate::Appearance;
 use gpui_kit::{
-    AnyElement, App, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _,
+    AnyElement, App, ElementId, Entity, FocusHandle, Focusable, FontWeight, Hsla,
+    InteractiveElement as _,
     IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, component::input::InputState, div,
     prelude::FluentBuilder as _,
@@ -103,13 +104,13 @@ impl Field {
     ) -> AnyElement {
         let a = &self.appearance;
         let s = a.spatial();
-        let feedback_text = |part: &'static str, text: SharedString, role, color: crate::Color| {
+        let feedback_text = |part: &'static str, text: SharedString, role, color: Hsla| {
             a.text(a.label_role())
                 .id((self.id.clone(), part))
                 .test_support()
                 .role(role)
                 .aria_label(text.clone())
-                .text_color(color.gpui())
+                .text_color(color)
                 .child(text)
         };
         let description = self
@@ -158,11 +159,15 @@ impl Field {
         };
         root.children(
             self.help
-                .map(|text| feedback_text("help", text, Role::Label, a.palette().muted)),
+                // The label's size in the regular weight, in the hint's ink.
+                .map(|text| {
+                    feedback_text("help", text, Role::Label, a.hint_ink())
+                        .font_weight(FontWeight::NORMAL)
+                }),
         )
         .children(
             self.error
-                .map(|text| feedback_text("error", text, Role::Alert, a.palette().danger)),
+                .map(|text| feedback_text("error", text, Role::Alert, a.palette().danger.gpui())),
         )
         .into_any_element()
     }

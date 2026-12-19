@@ -1,7 +1,8 @@
 use crate::base::{
-    Badge, Button, ButtonVariant, Card, Meter, Text, Tone, feedback, status_dot,
+    Button, ButtonVariant, Card, Meter, NumberTicker, NumberTickerFormat, Text, Tone, feedback,
+    format_ticker_value, status_dot,
 };
-use crate::{Appearance, ControlSize, IconName, TextRole, specs::list_row as list_row_spec};
+use crate::{Appearance, ControlSize, IconName, TextRole, TypeRole as _, specs::list_row as list_row_spec};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
@@ -205,14 +206,18 @@ impl RenderOnce for Pill {
     }
 }
 
-/// Node/service badge combining live status indicator, identifier, and optional role.
+/// A node's reachability, from NodeBadge's Component Spec: the word the cluster reports.
+pub use crate::specs::node_badge::Status as NodeStatus;
+
+/// A cluster node's name and reachability in a pill, as the web NodeBadge: a status mark,
+/// the name in the code family, then the status word in muted ink.
 #[derive(IntoElement)]
 pub struct NodeBadge {
     appearance: Appearance,
     id: ElementId,
     name: SharedString,
-    role: Option<SharedString>,
-    tone: Tone,
+    status: NodeStatus,
+    show_status: bool,
 }
 
 impl NodeBadge {
@@ -225,44 +230,60 @@ impl NodeBadge {
             appearance: appearance.clone(),
             id: id.into(),
             name: name.into(),
-            role: None,
-            // Until a reading arrives, the node's state is unknown.
-            tone: Tone::Neutral,
+            // Until a reading arrives, the node's state is unknown: no reading is not a good one.
+            status: NodeStatus::Unknown,
+            show_status: true,
         }
     }
 
-    pub fn role_label(mut self, role: impl Into<SharedString>) -> Self {
-        self.role = Some(role.into());
+    /// The node's reachability, matching Web `status`. Defaults to `Unknown`.
+    pub fn status(mut self, status: NodeStatus) -> Self {
+        self.status = status;
         self
     }
 
-    pub fn tone(mut self, tone: Tone) -> Self {
-        self.tone = tone;
+    /// Draws the status word beside the name, matching Web `showStatus`. Defaults to true;
+    /// hidden, the word is still announced.
+    pub fn show_status(mut self, show: bool) -> Self {
+        self.show_status = show;
         self
     }
 }
 
 impl RenderOnce for NodeBadge {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        use crate::specs::node_badge::{Labelled, Props, resolve};
         let a = &self.appearance;
-        let s = a.spatial();
-        let mut row = div()
-            .px(s.inset_sm())
-            .py(px(3.))
-            .rounded(a.radius())
-            .border_1()
-            .border_color(a.palette().border.gpui())
-            .bg(a.palette().raised.gpui())
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(s.gap_sm())
-            .child(status_dot(a, self.tone))
-            .child(Text::new(a, self.name).role(TextRole::Code));
-        if let Some(role) = self.role {
-            row = row.child(Badge::new(a, (self.id, "role"), role));
-        }
-        row
+        let labelled = if self.show_status { Labelled::True } else { Labelled::False };
+        let slots = resolve(Props { status: self.status, labelled });
+        let (word, tone) = match self.status {
+            NodeStatus::Online => ("online", Some(Tone::Success)),
+            NodeStatus::Degraded => ("degraded", Some(Tone::Warning)),
+            NodeStatus::Offline => ("offline", Some(Tone::Danger)),
+            NodeStatus::Unknown => ("unknown", None),
+        };
+        // A reading fills its mark from its tone; no reading is the Spec's hollow ring.
+        // The mark is 8px at every Density, as the web's `size-2`.
+        let dot = match tone {
+            Some(tone) => status_dot(a, tone).into_any_element(),
+            None => slots.dot.apply(div(), a).size(px(8.)).into_any_element(),
+        };
+        // The Spec's pill, on the web's fixed inset (`px-2.5 py-1`) and tight line.
+        slots
+            .root
+            .apply(div(), a)
+            .id(self.id)
+            .test_support()
+            .type_role_tight(a, TextRole::Caption)
+            .px(px(10.))
+            .py(px(4.))
+            .whitespace_nowrap()
+            .when(!self.show_status, |root| {
+                root.role(Role::Group).aria_label(SharedString::from(format!("{} {word}", self.name)))
+            })
+            .child(dot)
+            .child(slots.name.apply(div(), a).child(self.name.clone()))
+            .when(self.show_status, |root| root.child(slots.status.apply(div(), a).child(word)))
     }
 }
 
@@ -274,6 +295,8 @@ pub use crate::specs::status_bar::Size as StatusBarSize;
 pub struct StatusBarItem {
     id: SharedString,
     label: SharedString,
+    value: Option<f64>,
+    format: NumberTickerFormat,
     end: bool,
     tone: Option<Tone>,
     description: Option<SharedString>,
@@ -286,11 +309,39 @@ impl StatusBarItem {
         Self {
             id: id.into(),
             label: label.into(),
+            value: None,
+            format: NumberTickerFormat::Count,
             end: false,
             tone: None,
             description: None,
             interactive: false,
             selected: None,
+        }
+    }
+
+    /// A number the reading leads with, such as a query's row count or its time: the
+    /// label follows it ("1,204 rows"). It counts toward each new value on the settle
+    /// spring and keeps its speed when the value moves mid-count; calm and reduced
+    /// motion show it at once. Assistive technology reads the final value. Like Web `value`.
+    pub fn value(mut self, value: f64) -> Self {
+        self.value = Some(value);
+        self
+    }
+
+    /// How the value is written. Defaults to [`NumberTickerFormat::Count`], like Web `format`.
+    pub fn format(mut self, format: NumberTickerFormat) -> Self {
+        self.format = format;
+        self
+    }
+
+    /// The whole reading, value then label, as assistive technology reads it.
+    fn text(&self) -> SharedString {
+        match self.value {
+            None => self.label.clone(),
+            Some(value) => {
+                let value = format_ticker_value(value, self.format);
+                if self.label.is_empty() { value } else { format!("{value} {}", self.label).into() }
+            }
         }
     }
 
@@ -430,7 +481,12 @@ impl RenderOnce for StatusBar {
             if let Some(tone) = item.tone {
                 el = el.child(status_dot(a, tone));
             }
-            el.child(div().min_w_0().truncate().child(item.label.clone()))
+            // The number counts toward each new value and never truncates: the label gives way first.
+            if let Some(value) = item.value {
+                let id = SharedString::from(format!("{}-value", item.id));
+                el = el.child(NumberTicker::new(a, ElementId::from((self.id.clone(), id)), value).format(item.format));
+            }
+            el.when(!item.label.is_empty(), |el| el.child(div().min_w_0().truncate().child(item.label.clone())))
         };
         // A control sits at the bar's outer edge: before the start readings, after the end ones.
         let control = |element: Option<AnyElement>| {
@@ -443,8 +499,8 @@ impl RenderOnce for StatusBar {
             el = el.children(lead);
             for item in self.items.iter().filter(|item| item.end == end) {
                 let name: SharedString = match &item.description {
-                    Some(detail) => format!("{}, {}", item.label, detail).into(),
-                    None => item.label.clone(),
+                    Some(detail) => format!("{}, {}", item.text(), detail).into(),
+                    None => item.text(),
                 };
                 let id = ElementId::from((self.id.clone(), item.id.clone()));
                 if let (true, Some(cb)) = (item.interactive, self.on_select.clone()) {
@@ -938,6 +994,19 @@ mod usage_tests {
         let none = usage_reading(5.0, 0.0);
         assert_eq!((none.summary.as_str(), none.filled), ("—", 0.0));
         assert!(matches!(none.tone, Tone::Neutral));
+    }
+}
+
+#[cfg(test)]
+mod status_value_tests {
+    use super::*;
+
+    #[test]
+    fn a_reading_is_read_as_its_value_then_its_label() {
+        assert_eq!(StatusBarItem::new("rows", "rows").value(1204.0).text().as_str(), "1,204 rows");
+        let time = StatusBarItem::new("time", "").value(38.0).format(NumberTickerFormat::Duration);
+        assert_eq!(time.text().as_str(), "38 ms");
+        assert_eq!(StatusBarItem::new("conn", "Connected").text().as_str(), "Connected");
     }
 }
 

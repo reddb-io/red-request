@@ -139,6 +139,9 @@ pub struct Palette {
     // the accessors fall back to the nearest role.
     pub(crate) state_subtle: Option<Color>,
     pub(crate) border_muted: Option<Color>,
+    // The web's overlay plane; an export from before it omits it.
+    pub(crate) overlay: Option<Color>,
+    pub(crate) overlay_border: Option<Color>,
 }
 
 impl Palette {
@@ -177,6 +180,17 @@ impl Palette {
     /// (an outline Card, a quiet tile, a divider). The web paints `bg-muted` with the same role.
     pub fn border_muted(&self) -> Color {
         self.border_muted.unwrap_or(self.border)
+    }
+
+    /// The overlay plane a Dialog or an AlertDialog sits on, the web's
+    /// `bg-elevation-overlay-surface`: a step above `raised` in dark, the same as it in light.
+    pub fn overlay(&self) -> Color {
+        self.overlay.unwrap_or(self.raised)
+    }
+
+    /// The overlay plane's edge, the web's `border-elevation-overlay-border`.
+    pub fn overlay_border(&self) -> Color {
+        self.overlay_border.unwrap_or(self.border)
     }
 }
 
@@ -227,7 +241,17 @@ pub struct Type {
     /// tracked face of the sans, because GPUI has no letter-spacing. Absent in
     /// an export older than tracking.
     pub(crate) families: Option<TypeFamilies>,
+    /// The sans once per letter spacing, for text that tracks apart from its role.
+    /// Absent in an export older than them.
+    pub(crate) tracked_families: Option<TrackedFamilies>,
     skeleton_circle: Option<f32>,
+}
+
+#[derive(Clone, Deserialize)]
+pub(crate) struct TrackedFamilies {
+    pub tight: String,
+    pub tighter: String,
+    pub wide: String,
 }
 
 #[derive(Clone, Deserialize)]

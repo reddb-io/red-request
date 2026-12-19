@@ -164,8 +164,11 @@ impl CollectionFeedback {
             } else {
                 self.refreshing_label
             };
-            body = body
-                .child(LoadingIndicator::new(a, "status", label).size(LoadingIndicatorSize::Small));
+            // A row, so the status keeps its own width at the start, as the web's
+            // inline indicator does above a list.
+            body = body.child(
+                div().flex().child(LoadingIndicator::new(a, "status", label).size(LoadingIndicatorSize::Small)),
+            );
         }
         match view.placeholder {
             Some(ContentStateKind::Loading) => {

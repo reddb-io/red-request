@@ -16,8 +16,6 @@ pub struct Tones {
     pub border: Hsla,
     pub ink: Hsla,
     pub muted: Hsla,
-    /// The faintest text ink (ink-subtle), for hints; it keeps 4.5:1 at caption size.
-    pub subtle: Hsla,
     /// Spacing, insets, control heights and icon sizes of the current density.
     pub sp: SpatialRoles,
     pub caption: Pixels,
@@ -34,7 +32,6 @@ impl Tones {
             border: palette.border.gpui(),
             ink: palette.ink.gpui(),
             muted,
-            subtle: palette.ink_subtle().gpui(),
             sp: appearance.spatial(),
             caption: appearance.text_size(TextRole::Caption),
         }

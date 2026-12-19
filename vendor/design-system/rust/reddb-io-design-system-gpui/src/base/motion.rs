@@ -681,8 +681,14 @@ impl ControlFrame {
     /// A tab or toggle can change its painted bounds without disturbing
     /// neighbouring segments or their keyboard focus targets.
     pub(super) fn selection_face(&self, a: &Appearance, selected: bool) -> Div {
+        self.selection_face_shaped(a, selected, div().rounded(a.radius()))
+    }
+
+    /// The selection face on a caller's shape: a group's segment rounds only
+    /// the group's outer corners, so its fill stays square against a neighbour.
+    pub(super) fn selection_face_shaped(&self, a: &Appearance, selected: bool, shape: Div) -> Div {
         let palette = a.palette();
-        let mut face = div().rounded(a.radius());
+        let mut face = shape;
         if selected {
             face = face.bg(palette.selected.gpui());
         } else if self.hovered || self.pressed {
