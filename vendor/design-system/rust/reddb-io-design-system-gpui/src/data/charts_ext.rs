@@ -622,52 +622,6 @@ impl RenderOnce for MatrixHeatmap {
     }
 }
 
-/// Compact metric headline paired with an inline bar trend chart.
-#[derive(IntoElement)]
-pub struct MetricChart {
-    appearance: Appearance,
-    label: SharedString,
-    value: SharedString,
-    samples: Vec<f64>,
-}
-
-impl MetricChart {
-    pub fn new(
-        appearance: &Appearance,
-        label: impl Into<SharedString>,
-        value: impl Into<SharedString>,
-        samples: Vec<f64>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            label: label.into(),
-            value: value.into(),
-            samples,
-        }
-    }
-}
-
-impl RenderOnce for MetricChart {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let scale = ZeroScale::new(self.samples.iter().copied());
-        let mut bars = div()
-            .w_full()
-            .h(px(56.))
-            .flex()
-            .flex_row()
-            .gap(px(3.));
-        for sample in self.samples {
-            bars = bars.child(column_bar(&scale, sample, a.palette().primary.gpui(), 2.));
-        }
-        Card::new(a)
-            .child(Text::new(a, self.label).role(TextRole::Caption).muted(true))
-            .child(Text::new(a, self.value).role(TextRole::Title).medium(true))
-            .child(div().pt(s.gap_sm()).child(bars))
-    }
-}
-
 /// Actual vs projected forecast chart highlighting the forecast horizon.
 #[derive(IntoElement)]
 pub struct ProjectionChart {

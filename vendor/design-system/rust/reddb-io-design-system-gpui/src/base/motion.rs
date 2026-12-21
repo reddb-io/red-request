@@ -12,10 +12,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The web `--reddb-shadow-sm` (0 1px 2px, ink at 12%), for a theme without one.
-const SHADOW_SM: crate::tokens::ShadowToken =
-    crate::tokens::ShadowToken { x: 0., y: 1., blur: 2., spread: 0., rgba: [7., 8., 10., 0.12] };
-
 /// How far the scroll shadow under a sticky header has come in: 0 at rest,
 /// 1 once `range` (one row) has passed under it. As the web's
 /// `scrollProgress`, it follows the scroll position, so calm and reduced
@@ -36,10 +32,35 @@ pub(crate) fn scroll_shadow(appearance: &Appearance, progress: f32) -> Vec<BoxSh
     if progress <= 0. {
         return Vec::new();
     }
-    let token = appearance.system.tokens.shadow_sm.unwrap_or(SHADOW_SM);
-    let [r, g, b, a] = token.rgba;
-    let color: gpui_kit::Hsla = gpui_kit::Rgba { r: r / 255., g: g / 255., b: b / 255., a: a * progress.min(1.) }.into();
-    vec![BoxShadow::new(px(token.x), px(token.y), color).blur_radius(px(token.blur)).spread_radius(px(token.spread))]
+    vec![appearance.shadow_token(crate::ShadowStep::Sm).box_shadow(progress)]
+}
+
+/// The scroll shadow cast over a scroll region from an edge `top` down its
+/// box: a strip that shows only what falls below the edge, as the web's box
+/// shadow under a sticky header or a region's top edge. Paint it after the
+/// rows, in a relative parent. None at rest.
+pub(crate) fn scroll_shade(appearance: &Appearance, progress: f32, top: Pixels) -> Option<AnyElement> {
+    use gpui_kit::TestSupportExt as _;
+    (progress > 0.).then(|| {
+        let reach = px(8.);
+        div()
+            .id("scroll-shadow")
+            .test_support()
+            .absolute()
+            .top(top)
+            .left_0()
+            .w_full()
+            .h(reach)
+            .overflow_hidden()
+            .child(div().absolute().top(-reach).left(-reach).right(-reach).h(reach).shadow(scroll_shadow(appearance, progress)))
+            .into_any_element()
+    })
+}
+
+/// How far a scroll region's top edge shadow has come in: `handle`'s offset
+/// over one row of `range`.
+pub(crate) fn scroll_handle_progress(handle: &gpui_kit::ScrollHandle, range: Pixels) -> f32 {
+    scroll_progress(-f32::from(handle.offset().y), f32::from(range))
 }
 
 /// A zero-blur spread shadow fills transparent controls on the WebGL
@@ -314,9 +335,14 @@ pub(crate) struct ArrivalFrame {
 /// and fades in on the settle spring, all on the Density's tempo. `None` once
 /// it has landed, and at once at calm or with reduced motion.
 pub(crate) fn arrival_frame(appearance: &Appearance, step: usize, elapsed: Duration) -> Option<ArrivalFrame> {
+    arrival_frame_at(appearance, step as f32, elapsed)
+}
+
+/// `arrival_frame` at a fractional stagger step, as a ripple's eased steps.
+pub(crate) fn arrival_frame_at(appearance: &Appearance, step: f32, elapsed: Duration) -> Option<ArrivalFrame> {
     let (spring, run) = appearance.settle().filter(|(_, run)| !run.is_zero())?;
     let spec = appearance.motion_spec();
-    let delay = Duration::from_secs_f32(spec.stagger_ms as f32 * step as f32 * appearance.motion_tempo() / 1000.);
+    let delay = Duration::from_secs_f32(spec.stagger_ms as f32 * step.max(0.) * appearance.motion_tempo() / 1000.);
     if elapsed >= delay + run {
         return None;
     }
@@ -330,6 +356,114 @@ pub(crate) fn arrival_frame(appearance: &Appearance, step: usize, elapsed: Durat
         opacity: progress.clamp(0., 1.),
         offset: px(4. * spec.hover_lift_px * (1. - progress)),
     })
+}
+
+/// The ripple's easing over distance, as the web `rippleEase`: the wave
+/// leaves the origin quickly and slows as it spreads (quadratic ease-out).
+pub(crate) fn ripple_ease(share: f32) -> f32 {
+    let x = share.clamp(0., 1.);
+    1. - (1. - x) * (1. - x)
+}
+
+/// Each changed cell's stagger step, 0 to `ARRIVAL_STEPS - 1` and fractional,
+/// as the web `rippleSteps`: its distance from the origin's centre over the
+/// farthest cell's, eased. The origin is the cell named, or else the first
+/// changed cell. A cell with no centre (one that just arrived) takes the last
+/// step. Steps are rounded to hundredths so web and GPUI agree.
+pub(crate) fn ripple_steps<K: Eq + Hash + Clone>(
+    centres: &HashMap<K, (f32, f32)>,
+    changed: &[K],
+    origin: Option<&K>,
+) -> HashMap<K, f32> {
+    let last = (ARRIVAL_STEPS - 1) as f32;
+    let from = origin
+        .and_then(|key| centres.get(key))
+        .or_else(|| changed.iter().find_map(|key| centres.get(key)))
+        .copied();
+    let distance = |(x, y): (f32, f32), (fx, fy): (f32, f32)| (x - fx).hypot(y - fy);
+    let farthest = from.map_or(0., |from| centres.values().fold(0f32, |far, &point| far.max(distance(point, from))));
+    changed
+        .iter()
+        .map(|key| {
+            let step = match (centres.get(key), from) {
+                (Some(&point), Some(from)) => {
+                    let share = if farthest > 0. { distance(point, from) / farthest } else { 0. };
+                    (ripple_ease(share) * last * 100.).round() / 100.
+                }
+                _ => last,
+            };
+            (key.clone(), step)
+        })
+        .collect()
+}
+
+/// Cells that change together re-enter one after another, outward from an
+/// origin cell by their distance from it: the web `RippleTracker` and `ripple`
+/// (`kits/data/src/core/ripple.ts`). Each re-enters as an arriving row does
+/// (`arrival_frame_at`). Nothing ripples on the first render or when no cell
+/// stayed (a new grid); calm and reduced motion have no entrance.
+pub(crate) struct Ripple<K, S> {
+    states: Option<HashMap<K, S>>,
+    /// Each cell's centre as last drawn, recorded after every prepaint.
+    pub(crate) centres: HashMap<K, (f32, f32)>,
+    marked: HashMap<K, (f32, Instant)>,
+}
+
+impl<K, S> Default for Ripple<K, S> {
+    fn default() -> Self {
+        Self { states: None, centres: HashMap::new(), marked: HashMap::new() }
+    }
+}
+
+impl<K: Eq + Hash + Clone, S: PartialEq> Ripple<K, S> {
+    /// Reads the cells and their states in display order at `now`; the cells
+    /// that changed start their entrance, outward from `origin`.
+    pub(crate) fn update(&mut self, cells: Vec<(K, S)>, origin: Option<&K>, now: Instant) {
+        let mut changed = Vec::new();
+        let mut arrived = HashSet::new();
+        let mut kept = 0;
+        if let Some(before) = self.states.as_ref().filter(|states| !states.is_empty()) {
+            for (key, state) in &cells {
+                match before.get(key) {
+                    None => {
+                        changed.push(key.clone());
+                        arrived.insert(key.clone());
+                    }
+                    Some(old) => {
+                        kept += 1;
+                        if old != state {
+                            changed.push(key.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let states: HashMap<K, S> = cells.into_iter().collect();
+        if kept > 0 && !changed.is_empty() {
+            let centres: HashMap<K, (f32, f32)> = self
+                .centres
+                .iter()
+                .filter(|(key, _)| states.contains_key(*key) && !arrived.contains(*key))
+                .map(|(key, point)| (key.clone(), *point))
+                .collect();
+            for (key, step) in ripple_steps(&centres, &changed, origin) {
+                self.marked.insert(key, (step, now));
+            }
+        }
+        self.marked
+            .retain(|key, (_, at)| states.contains_key(key) && now.saturating_duration_since(*at) < ARRIVAL_MEMORY);
+        self.states = Some(states);
+    }
+
+    /// Each cell still re-entering at `now`, with where it is on its way in.
+    pub(crate) fn frames(&self, appearance: &Appearance, now: Instant) -> HashMap<K, ArrivalFrame> {
+        self.marked
+            .iter()
+            .filter_map(|(key, (step, at))| {
+                arrival_frame_at(appearance, *step, now.saturating_duration_since(*at)).map(|frame| (key.clone(), frame))
+            })
+            .collect()
+    }
 }
 
 /// Which cells of a live table just took a new value, so each shows a write
@@ -1023,7 +1157,7 @@ pub(crate) fn surface_pop<E: Styled + IntoElement + 'static>(
     .into_any_element()
 }
 
-/// Animates a panel, notification, disclosure, accordion, or tab reveal gliding in
+/// Animates a panel, notification, or tab reveal gliding in
 /// from `(dx, dy)` over `slide_duration_ms` with cubic ease-out (`0ms` static on `Calm`).
 pub(crate) fn slide_reveal<E: Styled + IntoElement + 'static>(
     el: E,
@@ -1048,6 +1182,372 @@ pub(crate) fn slide_reveal<E: Styled + IntoElement + 'static>(
         },
     )
     .into_any_element()
+}
+
+/// Whether a panel unfolds, as the web `UnfoldTracker`
+/// (`kits/base/src/core/unfold.ts`): only one opened after it was seen
+/// closed. A panel open on its first render appears in its final state.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Unfolds {
+    was_open: bool,
+    closed_once: bool,
+    /// When the current opening began; `None` for a panel that appears as it is.
+    start: Option<Duration>,
+}
+
+impl Unfolds {
+    fn first(open: bool) -> Self {
+        Self { was_open: open, closed_once: !open, start: None }
+    }
+
+    /// Reads the open state `now`; returns when the unfolding began.
+    fn read(&mut self, open: bool, now: Duration) -> Option<Duration> {
+        if !open {
+            self.closed_once = true;
+            self.start = None;
+        } else if !self.was_open && self.closed_once {
+            self.start = Some(now);
+        }
+        self.was_open = open;
+        self.start
+    }
+}
+
+/// How far an opening panel has unfolded `elapsed` after it opened, as the
+/// web's `reddb-unfold` keyframes: the gentle spring (no overshoot) over its
+/// settle time × the Density tempo. 1 at rest, and at once when motion is
+/// calm or reduced (the web `--reddb-motion-unfold-duration: 0ms`).
+pub(crate) fn unfold_frame(appearance: &Appearance, elapsed: Duration) -> f32 {
+    if appearance.settle().is_none() {
+        return 1.;
+    }
+    let spring = appearance.spring(crate::SpringName::Gentle);
+    let run = spring.settle_ms as f32 * appearance.motion_tempo() / 1000.;
+    let t = elapsed.as_secs_f32() / run;
+    if run <= 0. || t >= 1. {
+        return 1.;
+    }
+    spring.position(t * spring.settle_ms as f32 / 1000.).clamp(0., 1.)
+}
+
+/// How far the panel `id` has unfolded: see [`unfold`].
+pub(crate) fn unfold_progress(
+    id: impl Into<ElementId>,
+    open: bool,
+    appearance: &Appearance,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let now = cx.background_executor().now();
+    let state = window.use_keyed_state((id.into(), "unfold"), cx, |_, _| (now, Cell::new(Unfolds::first(open))));
+    let (epoch, unfolds) = state.read(cx);
+    let mut next = unfolds.get();
+    let since = now.duration_since(*epoch);
+    let progress = next.read(open, since).map_or(1., |start| unfold_frame(appearance, since.saturating_sub(start)));
+    unfolds.set(next);
+    if progress < 1. {
+        window.request_animation_frame();
+    }
+    progress
+}
+
+/// Height to auto, as the web `[data-unfold]`: the panel takes its full
+/// height at once, so nothing below it moves per frame, and draws only the
+/// top `progress` of itself, its edge wiping down from the header. The clip
+/// reaches past its other three sides, so a focus ring is never cut, and
+/// hit-testing follows what is drawn.
+pub(crate) fn unfold(child: impl IntoElement, progress: f32) -> AnyElement {
+    if progress >= 1. {
+        return child.into_any_element();
+    }
+    Unfold { child: child.into_any_element(), progress }.into_any_element()
+}
+
+/// See [`unfold`].
+struct Unfold {
+    child: AnyElement,
+    progress: f32,
+}
+
+impl Unfold {
+    fn mask(&self, bounds: Bounds<Pixels>) -> gpui_kit::ContentMask<Pixels> {
+        let reach = px(10_000.);
+        gpui_kit::ContentMask {
+            bounds: Bounds {
+                origin: point(bounds.origin.x - reach, bounds.origin.y - reach),
+                size: size(bounds.size.width + reach * 2., reach + bounds.size.height * self.progress.max(0.)),
+            },
+        }
+    }
+}
+
+impl gpui_kit::Element for Unfold {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui_kit::LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mask = self.mask(bounds);
+        let child = &mut self.child;
+        window.with_content_mask(Some(mask), |window| child.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mask = self.mask(bounds);
+        let child = &mut self.child;
+        window.with_content_mask(Some(mask), |window| child.paint(window, cx));
+    }
+}
+
+/// The stagger steps one change spreads its moves over, as the web `LAYOUT_STAGGER_STEPS`.
+pub(crate) const LAYOUT_STAGGER_STEPS: usize = 8;
+
+/// One keyed item's slide to its new box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FlipRun {
+    /// How far from its box it starts, in pixels.
+    dx: f32,
+    dy: f32,
+    /// When it leaves its stagger wait.
+    start: Instant,
+    /// Whole distances per spring second.
+    velocity: f32,
+    /// How long it runs, in spring seconds, from that velocity.
+    span: f32,
+}
+
+impl FlipRun {
+    /// How far it still sits from its box at `now`, and whether it still moves.
+    fn left(&self, now: Instant, spring: SpringSpec, tempo: f32) -> (f32, f32, bool) {
+        let Some(elapsed) = now.checked_duration_since(self.start) else {
+            return (self.dx, self.dy, true);
+        };
+        let t = elapsed.as_secs_f32() / tempo;
+        if t >= self.span {
+            return (0., 0., false);
+        }
+        let left = 1. - spring.state(t, self.velocity).0;
+        (self.dx * left, self.dy * left, true)
+    }
+
+    /// The velocity a new move of `(dx, dy)` keeps from this run at `now`,
+    /// along the new move's longer axis, as the web `carriedVelocity`.
+    fn carried(&self, now: Instant, spring: SpringSpec, tempo: f32, dx: f32, dy: f32) -> f32 {
+        let t = now.saturating_duration_since(self.start).as_secs_f32() / tempo;
+        if t >= self.span {
+            return 0.;
+        }
+        let velocity = spring.state(t, self.velocity).1;
+        let (travel, along) = if dx.abs() >= dy.abs() { (-dx, -self.dx) } else { (-dy, -self.dy) };
+        if travel.abs() < 1. {
+            return 0.;
+        }
+        (along * velocity / travel).clamp(-MAX_CARRIED_VELOCITY, MAX_CARRIED_VELOCITY)
+    }
+}
+
+/// FLIP for insert, remove and reorder, as the web `layoutFlip`
+/// (`kits/base/src/core/layout-flip.ts`). When a keyed collection's keys
+/// change, every item that stays slides from the box it was drawn in last
+/// frame to its new one, on the motion level's settle spring × the Density
+/// tempo, siblings one stagger step apart. Its layout box takes the new place
+/// at once; the slide is an offset on what it draws.
+///
+/// Nothing moves on the first frame or on a resize; a new result set (fewer
+/// than half the keys stay) lands at once; a change mid-slide starts from what
+/// is drawn with the speed it had. Calm and reduced motion land at once.
+#[derive(Debug, Default)]
+pub(crate) struct LayoutFlip {
+    order: Option<Vec<gpui_kit::SharedString>>,
+    /// Each item's layout origin, as drawn last frame (without its slide).
+    layout: HashMap<gpui_kit::SharedString, gpui_kit::Point<Pixels>>,
+    runs: HashMap<gpui_kit::SharedString, FlipRun>,
+    /// Whether this frame follows a change of keys.
+    changing: bool,
+    /// Moves planned so far this frame, for their stagger steps.
+    steps: usize,
+}
+
+impl LayoutFlip {
+    /// Reads the keys in display order at the start of a frame.
+    pub(crate) fn begin(&mut self, keys: &[gpui_kit::SharedString]) {
+        self.changing = match &self.order {
+            Some(old) if old.as_slice() != keys => {
+                let kept = keys.iter().filter(|key| old.contains(key)).count();
+                let moves = kept > 0 && kept * 2 >= old.len().max(keys.len());
+                if !moves {
+                    self.runs.clear();
+                }
+                moves
+            }
+            _ => false,
+        };
+        self.layout.retain(|key, _| keys.contains(key));
+        self.runs.retain(|key, _| keys.contains(key));
+        self.order = Some(keys.to_vec());
+        self.steps = 0;
+    }
+
+    /// The offset to draw `key` at, whose layout box now starts at `origin`,
+    /// and whether it still moves. `spring` is `None` when motion is calm or reduced.
+    pub(crate) fn place(
+        &mut self,
+        key: &gpui_kit::SharedString,
+        origin: gpui_kit::Point<Pixels>,
+        now: Instant,
+        spring: Option<SpringSpec>,
+        tempo: f32,
+        stagger: Duration,
+    ) -> (gpui_kit::Point<Pixels>, bool) {
+        let Some(spring) = spring else {
+            self.runs.clear();
+            self.layout.insert(key.clone(), origin);
+            return (point(px(0.), px(0.)), false);
+        };
+        let previous = self.layout.insert(key.clone(), origin);
+        if self.changing
+            && let Some(previous) = previous
+        {
+            let was = self.runs.get(key).copied();
+            let (ox, oy, _) = was.map_or((0., 0., false), |run| run.left(now, spring, tempo));
+            let dx = f32::from(previous.x - origin.x) + ox;
+            let dy = f32::from(previous.y - origin.y) + oy;
+            if dx.abs() >= 0.5 || dy.abs() >= 0.5 {
+                let step = self.steps.min(LAYOUT_STAGGER_STEPS - 1);
+                self.steps += 1;
+                let velocity = was.map_or(0., |run| run.carried(now, spring, tempo, dx, dy));
+                // An item already sliding keeps going; only a fresh move waits its stagger step.
+                let delay = if was.is_some() { Duration::ZERO } else { stagger * step as u32 };
+                let span = if velocity == 0. { spring.settle_ms as f32 / 1000. } else { spring.settle_seconds(velocity) };
+                self.runs.insert(key.clone(), FlipRun { dx, dy, start: now + delay, velocity, span });
+            } else {
+                self.runs.remove(key);
+            }
+        }
+        let Some(run) = self.runs.get(key) else {
+            return (point(px(0.), px(0.)), false);
+        };
+        let (x, y, moving) = run.left(now, spring, tempo);
+        if !moving {
+            self.runs.remove(key);
+        }
+        (point(px(x), px(y)), moving)
+    }
+}
+
+/// Draws `child`, keyed `key` in the collection `flip`, sliding from where it
+/// was drawn when the collection's keys change. See [`LayoutFlip`].
+pub(crate) fn layout_flip_item(
+    flip: gpui_kit::Entity<LayoutFlip>,
+    key: gpui_kit::SharedString,
+    appearance: &Appearance,
+    child: AnyElement,
+) -> AnyElement {
+    let tempo = appearance.motion_tempo();
+    let spring = appearance.settle().map(|(spring, _)| spring);
+    let stagger = Duration::from_secs_f32(appearance.motion_spec().stagger_ms as f32 * tempo / 1000.);
+    FlipItem { flip, key, spring, tempo, stagger, child }.into_any_element()
+}
+
+/// See [`layout_flip_item`].
+struct FlipItem {
+    flip: gpui_kit::Entity<LayoutFlip>,
+    key: gpui_kit::SharedString,
+    spring: Option<SpringSpec>,
+    tempo: f32,
+    stagger: Duration,
+    child: AnyElement,
+}
+
+impl gpui_kit::Element for FlipItem {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui_kit::LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let now = cx.background_executor().now();
+        let (key, spring, tempo, stagger) = (self.key.clone(), self.spring, self.tempo, self.stagger);
+        let (offset, moving) = self
+            .flip
+            .update(cx, |flip, _| flip.place(&key, bounds.origin, now, spring, tempo, stagger));
+        if moving {
+            window.request_animation_frame();
+        }
+        let child = &mut self.child;
+        window.with_element_offset(offset, |window| child.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
 }
 
 /// The web `--reddb-easing-exit`, for a theme without one: a leaving surface
@@ -1144,6 +1644,63 @@ impl gpui_kit::Element for WithoutHits {
 mod tests {
     use super::*;
     use crate::MotionLevel;
+
+    #[test]
+    fn a_keyed_item_slides_from_where_it_was_drawn_when_the_keys_change() {
+        use crate::SpringName;
+        use gpui_kit::SharedString;
+        let spring = Some(SpringSpec::default_for(SpringName::Snappy));
+        let stagger = Duration::from_millis(24);
+        let keys = |names: &[&str]| names.iter().map(|n| SharedString::from(n.to_string())).collect::<Vec<_>>();
+        let at = |y: f32| point(px(0.), px(y));
+        let key = |n: &str| SharedString::from(n.to_string());
+        let t0 = Instant::now();
+        let mut flip = LayoutFlip::default();
+        // First frame: everything is drawn in place.
+        flip.begin(&keys(&["a", "b", "c"]));
+        for (n, y) in [("a", 0.), ("b", 100.), ("c", 200.)] {
+            assert_eq!(flip.place(&key(n), at(y), t0, spring, 1., stagger), (at(0.), false));
+        }
+        // A resize moves boxes without a change of keys: nothing slides.
+        flip.begin(&keys(&["a", "b", "c"]));
+        for (n, y) in [("a", 0.), ("b", 110.), ("c", 220.)] {
+            assert_eq!(flip.place(&key(n), at(y), t0, spring, 1., stagger), (at(0.), false));
+        }
+        // `c` moves to the front: it starts where it was drawn (220 → 0), the
+        // others shift down, one stagger step after the other.
+        let t1 = t0 + Duration::from_millis(500);
+        flip.begin(&keys(&["c", "a", "b"]));
+        assert_eq!(flip.place(&key("c"), at(0.), t1, spring, 1., stagger), (at(220.), true));
+        assert_eq!(flip.place(&key("a"), at(100.), t1, spring, 1., stagger), (at(-100.), true));
+        assert_eq!(flip.place(&key("b"), at(200.), t1, spring, 1., stagger), (at(-90.), true));
+        // Later frames carry on without a change of keys; `b` is still waiting its two steps at 30ms.
+        let t2 = t1 + Duration::from_millis(30);
+        flip.begin(&keys(&["c", "a", "b"]));
+        let (c, _) = flip.place(&key("c"), at(0.), t2, spring, 1., stagger);
+        assert!(c.y < px(220.) && c.y > px(0.));
+        let (b, _) = flip.place(&key("b"), at(200.), t2, spring, 1., stagger);
+        assert_eq!(b.y, px(-90.));
+        // Changed back mid-slide: `c` starts from what is drawn (no jump), keeping its speed.
+        let drawn = f32::from(c.y);
+        let t3 = t2;
+        flip.begin(&keys(&["a", "b", "c"]));
+        let (back, moving) = flip.place(&key("c"), at(200.), t3, spring, 1., stagger);
+        assert!(moving);
+        assert!((f32::from(back.y) - (drawn - 200.)).abs() < 0.01, "{back:?} vs {drawn}");
+        assert!(flip.runs[&key("c")].velocity != 0.);
+        // Settled once the spring has run: at rest in its box.
+        let late = t3 + Duration::from_secs(2);
+        flip.begin(&keys(&["a", "b", "c"]));
+        assert_eq!(flip.place(&key("c"), at(200.), late, spring, 1., stagger), (at(0.), false));
+        // A new result set (fewer than half the keys stay) lands at once.
+        flip.begin(&keys(&["x", "y", "a"]));
+        assert_eq!(flip.place(&key("a"), at(0.), late, spring, 1., stagger), (at(0.), false));
+        flip.place(&key("x"), at(100.), late, spring, 1., stagger);
+        flip.place(&key("y"), at(200.), late, spring, 1., stagger);
+        // Calm and reduced motion land at once.
+        flip.begin(&keys(&["y", "x", "a"]));
+        assert_eq!(flip.place(&key("y"), at(0.), late, None, 1., stagger), (at(0.), false));
+    }
 
     #[test]
     fn a_range_thumb_grows_by_the_level_like_the_web() {
@@ -1315,6 +1872,65 @@ mod tests {
     }
 
     #[test]
+    fn a_ripple_spreads_from_its_origin_by_eased_distance_as_the_web() {
+        // The web's fixture (kits/data/test/ripple.test.ts): a 4 x 2 grid of cells
+        // 100 wide and 40 tall, rippling out from the second cell of the second row.
+        let mut centres = HashMap::new();
+        for row in 0..2 {
+            for column in 0..4 {
+                centres.insert(format!("{row}{column}"), (50. + 100. * column as f32, 20. + 40. * row as f32));
+            }
+        }
+        let mut keys: Vec<String> = centres.keys().cloned().collect();
+        keys.sort();
+        let steps = ripple_steps(&centres, &keys, Some(&"11".to_string()));
+        let expected = [("00", 5.44), ("01", 2.48), ("02", 5.44), ("03", 7.), ("10", 5.18), ("11", 0.), ("12", 5.18), ("13", 7.)];
+        for (key, step) in expected {
+            assert_eq!(steps[key], step, "{key}");
+        }
+        // Without an origin it starts at the first changed cell; a cell with no centre waits the last step.
+        let steps = ripple_steps(&centres, &["13".to_string(), "new".to_string()], None);
+        assert_eq!((steps["13"], steps["new"]), (0., 7.));
+    }
+
+    #[test]
+    fn cells_ripple_only_when_their_state_changes_in_a_grid_already_shown() {
+        use crate::Scheme;
+        use gpui_kit::{HeadlessAppContext, platform};
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, std::sync::Arc::new(crate::Assets));
+        let a = app.update(|cx| {
+            let appearance = Appearance::initialize(cx, Scheme::Light);
+            cx.set_reduce_motion(false);
+            appearance.for_app(cx).with_motion(MotionLevel::Tactile)
+        });
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut ripple = Ripple::<&'static str, u8>::default();
+        ripple.update(vec![("a", 0), ("b", 0), ("c", 0)], None, at(0));
+        assert!(ripple.frames(&a, at(0)).is_empty(), "a first render does not ripple");
+        ripple.centres = HashMap::from([("a", (0., 0.)), ("b", (100., 0.)), ("c", (200., 0.))]);
+        ripple.update(vec![("a", 1), ("b", 1), ("c", 0)], Some(&"b"), at(10));
+        let frames = ripple.frames(&a, at(10));
+        let mut keys: Vec<_> = frames.keys().copied().collect();
+        keys.sort();
+        assert_eq!(keys, ["a", "b"]);
+        // The origin rises in at once; "a" (as far as any cell) waits the last step unseen.
+        assert_eq!(frames["a"].opacity, 0.);
+        let wait = (24. * 7. * a.motion_tempo()) as u64;
+        assert!(ripple.frames(&a, at(10 + wait - 2)).get("a").is_some_and(|frame| frame.opacity == 0.));
+        assert!(ripple.frames(&a, at(10 + wait + 20)).get("a").is_some_and(|frame| frame.opacity > 0.));
+        assert!(ripple.frames(&a, at(10 + 2000)).is_empty());
+        // A new grid (no cell stayed) lands at once; calm and reduced motion have no entrance.
+        ripple.update(vec![("x", 0), ("y", 0)], None, at(3000));
+        assert!(ripple.frames(&a, at(3000)).is_empty());
+        let mut calm = Ripple::<&'static str, u8>::default();
+        calm.update(vec![("a", 0)], None, at(0));
+        calm.update(vec![("a", 1)], None, at(10));
+        assert!(calm.frames(&a.with_motion(MotionLevel::Calm), at(10)).is_empty());
+    }
+
+    #[test]
     fn rows_arrive_only_into_a_collection_already_shown_as_the_web_tracker() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
@@ -1405,6 +2021,59 @@ mod tests {
         assert_eq!(receipt_frame(&calm, ms(total - 10.)), Some(1.));
         assert_eq!(receipt_frame(&calm, ms(total + 1.)), None);
         assert!(Duration::from_secs_f32(total / 1000.) < RECEIPT_MEMORY);
+    }
+
+    #[test]
+    fn only_a_panel_opened_after_it_was_seen_closed_unfolds() {
+        let ms = Duration::from_millis;
+        // Open on its first render: it appears as it is, and stays so while open.
+        let mut first = Unfolds::first(true);
+        assert_eq!(first.read(true, ms(0)), None);
+        assert_eq!(first.read(true, ms(50)), None);
+        // Closed, then opened: it unfolds from the moment it opened.
+        assert_eq!(first.read(false, ms(100)), None);
+        assert_eq!(first.read(true, ms(120)), Some(ms(120)));
+        assert_eq!(first.read(true, ms(300)), Some(ms(120)));
+        // Closed on its first render: its first opening unfolds.
+        let mut closed = Unfolds::first(false);
+        assert_eq!(closed.read(false, ms(0)), None);
+        assert_eq!(closed.read(true, ms(40)), Some(ms(40)));
+    }
+
+    #[test]
+    fn an_opening_panel_unfolds_on_the_gentle_spring_at_the_density_tempo() {
+        use crate::{Appearance, Density, Scheme};
+        use gpui_kit::{HeadlessAppContext, platform};
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, std::sync::Arc::new(crate::Assets));
+        // Installing the Kit reads the host's reduced motion (Windows with
+        // animation effects off reads as reduced). Motion is what is under test.
+        let appearance = app.update(|cx| {
+            let appearance = Appearance::initialize(cx, Scheme::Light);
+            cx.set_reduce_motion(false);
+            appearance.for_app(cx)
+        });
+        let ms = |ms: f32| Duration::from_secs_f32(ms / 1000.);
+        let gentle = SpringSpec::default_for(crate::SpringName::Gentle);
+        for level in [MotionLevel::Tactile, MotionLevel::Expressive, MotionLevel::Playful] {
+            for density in [Density::Tiny, Density::Comfortable] {
+                let a = appearance.with_motion(level).region(Some(density));
+                let run = 570. * a.motion_tempo();
+                assert_eq!(unfold_frame(&a, Duration::ZERO), 0.);
+                // The gentle spring itself, on the Density's clock, whatever the level's settle spring.
+                let quarter = unfold_frame(&a, ms(run / 4.));
+                assert!((quarter - gentle.position(0.57 / 4.)).abs() < 1e-4, "{quarter}");
+                let mut last = 0.;
+                for step in 0..=20 {
+                    let p = unfold_frame(&a, ms(run * step as f32 / 20.));
+                    assert!((last..=1.).contains(&p), "no overshoot, never back: {p}");
+                    last = p;
+                }
+                assert_eq!(unfold_frame(&a, ms(run + 1.)), 1.);
+            }
+        }
+        // Calm shows it at once.
+        assert_eq!(unfold_frame(&appearance.with_motion(MotionLevel::Calm), Duration::ZERO), 1.);
     }
 
     #[test]

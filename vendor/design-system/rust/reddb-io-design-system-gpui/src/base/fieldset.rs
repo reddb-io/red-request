@@ -1,7 +1,9 @@
-use crate::{Appearance, TextRole, specs::fieldset as fieldset_spec};
+use crate::{
+    Appearance,
+    specs::{field as field_spec, fieldset as fieldset_spec},
+};
 use gpui_kit::{
-    AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, component::group_box::GroupBox, div, prelude::FluentBuilder as _,
 };
@@ -135,28 +137,11 @@ impl RenderOnce for Fieldset {
                 self.controls
                     .map_or_else(Vec::new, |controls| controls(context)),
             )
-            // Field's help: the label's size in the regular weight, in the hint's ink.
-            .children(self.help.map(|help| {
-                appearance
-                    .text(appearance.label_role())
-                    .font_weight(FontWeight::NORMAL)
-                    .id((self.id.clone(), "help"))
-                    .test_support()
-                    .role(Role::Label)
-                    .aria_label(help.clone())
-                    .text_color(appearance.hint_ink())
-                    .child(help)
-            }))
-            .children(self.error.map(|error| {
-                appearance
-                    .text(TextRole::Caption)
-                    .id((self.id.clone(), "error"))
-                    .test_support()
-                    .role(Role::Alert)
-                    .aria_label(error.clone())
-                    .text_color(palette.danger.gpui())
-                    .child(error)
-            }));
+            .children(self.help.map(|help| help_text(appearance, &self.id, help)))
+            .children(
+                self.error
+                    .map(|error| error_text(appearance, &self.id, error)),
+            );
         div()
             .id(self.id)
             .test_support()
@@ -170,6 +155,58 @@ impl RenderOnce for Fieldset {
     }
 }
 
-fn nonempty(text: SharedString) -> Option<SharedString> {
+/// A group's help under its controls: Field's help slot (the label's size in
+/// the regular weight, in the hint's ink), as the web's `field().help()`.
+pub(crate) fn help_text(appearance: &Appearance, id: &ElementId, help: SharedString) -> AnyElement {
+    feedback(
+        appearance,
+        id,
+        "help",
+        &field_slots().help,
+        help,
+        Role::Label,
+    )
+}
+
+/// A group's validation message under its controls: Field's error slot (the
+/// label role in danger ink), as the web's `field().error()`, announced as an
+/// alert.
+pub(crate) fn error_text(
+    appearance: &Appearance,
+    id: &ElementId,
+    error: SharedString,
+) -> AnyElement {
+    feedback(
+        appearance,
+        id,
+        "error",
+        &field_slots().error,
+        error,
+        Role::Alert,
+    )
+}
+
+fn field_slots() -> field_spec::Slots {
+    field_spec::resolve(field_spec::Props::default())
+}
+
+fn feedback(
+    appearance: &Appearance,
+    id: &ElementId,
+    part: &'static str,
+    slot: &crate::specs::SpecSlot,
+    text: SharedString,
+    role: Role,
+) -> AnyElement {
+    slot.apply_text(div(), appearance)
+        .id((id.clone(), part))
+        .test_support()
+        .role(role)
+        .aria_label(text.clone())
+        .child(text)
+        .into_any_element()
+}
+
+pub(crate) fn nonempty(text: SharedString) -> Option<SharedString> {
     (!text.trim().is_empty()).then_some(text)
 }

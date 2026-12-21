@@ -6944,6 +6944,7 @@ dependencies = [
  "form_urlencoded",
  "gpui-kit",
  "jiff 1.1.1",
+ "regex",
  "serde",
  "serde_json",
  "smallvec",

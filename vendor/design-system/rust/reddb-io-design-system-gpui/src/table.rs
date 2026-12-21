@@ -470,42 +470,28 @@ impl Table {
         // The web's collapsed borders draw a rule below its row: the heading band keeps
         // the full row height over its edge rule, and a ruled body row keeps its rule
         // within the row, so the last row, which has none, ends a pixel short.
+        // A summary has no frame above its headings, so the web's collapsed rules fall on
+        // half pixels the other way: the heading band keeps its rule within the row, and
+        // the rows sit half a pixel below it, 40.5 at the table row. Chrome paints that
+        // half pixel as a whole one above the first row's rule and another above the
+        // frame's edge, and draws the rows' text on the pixel above, where these rows
+        // keep it.
         let rule_width = px(1.);
         let ruled = self.dividers != TableDividers::None;
+        let heading_height = if summary { row_height } else { row_height + rule_width };
         // The headings read as an eyebrow: muted caption capitals on the sunken band, over
         // the edge rule. The accessible name keeps the column's own case.
         // Once a row has passed under the headings, they cast the scroll shadow,
         // as the web's sticky header does; at rest they draw none.
         let scrolled = self.scroll.as_ref().map_or(0., |handle| {
-            let top = -f32::from(handle.0.borrow().base_handle.offset().y);
-            crate::base::motion::scroll_progress(top, f32::from(row_height))
+            crate::base::motion::scroll_handle_progress(&handle.0.borrow().base_handle, row_height)
         });
         // The rows paint after the headings, so the shadow is cast over them: a
         // strip at the top of the rows shows only what falls below the
         // headings' edge, as the web's box shadow under its sticky cells.
-        let shade = (scrolled > 0.).then(|| {
-            let reach = px(8.);
-            div()
-                .id("scroll-shadow")
-                .test_support()
-                .absolute()
-                .top(row_height + rule_width)
-                .left_0()
-                .w_full()
-                .h(reach)
-                .overflow_hidden()
-                .child(
-                    div()
-                        .absolute()
-                        .top(-reach)
-                        .left(-reach)
-                        .right(-reach)
-                        .h(reach)
-                        .shadow(crate::base::motion::scroll_shadow(appearance, scrolled)),
-                )
-        });
+        let shade = crate::base::motion::scroll_shade(appearance, scrolled, row_height + rule_width);
         let header = row("column-headings".into(), 0, Some(&slots.header))
-            .h(row_height + rule_width)
+            .h(heading_height)
             .font_family(appearance.sans_family())
             .children(
                 numbered
@@ -517,7 +503,7 @@ impl Table {
                         let label = if summary { name.clone() } else { name.to_uppercase().into() };
                         let text = slots.text.apply(div(), appearance).child(label).into_any_element();
                         cell(&slots.head, index, None, Role::ColumnHeader, name, text)
-                            .h(row_height + rule_width)
+                            .h(heading_height)
                     }),
             );
         let canvas = palette.canvas.gpui();
@@ -624,7 +610,9 @@ impl Table {
                     .min_h_0()
                     .w_full()
                     .child(header)
+                    .when(summary, |rows| rows.child(div().flex_none().h(rule_width)))
                     .child(body)
+                    .when(summary && row_count > 0, |rows| rows.child(div().flex_none().h(rule_width)))
                     .children(shade),
             )
             .when(row_count == 0, |view| {

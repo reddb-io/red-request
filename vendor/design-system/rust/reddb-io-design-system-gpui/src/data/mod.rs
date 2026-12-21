@@ -9,7 +9,7 @@ mod kpi_card;
 mod plot;
 mod table;
 mod summary_table;
-pub use summary_table::{SummaryTable, SummaryPriority};
+pub use summary_table::{SummaryPriority, SummaryTable, SummaryTableSize};
 mod table_explorer;
 mod tree;
 
@@ -17,7 +17,7 @@ pub use crate::table::TableDividers;
 pub use crate::{SeriesRole, Table, TableCell, TableError};
 pub use charts::{
     BarCategory, BarChart, ChartCurve, ChartSize, Histogram, Sparkline, SparklineVariant,
-    TimeSeries, TimeSeriesDataset, TimeSeriesPoint, MonitorOptions, MonitorView, CountPlacement, LegendOverflow,
+    TimeSeries, TimeSeriesDataset, TimeSeriesPoint, TimeSeriesSize, TimeSeriesVariant, MonitorOptions, MonitorView, CountPlacement, LegendOverflow,
 };
 pub use json_tree::{JsonTree, JsonTreeError, JsonTreeEvent};
 pub use key_value_table::{KeyValueRow, KeyValueTable, KeyValueTableSize};
@@ -54,6 +54,7 @@ mod diagrams;
 mod geometry;
 mod explorers;
 mod viewers;
+mod metric_chart;
 mod viz_frame;
 mod viz_sync;
 
@@ -82,9 +83,10 @@ pub use viz_sync::{
 
 pub use charts_ext::{
     Candle, Candlestick, ChartSlice, CompositeChart, DonutChart, Gantt, GanttTask, GeoMap,
-    Heatmap, MatrixHeatmap, MetricChart, PieChart, ProjectionChart, Quadrant, Radar, Sankey,
+    Heatmap, MatrixHeatmap, PieChart, ProjectionChart, Quadrant, Radar, Sankey,
     Scatter, Treemap, Waterfall,
 };
+pub use metric_chart::{MetricAggregate, MetricChart, MetricChartSize, MetricChartVariant};
 pub use diagrams::{
     Diagram, EntityRelationship, ExplodedLayers, Graph, IsometricBlock, IsometricScene,
     ObjectStack, PanZoomViewport, SceneViewport, SchemaDiagram, SequenceDiagram, WorkflowDiagram,

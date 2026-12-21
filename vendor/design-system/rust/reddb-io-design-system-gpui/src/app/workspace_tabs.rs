@@ -1,4 +1,4 @@
-use crate::{Appearance, TextRole};
+use crate::{Appearance, TextRole, specs::workspace_tabs as spec};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
@@ -6,6 +6,11 @@ use gpui_kit::{
     TestSupportExt, Window, div, px,
 };
 use std::{collections::HashMap, rc::Rc};
+
+/// The tab row's size relative to Density, from its Component Spec: `Md` (the
+/// default) is a workspace's row, `Sm` and `Xs` a tool window's denser strip,
+/// `Lg` a touch-first workspace.
+pub use crate::specs::workspace_tabs::Size as WorkspaceTabsSize;
 
 /// A document presented by the caller. IDs stay stable across selection and closing.
 #[derive(Clone)]
@@ -40,9 +45,9 @@ pub enum WorkspaceTabEvent {
 
 /// Controlled document tabs with keyboard navigation and a separate close target.
 ///
-/// The strip is the web's document tab row: each tab is its label between
-/// `inset_sm` on every side over a 2px rail, so the row is a body line plus
-/// those insets ([`Self::height`]). The accessible copy defaults to the web's
+/// The strip is the web's document tab row, from the WorkspaceTabs Spec: each
+/// tab is its label between the size's insets over a 2px rail, never shorter
+/// than a control of its size ([`Self::row_height`]). The accessible copy defaults to the web's
 /// English; set [`Self::close_label`], [`Self::dirty_label`] and
 /// [`Self::busy_label`] for another language.
 pub struct WorkspaceTabs {
@@ -51,6 +56,7 @@ pub struct WorkspaceTabs {
     close_label: SharedString,
     dirty_label: SharedString,
     busy_label: SharedString,
+    size: WorkspaceTabsSize,
     focus: HashMap<usize, FocusHandle>,
     scroll: ScrollHandle,
 }
@@ -66,6 +72,7 @@ impl WorkspaceTabs {
             close_label: "Close".into(),
             dirty_label: "Unsaved changes".into(),
             busy_label: "Running".into(),
+            size: WorkspaceTabsSize::Md,
             focus: HashMap::new(),
             scroll: ScrollHandle::new(),
         }
@@ -89,10 +96,41 @@ impl WorkspaceTabs {
         self
     }
 
-    /// The web's tab row height: a body line between `inset_sm` above and
-    /// below, over the 2px rail. The host's rule under the row is not in it.
+    /// The tab row's size: `Md` by default, as the web's `size`.
+    pub fn size(mut self, size: WorkspaceTabsSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// The `Md` tab row's height; see [`Self::row_height`].
     pub fn height(a: &Appearance) -> Pixels {
-        a.text_line_height(TextRole::Body) + a.spatial().inset_sm() * 2. + px(RAIL)
+        Self::height_at(a, WorkspaceTabsSize::Md)
+    }
+
+    /// This strip's row height: its size's line between the Spec's insets above
+    /// and below over the 2px rail, never under a control of that size (the web's
+    /// `min-h`, which holds the rail). The host's rule under the row is not in it.
+    pub fn row_height(&self, a: &Appearance) -> Pixels {
+        Self::height_at(a, self.size)
+    }
+
+    fn height_at(a: &Appearance, size: WorkspaceTabsSize) -> Pixels {
+        let trigger = spec::resolve(spec::Props { size }).trigger;
+        let line = a.text_line_height(trigger.resolve_role(a).unwrap_or(TextRole::Body));
+        let content = line + trigger.resolve_padding_y(a) * 2. + px(RAIL);
+        content.max(trigger.resolve_min_height(a).unwrap_or(px(0.)))
+    }
+
+    /// The close cell's button height: a control a step below the tab, as the
+    /// web's Button `size`, so the button and the rail fit in the row.
+    fn close_height(&self, a: &Appearance) -> Pixels {
+        let s = a.spatial();
+        match self.size {
+            WorkspaceTabsSize::Xs => s.control_height_2xs(),
+            WorkspaceTabsSize::Sm => s.control_height_xs(),
+            WorkspaceTabsSize::Md => s.control_height_sm(),
+            WorkspaceTabsSize::Lg => s.control_height_md(),
+        }
     }
 
     /// Restores focus to an existing document after the owner removes a tab.
@@ -133,6 +171,12 @@ impl WorkspaceTabs {
         let on_event = Rc::new(on_event);
         let p = a.palette();
         let s = a.spatial();
+        let slots = spec::resolve(spec::Props { size: self.size });
+        // The row's height is the host's: the Spec's min height (which holds the
+        // rail on the web) is in it, so the trigger only fills what is above the rail.
+        let trigger = crate::specs::SpecSlot { min_height: None, ..slots.trigger };
+        let role = trigger.resolve_role(a).unwrap_or(TextRole::Body);
+        let close_height = self.close_height(a);
         let focus_color = a.workspace_colors().focus.gpui();
         // The web's `rounded-t-sm`.
         let corner = px(2.);
@@ -172,10 +216,11 @@ impl WorkspaceTabs {
                 let enabled = enabled.clone();
                 let scroll = self.scroll.clone();
                 let closable = item.closable && !item.disabled;
-                // The trigger: the label and its status between `inset_sm` on
-                // every side, the web's `max-w` of eight controls and `min-w`
-                // of a touch target.
-                let tab = div()
+                // The trigger: the label and its status between the Spec's
+                // insets, the web's `max-w` of eight controls and the Spec's
+                // `min-w` of a touch target.
+                let tab = trigger
+                    .apply(div(), a)
                     .id(("workspace-tab", id))
                     .test_support()
                     .role(Role::Tab)
@@ -187,13 +232,8 @@ impl WorkspaceTabs {
                     .when(!description.is_empty(), |tab| {
                         tab.aria_description(description)
                     })
-                    .min_w(s.target_min())
                     .max_w(s.control_height_md() * 8.)
                     .h_full()
-                    .flex()
-                    .items_center()
-                    .gap(s.gap_sm())
-                    .p(s.inset_sm())
                     .rounded_tl(corner)
                     .when(!closable, |tab| tab.rounded_tr(corner))
                     .when(!active && !item.disabled, |tab| {
@@ -201,7 +241,7 @@ impl WorkspaceTabs {
                     })
                     .focus_visible(|style| style.bg(focus_color.opacity(0.16)))
                     .child(
-                        a.text(TextRole::Body)
+                        a.text(role)
                             .text_color(p.ink.gpui())
                             .when(active, |label| label.font_weight(FontWeight::MEDIUM))
                             .min_w_0()
@@ -209,12 +249,7 @@ impl WorkspaceTabs {
                             .child(label.clone()),
                     )
                     .when_some(status, |tab, status| {
-                        tab.child(
-                            a.text(TextRole::Caption)
-                                .text_color(p.muted.gpui())
-                                .flex_none()
-                                .child(status),
-                        )
+                        tab.child(slots.status.apply(div(), a).child(status))
                     })
                     .when_some(self.focus.get(&id), |tab, focus| {
                         let click_focus = focus.clone();
@@ -269,8 +304,8 @@ impl WorkspaceTabs {
                     .when(item.disabled, |item| item.opacity(0.5))
                     .child(tab)
                     .when(closable, |tab| {
-                        // The web's close cell: a ghost `sm` Button, a control
-                        // tall and at least a touch target wide.
+                        // The web's close cell: a ghost Button a step below the
+                        // tab, a control tall and at least a touch target wide.
                         tab.child(
                             div().flex().items_center().child(
                                 div()
@@ -283,8 +318,8 @@ impl WorkspaceTabs {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .h(s.control_height_sm())
-                                    .w(s.control_height_sm().max(s.target_min()))
+                                    .h(close_height)
+                                    .w(close_height.max(s.target_min()))
                                     .rounded(a.radius())
                                     .cursor_pointer()
                                     .text_color(p.muted.gpui())
@@ -394,6 +429,76 @@ mod tests {
             let tab = window.find_by_label("Draft, Running").bounds();
             // The trigger stands on the rail, as the web's on its `border-b-2`.
             assert_eq!(tab.size.height + px(RAIL), height);
+        })
+        .unwrap();
+    }
+    const SIZES: [WorkspaceTabsSize; 4] = [
+        WorkspaceTabsSize::Xs,
+        WorkspaceTabsSize::Sm,
+        WorkspaceTabsSize::Md,
+        WorkspaceTabsSize::Lg,
+    ];
+
+    /// One closable "Draft" strip at each size, each on its own row height.
+    struct Sized {
+        appearance: Appearance,
+        strips: Vec<WorkspaceTabs>,
+    }
+
+    impl Render for Sized {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let a = self.appearance.clone();
+            let items = [WorkspaceTab::new(1, "Draft")];
+            div().flex().flex_col().children(self.strips.iter_mut().map(|strip| {
+                let height = strip.row_height(&a);
+                strip.render(&a, &items, Some(1), height, |_, _, _| {}, cx)
+            }))
+        }
+    }
+
+    /// Each size's tab is its row less the rail, the row never under a control
+    /// of its size, and the close target a control a step below the tab.
+    #[test]
+    fn each_size_takes_its_specs_row_and_a_close_target_a_step_below() {
+        let mut app = HeadlessAppContext::with_asset_source(
+            platform::current_platform(true).text_system(),
+            Arc::new(crate::Assets),
+        );
+        let (handle, a) = app.update(|cx| {
+            let a = Appearance::initialize(cx, Scheme::Light);
+            let strips = SIZES
+                .iter()
+                .enumerate()
+                .map(|(index, size)| WorkspaceTabs::new(("sized", index), "Documents").size(*size))
+                .collect();
+            let window = open_window(
+                WindowOptions { show: false, focus: false, ..Default::default() },
+                cx,
+                |_, cx| cx.new(|_| Sized { appearance: a.clone(), strips }),
+            )
+            .unwrap();
+            (window.0, a)
+        });
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let s = a.spatial();
+            let tabs = window.find_all_by_label("Draft");
+            let closes = window.find_all_by_label("Close Draft");
+            assert_eq!((tabs.len(), closes.len()), (4, 4));
+            let controls = [s.control_height_xs(), s.control_height_sm(), s.control_height_md(), s.control_height_lg()];
+            let close = [s.control_height_2xs(), s.control_height_xs(), s.control_height_sm(), s.control_height_md()];
+            let mut rows = Vec::new();
+            for (index, size) in SIZES.iter().enumerate() {
+                let row = WorkspaceTabs::new("probe", "Documents").size(*size).row_height(&a);
+                assert_eq!(tabs[index].bounds().size.height + px(RAIL), row, "{size:?}");
+                assert!(row >= controls[index], "{size:?}");
+                assert_eq!(closes[index].bounds().size.height, close[index], "{size:?}");
+                // The close button and the rail fit in the row, as the web's close cell.
+                assert!(close[index] + px(RAIL) <= row, "{size:?}");
+                rows.push(row);
+            }
+            assert_eq!(rows[2], WorkspaceTabs::height(&a));
+            assert!(rows.windows(2).all(|pair| pair[0] <= pair[1]), "{rows:?}");
         })
         .unwrap();
     }

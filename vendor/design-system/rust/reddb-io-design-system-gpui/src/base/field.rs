@@ -63,6 +63,11 @@ impl Field {
         self
     }
 
+    /// The visible label, without requirement or feedback.
+    pub(super) fn label(&self) -> &SharedString {
+        &self.label
+    }
+
     /// True while the application supplies a nonempty validation error.
     pub fn is_invalid(&self) -> bool {
         self.error.is_some()
@@ -167,6 +172,52 @@ impl Field {
         )
         .children(self.error.map(|text| feedback_text("error", &slots.error, text, Role::Alert)))
         .into_any_element()
+    }
+}
+
+impl Field {
+    /// The label as a choice draws it beside its control: the text, then the
+    /// web's required `*` a `gap-sm` after it.
+    pub(crate) fn choice_label(&self) -> AnyElement {
+        let a = &self.appearance;
+        div()
+            .flex()
+            .flex_row()
+            .min_w_0()
+            .child(self.label.clone())
+            .when(self.required.is_some(), |label| {
+                label.child(div().ml(a.spatial().gap_sm()).child("*"))
+            })
+            .into_any_element()
+    }
+
+    /// Composes a Checkbox or Switch row that draws its own label, so a click
+    /// on the label toggles it as the web's native `<label>` does. As the web's
+    /// inline grid, help and error sit under the label: `indent` is the
+    /// control's width plus the row's gap.
+    pub(crate) fn choice(self, row: impl IntoElement, indent: gpui_kit::Pixels) -> AnyElement {
+        let a = &self.appearance;
+        let slots = spec::resolve(spec::Props { layout: spec::Layout::Inline });
+        let feedback = |part: &'static str, slot: &crate::specs::SpecSlot, text: SharedString, role| {
+            slot.apply_text(div(), a)
+                .id((self.id.clone(), part))
+                .test_support()
+                .role(role)
+                .aria_label(text.clone())
+                .ml(indent)
+                .child(text)
+        };
+        slots
+            .root
+            .apply(div(), a)
+            .id((self.id.clone(), "field"))
+            .test_support()
+            .role(Role::Group)
+            .aria_label(self.label.clone())
+            .child(row)
+            .children(self.help.clone().map(|text| feedback("help", &slots.help, text, Role::Label)))
+            .children(self.error.clone().map(|text| feedback("error", &slots.error, text, Role::Alert)))
+            .into_any_element()
     }
 }
 

@@ -19,7 +19,7 @@ pub enum KbdSize {
 pub struct Kbd {
     appearance: Appearance,
     id: ElementId,
-    stroke: Keystroke,
+    text: SharedString,
     label: Option<SharedString>,
     size: KbdSize,
 }
@@ -30,7 +30,19 @@ impl Kbd {
         Self {
             appearance: appearance.clone(),
             id: id.into(),
-            stroke,
+            text: KitKbd::format(&stroke).into(),
+            label: None,
+            size: KbdSize::default(),
+        }
+    }
+
+    /// Shows one key cap with literal text, such as `Ctrl` or `K`, the same as
+    /// the web's `<Kbd keys={["Ctrl"]}>`: for a shortcut drawn one cap per key.
+    pub fn text(appearance: &Appearance, id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
+        Self {
+            appearance: appearance.clone(),
+            id: id.into(),
+            text: text.into(),
             label: None,
             size: KbdSize::default(),
         }
@@ -60,7 +72,7 @@ impl RenderOnce for Kbd {
             KbdSize::Small => (spatial.control_height_3xs(), px(4.)),
             KbdSize::Medium => (spatial.control_height_xs(), px(6.)),
         };
-        let text = SharedString::from(KitKbd::format(&self.stroke));
+        let text = self.text;
         div()
             .id(self.id)
             .test_support()

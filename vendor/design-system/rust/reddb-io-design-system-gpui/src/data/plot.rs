@@ -216,7 +216,7 @@ fn project(bounds: Bounds<Pixels>, x: f32, y: f32) -> Point<Pixels> {
     )
 }
 
-fn paint_trace(
+pub(super) fn paint_trace(
     window: &mut Window,
     mut points: impl Iterator<Item = Point<Pixels>>,
     baseline: Option<Pixels>,
@@ -277,6 +277,78 @@ fn paint_trace(
             window.paint_path(path, color.opacity(area_opacity));
         }
     }
+    if let Ok(path) = line.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// One series of the web TimeSeries: a two-pixel line along `upper` and, for an area, a fill
+/// down to `lower` (the baseline, or the top of the series stacked below) at `opacity`. A
+/// lone sample is the web's dot, 1.75 times the line's width in radius.
+pub(super) fn paint_band(
+    window: &mut Window,
+    upper: impl Iterator<Item = Point<Pixels>>,
+    fill_to: Option<(Vec<Point<Pixels>>, f32)>,
+    color: Hsla,
+    curve: ChartCurve,
+    dashed: bool,
+) {
+    let upper: Vec<_> = upper.collect();
+    let [first, ..] = upper.as_slice() else { return };
+    if upper.len() == 1 {
+        let radius = px(3.5);
+        window.paint_quad(
+            fill(Bounds::new(point(first.x - radius, first.y - radius), size(radius * 2., radius * 2.)), color)
+                .corner_radii(radius),
+        );
+        return;
+    }
+    // `backwards` runs right to left (an area's lower edge): the curve is computed on the
+    // mirrored points, where time increases, and mirrored back.
+    let trace = |path: &mut PathBuilder, points: &[Point<Pixels>], start: bool, backwards: bool| {
+        if start {
+            path.move_to(points[0]);
+        } else {
+            path.line_to(points[0]);
+        }
+        let flip = |p: Point<Pixels>| if backwards { point(-p.x, p.y) } else { p };
+        for index in 1..points.len() {
+            let (last, current) = (points[index - 1], points[index]);
+            let controls = match curve {
+                ChartCurve::Smooth => curve_controls(
+                    index.checked_sub(2).map(|before| flip(points[before])),
+                    flip(last),
+                    flip(current),
+                    points.get(index + 1).copied().map(flip),
+                )
+                .map(|(a, b)| (flip(a), flip(b))),
+                ChartCurve::Linear | ChartCurve::Step => None,
+            };
+            if let Some((a, b)) = controls {
+                path.cubic_bezier_to(current, a, b);
+            } else {
+                if curve == ChartCurve::Step {
+                    path.line_to(point(current.x, last.y));
+                }
+                path.line_to(current);
+            }
+        }
+    };
+    if let Some((mut lower, opacity)) = fill_to {
+        let mut area = PathBuilder::fill();
+        trace(&mut area, &upper, true, false);
+        lower.reverse();
+        trace(&mut area, &lower, false, true);
+        area.close();
+        if let Ok(path) = area.build() {
+            window.paint_path(path, color.opacity(opacity));
+        }
+    }
+    let mut line = PathBuilder::stroke(px(2.));
+    if dashed {
+        line = line.dash_array(&[px(4.), px(3.)]);
+    }
+    trace(&mut line, &upper, true, false);
     if let Ok(path) = line.build() {
         window.paint_path(path, color);
     }

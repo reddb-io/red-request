@@ -3,7 +3,7 @@ use crate::{Appearance, SeriesRole, TextRole, specs::heading, specs::text};
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
     Refineable as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Hsla, StyleRefinement, Styled, TestSupportExt as _, Window, div, px,
+    Hsla, StyleRefinement, Styled, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
 /// Semantic reading width matching Web `Prose` and `Container` measures.
@@ -348,19 +348,18 @@ impl Label {
 impl RenderOnce for Label {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let color = if self.disabled {
-            a.palette().muted
-        } else {
-            a.palette().ink
-        };
+        // The Spec owns the label role (its size, line, weight and tracking) and
+        // the foreground ink, as the web's `text-label text-foreground`.
+        let slots = crate::specs::label::resolve(crate::specs::label::Props {});
         let label = if self.required {
             format!("{} *", self.text)
         } else {
             self.text.to_string()
         };
-        a.text(a.label_role())
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(color.gpui())
+        slots
+            .root
+            .apply_styled(div(), a)
+            .when(self.disabled, |label| label.text_color(a.palette().muted.gpui()))
             .child(label)
     }
 }

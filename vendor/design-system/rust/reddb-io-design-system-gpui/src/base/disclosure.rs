@@ -119,6 +119,8 @@ impl RenderOnce for Disclosure {
         let plain = self.plain;
         let framed = !flush && plain.is_none();
         let ink = appearance.palette().ink.gpui();
+        // A panel opened after it was seen closed unfolds, as the web `data-unfold`.
+        let unfolded = super::motion::unfold_progress((self.id.clone(), "panel"), open, appearance, window, cx);
         let icon = if open {
             IconName::ChevronUp
         } else {
@@ -190,7 +192,7 @@ impl RenderOnce for Disclosure {
                 root.border_1().border_color(rule).rounded(appearance.radius())
             })
             .child(trigger)
-            .content(super::motion::slide_reveal(
+            .content(super::motion::unfold(
                 slots
                     .content
                     .apply(appearance.text(TextRole::Body), appearance)
@@ -206,10 +208,7 @@ impl RenderOnce for Disclosure {
                         panel.p(px(0.)).pt(appearance.spatial().gap_sm())
                     })
                     .children(self.content),
-                (self.id, "panel-reveal"),
-                appearance,
-                px(0.),
-                px(-4.),
+                unfolded,
             ))
     }
 }

@@ -1,5 +1,5 @@
-use crate::base::{Badge, Button, ButtonVariant, Card, Text};
-use crate::{Appearance, ControlSize, IconName, TextRole, specs::page_frame as page_frame_spec};
+use crate::base::{Badge, Button, ButtonVariant, Card, ControlGroup, Text};
+use crate::{Appearance, ControlSize, IconName, TextRole, app::PageHeading, specs::page_frame as page_frame_spec};
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -490,7 +490,8 @@ impl NavItem {
 impl RenderOnce for NavItem {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let clickable = self.on_click.is_some();
-        let row = nav_row(&self.appearance, self.id, self.label, self.icon, self.badge, self.active, false, clickable, cx);
+        let slots = crate::specs::sidebar_navigation::resolve(Default::default());
+        let row = nav_row(&self.appearance, &slots, self.id, self.label, self.icon, self.badge, self.active, false, clickable, cx);
         match self.on_click {
             Some(cb) => row.on_click(move |ev, win, cx| cb(ev, win, cx)),
             None => row,
@@ -502,10 +503,12 @@ impl RenderOnce for NavItem {
 /// A destination row in the web NavItem's anatomy: the shared selection language
 /// when current (the selected surface, full-weight foreground ink and a 2px ink
 /// bar on the start edge), muted ink and a transparent edge elsewhere, so moving
-/// the current destination shifts nothing. Callers finish it with `test_support`.
+/// the current destination shifts nothing. The SidebarNavigation Spec's `item` and
+/// `icon` set its height, inset, glyph pairing and type. Callers finish it with `test_support`.
 #[allow(clippy::too_many_arguments)]
 fn nav_row(
     a: &Appearance,
+    slots: &crate::specs::sidebar_navigation::Slots,
     id: ElementId,
     label: SharedString,
     icon: Option<IconName>,
@@ -515,40 +518,37 @@ fn nav_row(
     clickable: bool,
     cx: &App,
 ) -> Stateful<gpui_kit::Div> {
-    let s = a.spatial();
     let p = a.palette();
-    // The label role's glyph, as the web NavItem's `--reddb-glyph-size` and gap.
-    let glyph = a.label_glyph();
-    let mut row = div()
+    let role = slots.item.resolve_role(a).unwrap_or(TextRole::Body);
+    // The size's glyph, as the web NavItem's `--reddb-glyph-size`.
+    let glyph = slots.icon.resolve_box(a).unwrap_or(px(a.label_glyph().size));
+    let mut row = slots
+        .item
+        .apply(div(), a)
         .id(id.clone())
         .role(Role::Link)
         .aria_label(label.clone())
         .aria_selected(current)
         .w_full()
-        .min_h(s.control_height_md())
-        .px(s.inset_sm())
         .border_s(px(2.), cx)
         .rounded_e(a.radius(), cx)
         .border_color(if current { p.ink.gpui() } else { transparent_black() })
-        .when(current, |row| row.bg(p.selected.gpui()))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(glyph.gap));
+        .when(current, |row| row.bg(p.selected.gpui()));
     if let Some(icon) = icon {
         let ink = if current { p.ink } else { p.muted };
-        row = row.child(icon.render(px(glyph.size)).text_color(ink.gpui()));
+        row = row.child(icon.render(glyph).flex_none().text_color(ink.gpui()));
     }
     row = row.child(
         div().flex_1().min_w_0().child(
             Text::new(a, label)
-                .role(TextRole::Body)
+                .role(role)
                 .medium(current)
                 .muted(!current),
         ),
     );
     if let Some(badge) = badge {
-        row = row.child(Badge::new(a, (id, "badge"), badge));
+        // The web's `variant="filled"` neutral count.
+        row = row.child(Badge::new(a, (id, "badge"), badge).variant(crate::base::BadgeVariant::Filled));
     }
     if disabled {
         row.opacity(0.5)
@@ -558,6 +558,11 @@ fn nav_row(
         row
     }
 }
+
+/// SidebarNavigation's row size relative to Density, from its Component Spec:
+/// `Md` (the default) is a sidebar's row, `Sm` and `Xs` a tool window's denser
+/// list, `Lg` a touch-first sidebar.
+pub use crate::specs::sidebar_navigation::Size as SidebarNavigationSize;
 
 /// One destination in a `SidebarNavigation`, as the web's `ApplicationNavigationItem`.
 pub struct SidebarNavigationItem {
@@ -613,6 +618,7 @@ pub struct SidebarNavigation {
     label: Option<SharedString>,
     items: Vec<SidebarNavigationItem>,
     current: Option<SharedString>,
+    size: SidebarNavigationSize,
     on_select: Option<OnNavigate>,
     children: crate::Children,
 }
@@ -636,6 +642,7 @@ impl SidebarNavigation {
             label: None,
             items: Vec::new(),
             current: None,
+            size: SidebarNavigationSize::Md,
             on_select: None,
             children: crate::Children::new(),
         }
@@ -665,6 +672,12 @@ impl SidebarNavigation {
     /// and a row it left out of sight swap at once.
     pub fn current(mut self, id: impl Into<SharedString>) -> Self {
         self.current = Some(id.into());
+        self
+    }
+
+    /// The rows' size: `Md` by default, as the web's `size`.
+    pub fn size(mut self, size: SidebarNavigationSize) -> Self {
+        self.size = size;
         self
     }
 
@@ -742,6 +755,7 @@ impl SidebarNavigation {
         let a = &self.appearance.for_app(cx);
         let s = a.spatial();
         let p = a.palette();
+        let slots = crate::specs::sidebar_navigation::resolve(crate::specs::sidebar_navigation::Props { size: self.size });
         let index = self.current.as_ref().and_then(|id| self.items.iter().position(|item| &item.id == id));
         debug_assert!(
             self.current.is_none() || index.is_some(),
@@ -775,16 +789,17 @@ impl SidebarNavigation {
         // While it moves, a layer beneath every row carries the surface and the edge;
         // the current row's own wait under it, transparent, until it lands.
         let gliding = drawn.zip(origin).filter(|_| drawn != to);
-        let mut root = div()
+        // The Spec's root: the sunken plane, a column the width of its host, under
+        // the plane's own shadow, as the web's `shadow-elevation-sunken`.
+        let mut root = slots
+            .root
+            .apply(div(), a)
+            .shadow(a.elevation_shadow(crate::Elevation::Sunken))
             .id(self.id.clone())
             .test_support()
             .role(Role::Navigation)
             .when_some(self.label.clone(), |root, label| root.aria_label(label))
             .relative()
-            .w_full()
-            .flex()
-            .flex_col()
-            .bg(p.sunken.gpui())
             .child({
                 let boxes = boxes.clone();
                 canvas(
@@ -821,8 +836,9 @@ impl SidebarNavigation {
                 }
                 if let Some(title) = item.group.as_ref() {
                     root = root.child(
-                        a.text(TextRole::Eyebrow)
-                            .text_color(p.ink_subtle().gpui())
+                        slots
+                            .heading
+                            .apply_text(div(), a)
                             .mb(s.gap_sm())
                             .when(!first, |heading| heading.mt(s.inset_sm()))
                             .child(title.to_uppercase()),
@@ -830,13 +846,12 @@ impl SidebarNavigation {
                 }
                 let boxes = boxes.clone();
                 list = Some(
-                    div()
+                    slots
+                        .list
+                        .apply(div(), a)
                         .on_children_prepainted(move |rows, window, _| {
                             record(&boxes, i, rows, window.content_mask().bounds)
                         })
-                        .flex()
-                        .flex_col()
-                        .gap(s.gap_sm())
                         .when(item.group.is_some(), |list| list.border_s(px(1.), cx).border_color(p.border_muted().gpui())),
                 );
                 group = item.group.clone();
@@ -846,6 +861,7 @@ impl SidebarNavigation {
             let clickable = on_select.is_some() && !item.disabled;
             let mut row = nav_row(
                 a,
+                &slots,
                 ElementId::from((self.id.clone(), item.id.to_string())),
                 item.label,
                 item.icon,
@@ -1332,8 +1348,6 @@ impl RenderOnce for PageFrame {
 impl PageFrame {
     fn render_on_plane(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let p = a.palette();
-        let s = a.spatial();
         let slots = page_frame_spec::resolve(page_frame_spec::Props {
             layout: match self.layout {
                 PageFrameLayout::Settings => page_frame_spec::Layout::Settings,
@@ -1342,54 +1356,37 @@ impl PageFrame {
                 PageFrameLayout::Detail => page_frame_spec::Layout::Detail,
             },
         });
-        let section_gap = slots
-            .inner
-            .resolve_gap(a)
-            .unwrap_or_else(|| s.layout_gap_md());
         let max_w = match self.layout {
             PageFrameLayout::Settings => Some(px(896.0)),
             PageFrameLayout::List | PageFrameLayout::Detail => Some(px(1152.0)),
             PageFrameLayout::Dashboard => None,
         };
 
-        let mut heading_col = div().flex_1().min_w_0().flex().flex_col().gap(s.gap_sm());
+        // The web's header: the Spec's bottom rule and padding under the
+        // page's PageHeading, which owns the title row and its actions.
+        let mut heading = PageHeading::new(a, self.title.clone());
         if let Some(ctx) = self.context {
-            heading_col = heading_col.child(ctx);
+            heading = heading.context(ctx);
         }
-        heading_col = heading_col.child(Text::new(a, self.title).role(TextRole::Title));
         if let Some(desc) = self.description {
-            heading_col = heading_col.child(Text::new(a, desc).role(TextRole::Body).muted(true));
+            heading = heading.description(desc);
         }
-
-        let mut header_row = slots
-            .header
-            .apply(div(), a)
-            .w_full()
-            .pb(s.inset_md())
-            .border_b_1()
-            .border_color(p.border.gpui())
-            .child(heading_col);
         if let Some(actions) = self.actions {
-            header_row = header_row.child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(s.gap_sm())
+            heading = heading.action(
+                ControlGroup::new(a, "page-frame-actions", format!("{} actions", self.title))
                     .child(actions),
             );
         }
+        let header_row = slots.header.apply(div(), a).w_full().child(heading);
 
         let body = if let Some(aside) = self.aside {
-            div()
+            slots
+                .body
+                .apply(div(), a)
                 .w_full()
-                .min_w_0()
-                .flex()
                 .flex_row()
                 .items_start()
-                .gap(section_gap)
-                .child(slots.body.apply(div(), a).flex_1().children(self.children))
+                .child(slots.main.apply(div(), a).flex_1().children(self.children))
                 .child(slots.aside.apply(div(), a).w(px(320.0)).flex_none().child(aside))
         } else {
             slots.body.apply(div(), a).w_full().children(self.children)
@@ -1434,6 +1431,7 @@ mod sidebar_navigation_tests {
     struct Host {
         appearance: Appearance,
         current: &'static str,
+        size: SidebarNavigationSize,
         bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     }
 
@@ -1451,7 +1449,8 @@ mod sidebar_navigation_tests {
                         .items(["Overview", "Requests", "Settings"].map(|label| {
                             SidebarNavigationItem::new(label.to_lowercase(), label)
                         }))
-                        .current(self.current),
+                        .current(self.current)
+                        .size(self.size),
                 )
         }
     }
@@ -1466,6 +1465,7 @@ mod sidebar_navigation_tests {
         let (host, cx) = cx.add_window_view(move |_, cx| Host {
             appearance: Appearance::initialize(cx, Scheme::Dark).region(Some(Density::Comfortable)),
             current: "overview",
+            size: SidebarNavigationSize::Md,
             bounds: spots,
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1478,5 +1478,100 @@ mod sidebar_navigation_tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(bounds.borrow()[0], before);
+    }
+
+    /// Each size's rows are a control of that size, the small gap apart, as the
+    /// Spec's `item` sets them on the web.
+    #[gpui_kit::test]
+    fn each_size_lays_its_rows_on_its_control_height(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let sizes = [
+            SidebarNavigationSize::Xs,
+            SidebarNavigationSize::Sm,
+            SidebarNavigationSize::Md,
+            SidebarNavigationSize::Lg,
+        ];
+        for size in sizes {
+            let bounds = Rc::new(RefCell::new(Vec::new()));
+            let spots = bounds.clone();
+            let (_, cx) = cx.add_window_view(move |_, cx| Host {
+                appearance: Appearance::initialize(cx, Scheme::Light).region(Some(Density::Tiny)),
+                current: "requests",
+                size,
+                bounds: spots,
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let s = cx.update(|_, cx| Appearance::initialize(cx, Scheme::Light).region(Some(Density::Tiny)).spatial());
+            let control = match size {
+                SidebarNavigationSize::Xs => s.control_height_xs(),
+                SidebarNavigationSize::Sm => s.control_height_sm(),
+                SidebarNavigationSize::Md => s.control_height_md(),
+                SidebarNavigationSize::Lg => s.control_height_lg(),
+            };
+            assert_eq!(bounds.borrow()[0].size.height, control * 3. + s.gap_sm() * 2., "{size:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod page_frame_tests {
+    use super::*;
+    use crate::Scheme;
+    use gpui_kit::{
+        AppContext as _, Context, HeadlessAppContext, Render, WindowBounds, WindowOptions, open_window, platform, point, size, test::TestWindowExt as _,
+    };
+    use std::sync::Arc;
+
+    struct Page {
+        appearance: Appearance,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let a = &self.appearance;
+            let tag = |id: &'static str| div().id(id).test_support().w(px(40.)).h(px(24.));
+            a.canvas().size_full().child(
+                PageFrame::new(a, "Project overview")
+                    .context(tag("context"))
+                    .actions(tag("share"))
+                    .child(tag("first")),
+            )
+        }
+    }
+
+    #[test]
+    fn the_page_header_draws_only_its_bottom_rule_under_the_heading() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let (handle, s) = app.update(|cx| {
+            let appearance = Appearance::initialize(cx, Scheme::Light);
+            let s = appearance.spatial();
+            let (handle, _) = open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(800.), px(600.)),
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| Page { appearance }),
+            )
+            .unwrap();
+            (handle, s)
+        });
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let find = |id: &'static str| window.find(id).bounds();
+            let (context, share, first) = (find("context"), find("share"), find("first"));
+            // No top padding or edge: the heading starts at the page's own padding.
+            assert_eq!(context.top(), s.inset_lg());
+            // The heading's padding and rule, then the header's, then the section gap.
+            let below = s.inset_md() + px(1.) + s.inset_md() + px(1.) + s.layout_gap_md();
+            assert_eq!(first.top() - share.bottom(), below);
+        })
+        .unwrap();
     }
 }

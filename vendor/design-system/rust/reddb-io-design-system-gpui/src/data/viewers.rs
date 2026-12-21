@@ -1,5 +1,5 @@
 use super::geometry::span_on_track;
-use crate::base::motion::{ArrivalFrame, Arrivals};
+use crate::base::motion::{ArrivalFrame, Arrivals, Ripple};
 use crate::base::{Badge, Button, ButtonVariant, Card, CollectionFeedback, CollectionState, StatusIndicator, Text, Tone, feedback, status_dot};
 use crate::specs::event_log as event_log_spec;
 use crate::{Appearance, ControlSize, TextRole, TypeRole as _};
@@ -9,8 +9,10 @@ use gpui_kit::{
     TestSupportExt as _, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Timestamped activity timeline with category/actor/tone entries.
 #[derive(IntoElement)]
@@ -617,6 +619,13 @@ impl RenderOnce for EventLog {
             focus: focus.clone(),
         };
         let events = retained.clone();
+        // Once one event has passed under the region's top edge, the edge casts the
+        // scroll shadow over the rows, as the web's; at rest it draws none.
+        let shade = crate::base::motion::scroll_shade(
+            a,
+            crate::base::motion::scroll_handle_progress(&scroll.0.borrow().base_handle, event_height),
+            px(0.),
+        );
         // The Spec's scroll region: framed (radius, edge, surface) or flush, six rows tall or
         // filling the log's height.
         let mut rows = slots
@@ -624,6 +633,7 @@ impl RenderOnce for EventLog {
             .apply(div(), a)
             .id((self.id.clone(), "events"))
             .when(!self.fill, |rows| rows.h(event_height * EVENT_LOG_VISIBLE_ROWS))
+            .relative()
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -640,7 +650,8 @@ impl RenderOnce for EventLog {
                 .track_scroll(&scroll)
                 .flex_1()
                 .min_h_0(),
-            );
+            )
+            .children(shade);
         if let Some(select) = self.on_select.clone() {
             let keys = retained.clone();
             let ring = a.workspace_colors().focus.gpui();
@@ -945,6 +956,8 @@ impl RenderOnce for HexViewer {
 #[derive(IntoElement)]
 pub struct StateGrid {
     appearance: Appearance,
+    id: Option<ElementId>,
+    origin: Option<SharedString>,
     cells: Vec<(SharedString, Tone)>,
 }
 
@@ -952,18 +965,70 @@ impl StateGrid {
     pub fn new(appearance: &Appearance, cells: Vec<(SharedString, Tone)>) -> Self {
         Self {
             appearance: appearance.clone(),
+            id: None,
+            origin: None,
             cells,
         }
+    }
+
+    /// Remembers the cells between frames, so cells that change tone together
+    /// ripple: each re-enters on the settle spring, outward from `origin` by
+    /// its distance from it, as the web's StateGrid. Without an id the grid is static.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// The cell a ripple starts from, by label: the one the user acted on, as
+    /// the web's `selected`. Without it, the first changed cell.
+    pub fn origin(mut self, label: impl Into<SharedString>) -> Self {
+        self.origin = Some(label.into());
+        self
     }
 }
 
 impl RenderOnce for StateGrid {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance;
         let s = a.spatial();
+        // Cells that change tone together re-enter outward from the origin, by
+        // the centres they were drawn at; calm and reduced motion have no entrance.
+        let ripple = self.id.as_ref().map(|id| {
+            window.use_keyed_state((id.clone(), "ripple"), cx, |_, _| {
+                Rc::new(RefCell::new(Ripple::<SharedString, Tone>::default()))
+            })
+        });
+        let frames = ripple.as_ref().map_or_else(HashMap::new, |ripple| {
+            let now = Instant::now();
+            let ripple = ripple.read(cx).clone();
+            let mut ripple = ripple.borrow_mut();
+            ripple.update(self.cells.clone(), self.origin.as_ref(), now);
+            ripple.frames(a, now)
+        });
+        if !frames.is_empty() {
+            window.request_animation_frame();
+        }
+        let labels: Vec<SharedString> = self.cells.iter().map(|(label, _)| label.clone()).collect();
         let mut grid = div().w_full().flex().flex_row().flex_wrap().gap(px(4.));
+        if let Some(ripple) = &ripple {
+            let ripple = ripple.read(cx).clone();
+            grid = grid.on_children_prepainted(move |bounds, _, _| {
+                ripple.borrow_mut().centres = labels
+                    .iter()
+                    .zip(bounds)
+                    .map(|(label, b)| {
+                        let centre = (
+                            f32::from(b.origin.x) + f32::from(b.size.width) / 2.,
+                            f32::from(b.origin.y) + f32::from(b.size.height) / 2.,
+                        );
+                        (label.clone(), centre)
+                    })
+                    .collect();
+            });
+        }
         for (label, tone) in self.cells {
             let c = feedback::colors(a, tone);
+            let frame = frames.get(&label).copied();
             grid = grid.child(
                 div()
                     .px(s.inset_sm())
@@ -972,6 +1037,7 @@ impl RenderOnce for StateGrid {
                     .border_1()
                     .border_color(c.border.gpui())
                     .bg(c.surface.gpui())
+                    .when_some(frame, |cell, frame| cell.relative().top(frame.offset).opacity(frame.opacity))
                     .child(
                         a.text(TextRole::Code)
                             .font_family(a.mono_family())

@@ -1,12 +1,13 @@
 use super::{motion::surface_pop, navigation::nav_control};
-use crate::{Appearance, ButtonStyle, TextRole, TypeRole as _};
+use super::ButtonVariant;
+use crate::{Appearance, ControlSize, TypeRole as _};
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, ElementId, Entity, FocusHandle, Focusable as _,
-    FontWeight, HitboxBehavior, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _,
+    FontWeight, HitboxBehavior, InteractiveElement as _, IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement as _,
     Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, TestSupportExt as _, WeakEntity, Window,
     base::{
-        Align, Button, Disableable as _, ElementExt as _, FocusTrapElement as _, POPUP_PRIORITY,
+        Align, Button, ElementExt as _, FocusTrapElement as _, POPUP_PRIORITY,
         Placement, PopoverState, Positioner,
     },
     canvas,
@@ -47,6 +48,11 @@ pub struct Popover {
     disabled: bool,
     placement: Placement,
     align: Align,
+    side_offset: Option<Pixels>,
+    collision_padding: Option<Pixels>,
+    trap_focus: bool,
+    variant: Option<ButtonVariant>,
+    size: Option<ControlSize>,
     outside_closes: bool,
     on_open_change: Option<OpenChange>,
 }
@@ -73,6 +79,11 @@ impl Popover {
             disabled: false,
             placement: Placement::Bottom,
             align: Align::Start,
+            side_offset: None,
+            collision_padding: None,
+            trap_focus: true,
+            variant: None,
+            size: None,
             outside_closes: true,
             on_open_change: None,
         }
@@ -118,6 +129,48 @@ impl Popover {
     pub fn placement(mut self, placement: Placement, align: Align) -> Self {
         self.placement = placement;
         self.align = align;
+        self
+    }
+
+    /// Prefers a side of the trigger; collision handling may flip it. `Bottom` by default.
+    pub fn side(mut self, side: Placement) -> Self {
+        self.placement = side;
+        self
+    }
+
+    /// Aligns the panel along its side. `Start` by default.
+    pub fn align(mut self, align: Align) -> Self {
+        self.align = align;
+        self
+    }
+
+    /// Distance from the trigger. The region's `gap-md` by default.
+    pub fn side_offset(mut self, offset: Pixels) -> Self {
+        self.side_offset = Some(offset);
+        self
+    }
+
+    /// Safe distance from the window's edges. The region's `gap-md` by default.
+    pub fn collision_padding(mut self, padding: Pixels) -> Self {
+        self.collision_padding = Some(padding);
+        self
+    }
+
+    /// Keeps Tab inside the open panel. `true` by default; set false for page filters.
+    pub fn trap_focus(mut self, trap: bool) -> Self {
+        self.trap_focus = trap;
+        self
+    }
+
+    /// The trigger Button's emphasis. `Secondary` by default, as the web.
+    pub fn variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = Some(variant);
+        self
+    }
+
+    /// The trigger Button's size. The region's control size by default.
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = Some(size);
         self
     }
 
@@ -189,6 +242,8 @@ impl Popover {
                 return super::IconButton::new(
                     appearance, (self.id.clone(), "trigger"), self.trigger_label, icon,
                 )
+                .when_some(self.variant, |button, variant| button.variant(variant))
+                .when_some(self.size, |button, size| button.size(size))
                 .disabled(self.disabled)
                 .selected(open)
                 .expanded(open)
@@ -196,16 +251,13 @@ impl Popover {
                 .on_click(toggle)
                 .into_any_element();
             }
-            appearance
-                .button(
-                    (self.id.clone(), "trigger"),
-                    self.trigger_label,
-                    ButtonStyle::Outline,
-                    None,
-                )
+            // The web's trigger: a Button, secondary unless the caller names its emphasis.
+            super::Button::new(appearance, (self.id.clone(), "trigger"), self.trigger_label)
+                .variant(self.variant.unwrap_or(ButtonVariant::Secondary))
+                .when_some(self.size, |button, size| button.size(size))
                 .disabled(self.disabled)
-                .aria_expanded(open)
-                .track_focus(&trigger_focus)
+                .expanded(open)
+                .managed_focus(&trigger_focus)
                 .on_click(toggle)
                 .into_any_element()
         });
@@ -225,9 +277,14 @@ impl Popover {
             let focus = state.read(cx).focus_handle(cx);
             let panel = PopoverPanel(state.downgrade());
             let content = self.content.map(|content| content(panel, window, cx));
-            let margin = appearance.spatial().gap_md();
+            let margin = self.collision_padding.unwrap_or(appearance.spatial().gap_md());
             let available = window.viewport_size();
-            let dialog = overlay(appearance, cx)
+            // The Spec owns the surface, edge, lg radius and md inset; the content
+            // stacks as the web panel's block flow.
+            let dialog = crate::specs::popover::resolve(crate::specs::popover::Props {})
+                .root
+                .apply_styled(overlay(appearance, cx), appearance)
+                .flex_col()
                 .id((self.id.clone(), "panel"))
                 .test_support()
                 .role(Role::Dialog)
@@ -252,15 +309,12 @@ impl Popover {
                 })
                 .w(self.width.min((available.width - 2. * margin).max(px(1.))))
                 .max_h((available.height - 2. * margin).max(px(1.)))
-                .p(if external {
-                    appearance.spatial().gap_md() + appearance.small_gap()
-                } else {
-                    appearance.spatial().inset_md()
+                .when(external, |panel| {
+                    panel.p(appearance.spatial().gap_md() + appearance.small_gap())
                 })
-                .rounded(appearance.panel_radius())
                 .overflow_y_scroll()
                 .children(content);
-            let dialog = if external {
+            let dialog = if external || !self.trap_focus {
                 dialog.into_any_element()
             } else {
                 dialog
@@ -272,7 +326,7 @@ impl Popover {
                 Positioner::side(bounds)
                     .placement(self.placement)
                     .align(self.align)
-                    .offset(appearance.spatial().gap_md())
+                    .offset(self.side_offset.unwrap_or(appearance.spatial().gap_md()))
                     .margin(margin)
                     .occlude()
                     .child(dialog),
@@ -296,7 +350,8 @@ pub struct Tooltip {
     appearance: Appearance,
     id: ElementId,
     label: SharedString,
-    description: SharedString,
+    content: SharedString,
+    trigger: Option<AnyElement>,
     pressed: Option<bool>,
     placement: Placement,
     disabled: bool,
@@ -305,23 +360,33 @@ pub struct Tooltip {
 
 impl Tooltip {
     /// Creates a tooltip. Its trigger has a complete name and the supplemental
-    /// description is available to assistive technology even while the hint is closed.
+    /// `content` is available to assistive technology even while the hint is closed.
     pub fn new(
         appearance: &Appearance,
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
-        description: impl Into<SharedString>,
+        content: impl Into<SharedString>,
     ) -> Self {
         Self {
             appearance: appearance.clone(),
             id: id.into(),
             label: label.into(),
-            description: description.into(),
+            content: content.into(),
+            trigger: None,
             pressed: None,
             placement: Placement::Top,
             disabled: false,
             on_click: None,
         }
+    }
+
+    /// Decorates a trigger you already have, as the web's `child`: an icon Button, a
+    /// link, a table cell. Hover or focus inside it shows the hint, Escape dismisses
+    /// it, and the element owns its own name; `label`, `pressed` and `on_click`
+    /// then belong to it instead.
+    pub fn child(mut self, trigger: impl IntoElement) -> Self {
+        self.trigger = Some(trigger.into_any_element());
+        self
     }
 
     /// Shows and announces the pressed state when the trigger is a toggle.
@@ -363,15 +428,17 @@ struct HintState {
 }
 
 impl HintState {
-    fn active(&self, window: &Window) -> bool {
+    // Focus anywhere inside the trigger counts, so a decorated `child` that holds its
+    // own focus shows the hint as the DS trigger does.
+    fn active(&self, window: &Window, cx: &App) -> bool {
         !self.dismissed
             && (self.hovered
-                || (self.focus.is_focused(window)
+                || (self.focus.contains_focused(window, cx)
                     && (self.keyboard_focused || window.last_input_was_keyboard())))
     }
 
-    fn reset_dismissal(&mut self, window: &Window) {
-        if !self.hovered && !self.focus.is_focused(window) {
+    fn reset_dismissal(&mut self, window: &Window, cx: &App) {
+        if !self.hovered && !self.focus.contains_focused(window, cx) {
             self.dismissed = false;
         }
     }
@@ -394,7 +461,7 @@ fn hint_state(id: &ElementId, window: &mut Window, cx: &mut App) -> Entity<HintS
             move |_, window, cx| {
                 let _ = state.update(cx, |state: &mut HintState, cx| {
                     state.keyboard_focused = false;
-                    state.reset_dismissal(window);
+                    state.reset_dismissal(window, cx);
                     cx.notify();
                 });
             }
@@ -403,7 +470,7 @@ fn hint_state(id: &ElementId, window: &mut Window, cx: &mut App) -> Entity<HintS
         let escape = cx.observe_keystrokes(move |state: &mut HintState, event, window, cx| {
             if window.window_handle() == window_id
                 && event.keystroke.key == "escape"
-                && state.active(window)
+                && state.active(window, cx)
             {
                 state.dismissed = true;
                 cx.notify();
@@ -434,7 +501,7 @@ impl Tooltip {
         let appearance = &self.appearance.for_app(cx);
         let state = hint_state(&self.id, window, cx);
         let hint = state.read(cx);
-        let active = !self.disabled && !window.last_input_was_touch() && hint.active(window);
+        let active = !self.disabled && !window.last_input_was_touch() && hint.active(window, cx);
         let surface = active.then_some(hint.trigger).flatten().map(|bounds| {
             let popup_bounds = hint.popup.clone();
             let max_width =
@@ -446,119 +513,141 @@ impl Tooltip {
                     .margin(appearance.spatial().gap_md())
                     .on_position(move |position| popup_bounds.set(Some(position.bounds)))
                     .child(surface_pop(
-                        overlay(appearance, cx)
+                        // The Spec owns the band, inset, surface, edge, radius and
+                        // caption line; the overlay keeps the shadow.
+                        crate::specs::tooltip::resolve(crate::specs::tooltip::Props {})
+                            .root
+                            .apply_styled(overlay(appearance, cx), appearance)
                             .id((self.id.clone(), "hint"))
                             .test_support()
                             .role(Role::Tooltip)
-                            .aria_label(self.description.clone())
+                            .aria_label(self.content.clone())
                             .max_w(max_width)
-                            .min_h(appearance.spatial().control_height_md())
-                            .flex()
-                            .items_center()
-                            .px(appearance.control_inset())
-                            .type_role(appearance, TextRole::Caption)
-                            .child(self.description.clone()),
+                            .child(self.content.clone()),
                         (self.id.clone(), "hint-pop"),
                         appearance,
                     )),
             )
             .with_priority(POPUP_PRIORITY * 2)
         });
-        let trigger = Button::new((self.id.clone(), "trigger"))
-            .accessibility_label(self.label.clone())
-            .disabled(self.disabled)
-            .track_focus(&hint.focus)
-            .aria_description(self.description);
-        let trigger = trigger.when_some(self.pressed, |button, pressed| {
-            use gpui_kit::accesskit::Toggled;
-            button.aria_toggled(if pressed {
-                Toggled::True
-            } else {
-                Toggled::False
-            })
-        });
-        let trigger = nav_control(
-            trigger,
-            appearance,
-            self.label,
-            self.pressed.unwrap_or(false),
-            self.disabled,
-        )
-        .when_some(self.on_click, |trigger, click| trigger.on_click(click))
-        .when(!self.disabled, |trigger| {
-            trigger.on_key_down({
-                let state = state.clone();
-                move |event, window, cx| {
-                    if event.keystroke.key == "escape" && state.read(cx).active(window) {
-                        state.update(cx, |state, cx| {
-                            state.dismissed = true;
-                            cx.notify();
-                        });
-                        cx.stop_propagation();
-                    }
-                }
-            })
-        });
         let disabled = self.disabled;
-
-        let trigger = trigger.child(
-            canvas(
-                {
-                    let state = state.clone();
-                    move |bounds, window, cx| {
-                        if state.read(cx).trigger != Some(bounds) {
-                            state.update(cx, |state, cx| {
-                                state.trigger = Some(bounds);
-                                cx.notify();
-                            });
-                        }
-                        window.insert_hitbox(bounds, HitboxBehavior::Normal)
-                    }
-                },
-                move |_, hitbox, window, _| {
-                    let state = state.clone();
-                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                        if !phase.bubble() {
-                            return;
-                        }
-                        let hint = state.read(cx);
-                        // The space between trigger and popup remains hoverable
-                        // so crossing the gap does not dismiss the hint.
-                        let reaches_popup = hint.active(window)
-                            && hint.trigger.zip(hint.popup.get()).is_some_and(
-                                |(trigger, popup)| trigger.union(&popup).contains(&event.position),
-                            );
-                        let hovered = !disabled
-                            && !window.last_input_was_touch()
-                            && (hitbox.is_hovered(window) || reaches_popup);
-                        if hint.hovered != hovered {
-                            state.update(cx, |hint, cx| {
-                                if !hint.focus.is_focused(window) {
-                                    hint.dismissed = false;
-                                }
-                                hint.hovered = hovered;
-                                cx.notify();
-                            });
-                        }
+        // Escape dismisses the open hint before the trigger hears it.
+        let escape = {
+            let state = state.clone();
+            move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                if event.keystroke.key == "escape" && state.read(cx).active(window, cx) {
+                    state.update(cx, |state, cx| {
+                        state.dismissed = true;
+                        cx.notify();
                     });
-                },
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        );
+                    cx.stop_propagation();
+                }
+            }
+        };
+        let tracker = hover_tracker(state.clone(), disabled);
+        let trigger = match self.trigger {
+            // A decorated trigger keeps its own name and focus; the wrapper hears
+            // focus inside it and the pointer over it.
+            Some(child) => div()
+                .id((self.id.clone(), "trigger"))
+                .relative()
+                .flex()
+                .track_focus(&hint.focus)
+                .when(!disabled, |trigger| trigger.on_key_down(escape))
+                .child(child)
+                .child(tracker)
+                .into_any_element(),
+            None => {
+                let trigger = Button::new((self.id.clone(), "trigger"))
+                    .accessibility_label(self.label.clone())
+                    .disabled(disabled)
+                    .track_focus(&hint.focus)
+                    .aria_description(self.content);
+                let trigger = trigger.when_some(self.pressed, |button, pressed| {
+                    use gpui_kit::accesskit::Toggled;
+                    button.aria_toggled(if pressed {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                });
+                nav_control(
+                    trigger,
+                    appearance,
+                    self.label,
+                    self.pressed.unwrap_or(false),
+                    disabled,
+                )
+                .when_some(self.on_click, |trigger, click| trigger.on_click(click))
+                .when(!disabled, |trigger| trigger.on_key_down(escape))
+                .child(tracker)
+                .into_any_element()
+            }
+        };
+        // Inline, as the web's `inline-flex` root: the trigger keeps its own width.
         div()
             .id(self.id)
+            .flex()
             .flex_none()
             .child(trigger)
             .children(surface)
     }
 }
 
+/// Fills the trigger: records its bounds for the Positioner and keeps `hovered`
+/// while the pointer is over the trigger or crossing to the open hint.
+fn hover_tracker(state: Entity<HintState>, disabled: bool) -> impl IntoElement {
+    canvas(
+        {
+            let state = state.clone();
+            move |bounds, window, cx| {
+                if state.read(cx).trigger != Some(bounds) {
+                    state.update(cx, |state, cx| {
+                        state.trigger = Some(bounds);
+                        cx.notify();
+                    });
+                }
+                window.insert_hitbox(bounds, HitboxBehavior::Normal)
+            }
+        },
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if !phase.bubble() {
+                    return;
+                }
+                let hint = state.read(cx);
+                // The space between trigger and popup remains hoverable
+                // so crossing the gap does not dismiss the hint.
+                let reaches_popup = hint.active(window, cx)
+                    && hint.trigger.zip(hint.popup.get()).is_some_and(
+                        |(trigger, popup)| trigger.union(&popup).contains(&event.position),
+                    );
+                let hovered = !disabled
+                    && !window.last_input_was_touch()
+                    && (hitbox.is_hovered(window) || reaches_popup);
+                if hint.hovered != hovered {
+                    state.update(cx, |hint, cx| {
+                        if !hint.focus.contains_focused(window, cx) {
+                            hint.dismissed = false;
+                        }
+                        hint.hovered = hovered;
+                        cx.notify();
+                    });
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 pub(super) fn overlay(appearance: &Appearance, cx: &App) -> gpui_kit::Div {
     div()
         .popover_style(cx)
+        // The web's `shadow-elevation-overlay`, in place of gpui-component's own.
+        .shadow(appearance.elevation_shadow(crate::Elevation::Overlay))
         .border_1()
         .border_color(cx.theme().list_active_border)
         .rounded(appearance.radius())

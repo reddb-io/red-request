@@ -1,13 +1,8 @@
-use crate::{Appearance, IconName, TextRole, TypeRole as _};
+use crate::{Appearance, IconName, specs::empty_state as spec};
 use gpui_kit::{
-    App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    component::empty::{
-        Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle,
-    },
-    div,
-    prelude::FluentBuilder as _,
-    transparent_black,
+    App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 /// The typographic emphasis and spacing of the empty region.
@@ -90,115 +85,120 @@ impl EmptyState {
 }
 
 impl RenderOnce for EmptyState {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let appearance = &self.appearance;
-        let spacing = appearance.spatial();
-        let palette = appearance.palette();
-        let rule = appearance
-            .system
-            .tokens
-            .measure_colors(appearance.scheme())
-            .muted_surface
-            .gpui();
-        let mute = palette.muted.gpui();
-        // The same steps the web EmptyState reads.
-        let (heading, body, inset, rise, gap) = match self.size {
-            EmptyStateSize::Small => (
-                appearance.label_role(),
-                TextRole::Caption,
-                spacing.inset_md(),
-                spacing.inset_lg(),
-                spacing.gap_md(),
-            ),
-            EmptyStateSize::Medium => (
-                TextRole::Heading,
-                TextRole::Body,
-                spacing.inset_lg(),
-                gpui_kit::px(40.),
-                spacing.gap_lg(),
-            ),
-        };
-        let title = EmptyTitle::new()
-            .type_role(appearance, heading)
-            .font_weight(FontWeight::MEDIUM)
-            .child(self.title.clone());
-        let header = EmptyHeader::new()
-            .gap(spacing.gap_md())
-            .title(title)
-            .when_some(self.icon, |header, icon| {
-                let glyph = appearance
-                    .system
-                    .tokens
-                    .choice_spacing(appearance.density())
-                    .glyph;
-                header.media(
-                    EmptyMedia::new()
-                        .text_color(mute)
-                        .child(icon.render(gpui_kit::px(glyph))),
-                )
-            })
-            .when_some(self.description.clone(), |header, description| {
-                header.description(
-                    EmptyDescription::new()
-                        .type_role(appearance, body)
-                        .child(description),
-                )
-            });
-        let content = Empty::new()
-            .flex_none()
-            .px(inset)
-            .py(rise)
-            .gap(gap)
-            .rounded(appearance.panel_radius())
-            .border_1()
-            .border_color(if self.bordered {
-                rule
-            } else {
-                transparent_black()
-            })
-            .text_color(palette.ink.gpui())
-            .font_family(appearance.sans_family())
-            .header(header)
-            .when(!self.actions.is_empty() || self.hint.is_some(), |empty| {
-                let content = EmptyContent::new()
-                    .gap(spacing.gap_md())
-                    .when_some(self.hint, |content, hint| {
-                        content.child(
-                            appearance
-                                .text(TextRole::Code)
-                                .max_w_full()
-                                .whitespace_normal()
-                                .px(appearance.control_inset())
-                                .rounded(appearance.radius())
-                                .border_1()
-                                .border_color(rule)
-                                .text_color(mute)
-                                .child(hint),
-                        )
-                    })
-                    .when(!self.actions.is_empty(), |content| {
-                        content.child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .justify_center()
-                                .gap(spacing.gap_md())
-                                .pt(gpui_kit::px(4.))
-                                .children(self.actions),
-                        )
-                    });
-                empty.content(content)
-            });
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let a = &self.appearance;
+        // The column, the dashed boundary, the sizes and the inks are the
+        // Spec's (empty-state.spec.json), as the web's recipe extends it: the
+        // parts are the root's own children, one gap apart, as on the web.
+        let slots = spec::resolve(spec::Props {
+            size: match self.size {
+                EmptyStateSize::Small => spec::Size::Sm,
+                EmptyStateSize::Medium => spec::Size::Md,
+            },
+            bordered: if self.bordered { spec::Bordered::True } else { spec::Bordered::False },
+        });
+        // A text part wraps inside the region instead of running past it.
+        let text = |slot: &crate::specs::SpecSlot| slot.apply_text(div(), a).max_w_full().min_w_0();
+        let glyph = a.system.tokens.choice_spacing(a.density()).glyph;
         div()
             .id(self.id)
             .test_support()
             .role(Role::Region)
-            .aria_label(self.title)
-            .when_some(self.description, |region, description| {
+            .aria_label(self.title.clone())
+            .when_some(self.description.clone(), |region, description| {
                 region.aria_description(description)
             })
+            .map(|region| slots.root.apply_styled(region, a))
             .w_full()
             .min_w_0()
-            .child(content)
+            // The web's region inherits the page's ink and family; GPUI sets them here.
+            .text_color(a.palette().ink.gpui())
+            .font_family(a.sans_family())
+            .when_some(self.icon, |region, icon| {
+                region.child(slots.media.apply(div(), a).child(icon.render(px(glyph))))
+            })
+            .child(text(&slots.title).child(self.title))
+            .when_some(self.description, |region, description| {
+                region.child(
+                    text(&slots.description)
+                        // The web's `max-w-prose`, which the Spec does not carry.
+                        .max_w(crate::base::prose_measure(a, window))
+                        .child(description),
+                )
+            })
+            .when_some(self.hint, |region, hint| {
+                // The web's `px-2 py-1`: fixed insets around a literal.
+                region.child(text(&slots.hint).px(px(8.)).py(px(4.)).child(hint))
+            })
+            .when(!self.actions.is_empty(), |region| {
+                // The web's `pt-1` above the row.
+                region.child(slots.actions.apply(div(), a).pt(px(4.)).children(self.actions))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Scheme;
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, HeadlessAppContext, Render, WindowBounds, WindowOptions,
+        open_window, platform, point, size, test::TestWindowExt as _,
+    };
+    use std::sync::Arc;
+
+    struct Regions {
+        a: Appearance,
+    }
+
+    impl Render for Regions {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let a = &self.a;
+            let act = |id: &'static str| div().id(id).test_support().w(px(40.)).h(px(24.));
+            div()
+                .flex()
+                .flex_col()
+                .child(EmptyState::new(a, "md", "No requests").action(act("md-act")))
+                .child(
+                    EmptyState::new(a, "sm", "No requests")
+                        .size(EmptyStateSize::Small)
+                        .action(act("sm-act")),
+                )
+        }
+    }
+
+    #[test]
+    fn the_region_pads_as_the_web_by_size() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let (handle, inset_lg) = app.update(|cx| {
+            let a = Appearance::initialize(cx, Scheme::Light);
+            let inset_lg = a.spatial().inset_lg();
+            let (handle, _) = open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(600.), px(600.)),
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| Regions { a }),
+            )
+            .unwrap();
+            (handle, inset_lg)
+        });
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let below = |region: &'static str, last: &'static str| {
+                window.find(region).bounds().bottom() - window.find(last).bounds().bottom()
+            };
+            // Inside the 1px dashed edge: the web's `py-10` at md, `inset-lg` at sm.
+            assert_eq!(below("md", "md-act"), px(40.) + px(1.));
+            assert_eq!(below("sm", "sm-act"), inset_lg + px(1.));
+        })
+        .unwrap();
     }
 }

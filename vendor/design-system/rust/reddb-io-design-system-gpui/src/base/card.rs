@@ -2,7 +2,7 @@ use super::{LoadingIndicator, LoadingIndicatorSize, Tone, feedback};
 use crate::Plane;
 use crate::{Appearance, ControlSize, Surface, specs::card as spec};
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ElementId, InteractiveElement, IntoElement,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, SharedString, Styled, TestSupportExt, Window, div, px,
     prelude::FluentBuilder as _, transparent_black,
 };
@@ -254,10 +254,8 @@ impl RenderOnce for Card {
             !self.raised,
         );
         if self.raised {
-            let shadow_color = palette.scrim.unwrap_or(palette.ink).gpui().opacity(0.14);
-            root = root.shadow(vec![
-                BoxShadow::new(px(0.), px(2.), shadow_color).blur_radius(px(8.)),
-            ]);
+            // The web's `shadow-elevation-raised`.
+            root = root.shadow(a.elevation_shadow(crate::Elevation::Raised));
         }
 
         // The web tints an outline Card's header and footer with the sunken surface at 65% and

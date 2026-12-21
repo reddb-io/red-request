@@ -9,7 +9,7 @@ mod frame_tests;
 mod list_row_tests;
 mod sidebar;
 mod settings;
-pub use settings::{FilterCommand, FilterPlacement, FilterPanel, InspectorPanel, SettingsOverview, SettingsSection, SidebarDock};
+pub use settings::{FilterCommand, FilterPlacement, FilterPanel, InspectorPanel, InspectorPanelSize, SettingsOverview, SettingsSection, SidebarDock};
 mod split_view;
 mod toolbar;
 mod workspace_tabs;
@@ -22,7 +22,7 @@ pub use sidebar::{
 };
 pub use split_view::SplitView;
 pub use toolbar::{Toolbar, ToolbarAppearance, ToolbarItem};
-pub use workspace_tabs::{WorkspaceTab, WorkspaceTabEvent, WorkspaceTabs};
+pub use workspace_tabs::{WorkspaceTab, WorkspaceTabEvent, WorkspaceTabs, WorkspaceTabsSize};
 
 mod command_palette;
 mod commerce;
@@ -31,7 +31,7 @@ mod primitives;
 mod shells;
 mod workspace_views;
 
-pub use command_palette::{CommandPalette, OpenCommandPalette};
+pub use command_palette::{CommandPalette, CommandPaletteCommand, CommandPaletteSize, OpenCommandPalette};
 pub use commerce::{
     CategoryPreview, CheckoutForm, Incentive, OrderHistory, OrderSummary, ProductFeature,
     ProductList, ProductOverview, ProductQuickview, Review, ShoppingCart, StoreNavigation,
@@ -44,7 +44,7 @@ pub use primitives::{
 };
 pub use shells::{
     ApplicationShell, BottomNavigation, Menubar, MultiColumnLayout, NavItem, PageFrame,
-    PageFrameLayout, PlaybackControls, ShortcutHelp, SidebarLayout, SidebarNavigation,
+    PageFrameLayout, PlaybackControls, ShortcutHelp, SidebarLayout, SidebarNavigation, SidebarNavigationSize,
     SidebarNavigationItem, SpeedDial,
 };
 pub use workspace_views::{

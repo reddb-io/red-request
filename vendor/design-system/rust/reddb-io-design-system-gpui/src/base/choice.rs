@@ -1,8 +1,13 @@
+use super::Field;
 use super::roving::RovingFocus;
-use crate::{Appearance, Color, TextRole, TypeRole as _};
+use crate::{
+    Appearance, Color, TypeRole as _,
+    specs::{checkbox as checkbox_spec, radio_group as radio_group_spec, switch as switch_spec},
+};
 use gpui::{
-    App, Axis, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    AnyElement, App, Axis, Div, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    base::ElementExt as _,
     base::{
         Checkbox as NativeCheckbox, Radio as NativeRadio, RadioGroup as NativeRadioGroup,
         Switch as NativeSwitch,
@@ -27,7 +32,6 @@ type Change<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 struct ChoiceStyle {
     target: Pixels,
     glyph: Pixels,
-    gap: Pixels,
     track: Pixels,
     thumb: Pixels,
     radius: Pixels,
@@ -56,7 +60,6 @@ impl ChoiceStyle {
             // 24px pointer floor, which the web keeps for the hit area alone.
             target: appearance.spatial().control_height_sm(),
             glyph: px(sizes.glyph),
-            gap: px(sizes.gap),
             track: px(sizes.switch_track),
             thumb: px(sizes.switch_thumb),
             radius: typography
@@ -105,10 +108,63 @@ impl ChoiceStyle {
         if disabled {
             row.cursor_not_allowed()
         } else {
-            row.relative()
-                .cursor_pointer()
-                .focus_visible(|style| super::motion::focus_ring(style, self.focus))
+            row.relative().cursor_pointer()
         }
+    }
+
+    /// The web's focus outline on a box, a track or a circle: 2px wide and
+    /// 2px off its edge (`outline-2 outline-offset-2`), following its corners.
+    /// A ring of its own, not the shared shadow ring: a shadow paints under
+    /// the element, and the off track's translucent fill would show it through.
+    /// `height` is the element the web outlines when it is taller than the
+    /// painted shape: the Switch's `control-sm` input around its track.
+    fn outline(
+        &self,
+        el: Div,
+        ring: bool,
+        radius: Pixels,
+        height: Option<(Pixels, Pixels)>,
+    ) -> Div {
+        // Offset and width past the edge; the inset counts from inside the
+        // 1px edge, as CSS absolute insets do.
+        let reach = px(4.);
+        let inset = -(reach + px(1.));
+        let taller = height.map_or(px(0.), |(outlined, painted)| {
+            ((outlined - painted) / 2.).max(px(0.))
+        });
+        el.when(ring, |el| {
+            el.relative().child(
+                div()
+                    .absolute()
+                    .top(inset - taller)
+                    .left(inset)
+                    .right(inset)
+                    .bottom(inset - taller)
+                    .border_2()
+                    .border_color(self.focus)
+                    .rounded(radius + reach),
+            )
+        })
+    }
+
+    /// The control's own focus handle and whether it shows its ring now. The
+    /// row takes focus, but the ring belongs to the box or track, as the
+    /// web's `peer-focus-visible` outline: GPUI styles only the focused
+    /// element itself, so the handle is the caller's and the ring is painted
+    /// where the web paints it.
+    fn focus(
+        &self,
+        id: &ElementId,
+        disabled: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (FocusHandle, bool) {
+        let handle = window
+            .use_keyed_state((id.clone(), "choice-focus"), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let ring = !disabled && super::focus::keyboard_focused(&handle, window);
+        (handle, ring)
     }
 
     fn slot(&self) -> Div {
@@ -120,14 +176,16 @@ impl ChoiceStyle {
             .flex_shrink_0()
     }
 
-    fn indicator(
+    /// The states over a box at rest: `el` carries its Spec's resting geometry,
+    /// edge and ground, which the hover, selected and invalid states repaint.
+    fn indicator_on(
         &self,
+        el: Div,
         selected: bool,
         disabled: bool,
         motion: super::motion::ControlFrame,
     ) -> Div {
-        div()
-            .flex()
+        el.flex()
             .items_center()
             .justify_center()
             .size(self.glyph * motion.scale)
@@ -183,6 +241,9 @@ pub struct Checkbox {
     disabled: bool,
     label_hidden: bool,
     cell: bool,
+    help: Option<SharedString>,
+    error: Option<SharedString>,
+    required: Option<SharedString>,
     on_change: Option<Change<CheckboxState>>,
 }
 
@@ -202,8 +263,40 @@ impl Checkbox {
             disabled: false,
             label_hidden: false,
             cell: false,
+            help: None,
+            error: None,
+            required: None,
             on_change: None,
         }
+    }
+
+    /// Sets the value from a plain checked flag, as the web's `checked`.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.state = if checked {
+            CheckboxState::Checked
+        } else {
+            CheckboxState::Unchecked
+        };
+        self
+    }
+
+    /// Supporting text under the label, announced with the checkbox.
+    pub fn help(mut self, help: impl Into<SharedString>) -> Self {
+        self.help = Some(help.into());
+        self
+    }
+
+    /// An application-supplied validation message under the label: the box
+    /// takes the danger edge and the message is an accessibility alert.
+    pub fn error(mut self, error: impl Into<SharedString>) -> Self {
+        self.error = Some(error.into());
+        self
+    }
+
+    /// Marks the label with an asterisk and supplies its localized spoken equivalent.
+    pub fn required(mut self, announcement: impl Into<SharedString>) -> Self {
+        self.required = Some(announcement.into());
+        self
     }
 
     /// A table cell's mark, as the web's KeyValueTable toggle: the box at its
@@ -242,9 +335,29 @@ impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let appearance = self.appearance.for_app(cx);
         let mut style = ChoiceStyle::new(&appearance);
+        // The target square and the box at rest are the Spec's
+        // (checkbox.spec.json), as the web's recipe extends it.
+        let slots = checkbox_spec::resolve(checkbox_spec::Props {});
+        style.target = slots.root.resolve_box(&appearance).unwrap_or(style.target);
+        style.glyph = slots.r#box.resolve_box(&appearance).unwrap_or(style.glyph);
         if self.cell {
             style.target = style.glyph;
         }
+        let mut field = Field::new(&appearance, self.id.clone(), self.label.clone());
+        if let Some(help) = self.help {
+            field = field.help(help);
+        }
+        if let Some(error) = self.error {
+            field = field.error(error);
+        }
+        if let Some(required) = self.required {
+            field = field.required(required);
+        }
+        let invalid = field.is_invalid();
+        // The web's `feedback-danger-border`.
+        let danger = super::feedback::colors(&appearance, super::Tone::Danger)
+            .border
+            .gpui();
         // The check draws itself from its short leg to its long one over the
         // settle time, on the web's `reddb-check-draw` keyframes. Clearing it
         // is immediate.
@@ -270,8 +383,9 @@ impl RenderOnce for Checkbox {
             window,
             cx,
         );
+        let (focus, ring) = style.focus(&self.id, self.disabled, window, cx);
         let (control, mut motion) = super::motion::selection_motion(
-            NativeCheckbox::new(self.id.clone()),
+            NativeCheckbox::new(self.id.clone()).track_focus(&focus),
             self.id,
             &appearance,
             self.disabled,
@@ -282,12 +396,14 @@ impl RenderOnce for Checkbox {
             motion.scale *= check_pop(appearance.motion_spec().press_scale, settled);
         }
         let indicator = style
-            .indicator(
+            .indicator_on(
+                slots.r#box.apply_styled(div(), &appearance),
                 self.state != CheckboxState::Unchecked,
                 self.disabled,
                 motion,
             )
-            .rounded(style.radius)
+            // The web's invalid edge, over hover and the checked edge.
+            .when(invalid, |indicator| indicator.border_color(danger))
             .when(self.state == CheckboxState::Checked, |indicator| {
                 let check = style.glyph * 0.85;
                 indicator.child(
@@ -306,22 +422,29 @@ impl RenderOnce for Checkbox {
             .when(self.state == CheckboxState::Indeterminate, |indicator| {
                 indicator.child(div().w(style.glyph / 2.).h(px(2.)).bg(style.on_primary))
             });
-        style
+        let indicator = style.outline(indicator, ring, style.radius, None);
+        let gap = appearance.spatial().gap_md();
+        let row = style
             .row(
                 control
                     .state(self.state)
                     .disabled(self.disabled)
-                    .accessibility_label(self.label.clone())
+                    .accessibility_label(field.control_label())
                     .when_some(self.on_change, |control, change| {
                         control.on_change(move |state, _, window, cx| change(&state, window, cx))
                     }),
-                appearance.spatial().gap_md(),
+                gap,
                 &appearance,
                 self.disabled,
             )
             .child(style.slot().child(indicator))
-            .when(!self.label_hidden, |row| row.child(self.label))
-            .when(self.cell, |row| row.h_full().justify_center())
+            .when(!self.label_hidden, |row| row.child(field.choice_label()))
+            .when(self.cell, |row| row.h_full().justify_center());
+        if self.cell {
+            return row.into_any_element();
+        }
+        // The web's inline Field: help and error under the label.
+        field.choice(row, style.target + gap)
     }
 }
 
@@ -333,6 +456,9 @@ pub struct Switch {
     label: SharedString,
     checked: bool,
     disabled: bool,
+    help: Option<SharedString>,
+    error: Option<SharedString>,
+    required: Option<SharedString>,
     on_change: Option<Change<bool>>,
 }
 
@@ -350,8 +476,30 @@ impl Switch {
             label: label.into(),
             checked,
             disabled: false,
+            help: None,
+            error: None,
+            required: None,
             on_change: None,
         }
+    }
+
+    /// Supporting text under the label, announced with the switch.
+    pub fn help(mut self, help: impl Into<SharedString>) -> Self {
+        self.help = Some(help.into());
+        self
+    }
+
+    /// An application-supplied validation message under the label: the track
+    /// takes the danger edge and the message is an accessibility alert.
+    pub fn error(mut self, error: impl Into<SharedString>) -> Self {
+        self.error = Some(error.into());
+        self
+    }
+
+    /// Marks the label with an asterisk and supplies its localized spoken equivalent.
+    pub fn required(mut self, announcement: impl Into<SharedString>) -> Self {
+        self.required = Some(announcement.into());
+        self
     }
 
     /// Excludes the switch from activation and Tab navigation.
@@ -370,7 +518,29 @@ impl Switch {
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let appearance = self.appearance.for_app(cx);
-        let style = ChoiceStyle::new(&appearance);
+        let mut style = ChoiceStyle::new(&appearance);
+        // The control-height target is the Spec's (switch.spec.json), as the
+        // web's recipe extends it; the track and thumb are drawn here.
+        let slots = switch_spec::resolve(switch_spec::Props {});
+        style.target = slots
+            .root
+            .resolve_height(&appearance)
+            .unwrap_or(style.target);
+        let mut field = Field::new(&appearance, self.id.clone(), self.label.clone());
+        if let Some(help) = self.help {
+            field = field.help(help);
+        }
+        if let Some(error) = self.error {
+            field = field.error(error);
+        }
+        if let Some(required) = self.required {
+            field = field.required(required);
+        }
+        let invalid = field.is_invalid();
+        // The web's `feedback-danger-border`.
+        let danger = super::feedback::colors(&appearance, super::Tone::Danger)
+            .border
+            .gpui();
         let pad = ((style.track - style.thumb) / 2. - px(1.)).max(px(0.));
         let track_width = style.track * 1.75;
         let travel = (track_width - style.thumb - pad * 2. - px(2.)).max(px(0.));
@@ -390,8 +560,9 @@ impl RenderOnce for Switch {
             window,
             cx,
         );
+        let (focus, ring) = style.focus(&self.id, self.disabled, window, cx);
         let (control, motion) = super::motion::selection_motion(
-            NativeSwitch::new(self.id.clone()),
+            NativeSwitch::new(self.id.clone()).track_focus(&focus),
             self.id,
             &appearance,
             self.disabled,
@@ -415,7 +586,10 @@ impl RenderOnce for Switch {
             .px(pad)
             .rounded_full()
             .border_1()
-            .border_color(if motion.hovered {
+            .border_color(if invalid {
+                // The web's invalid edge, over hover and the checked edge.
+                danger
+            } else if motion.hovered {
                 style.ink
             } else if self.checked {
                 style.primary
@@ -431,22 +605,28 @@ impl RenderOnce for Switch {
             })
             .when(self.disabled, |track| track.opacity(0.5))
             .child(thumb);
-        style
+        let track = style.outline(track, ring, track_width, Some((style.target, style.track)));
+        let gap = appearance.spatial().gap_md();
+        let row = style
             .row(
                 control
                     .checked(self.checked)
                     .disabled(self.disabled)
-                    .accessibility_label(self.label.clone())
+                    .accessibility_label(field.control_label())
                     .when_some(self.on_change, |control, change| {
                         control
                             .on_change(move |checked, _, window, cx| change(&checked, window, cx))
                     }),
-                appearance.spatial().gap_md(),
+                gap,
                 &appearance,
                 self.disabled,
             )
             .child(track)
-            .child(self.label)
+            .child(field.choice_label());
+        // The web's inline Field: help and error under the label, past the
+        // control's width (the wider of the touch floor and the track).
+        let width = track_width.max(appearance.spatial().target_min());
+        field.choice(row, width + gap)
     }
 }
 
@@ -482,7 +662,21 @@ impl RadioOption {
     }
 }
 
-/// A named, controlled group with a single Tab stop and arrow-key selection.
+/// How a RadioGroup draws its options, matching Web `RadioGroupVariant`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RadioGroupVariant {
+    /// Plain rows: the circle, then the label and its description.
+    #[default]
+    List,
+    /// Each option framed in a padded, rounded control edge, its label in the
+    /// body role; two columns once the group is the `lg` container wide.
+    Cards,
+}
+
+type Media = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
+
+/// A named group with a single Tab stop and arrow-key selection: controlled
+/// through `selected`, or uncontrolled from `default_value`.
 #[derive(IntoElement)]
 pub struct RadioGroup {
     appearance: Appearance,
@@ -490,6 +684,13 @@ pub struct RadioGroup {
     legend: SharedString,
     options: Vec<RadioOption>,
     selected: Option<usize>,
+    controlled: bool,
+    default_value: Option<usize>,
+    variant: RadioGroupVariant,
+    help: Option<SharedString>,
+    error: Option<SharedString>,
+    required: Option<SharedString>,
+    option_media: Option<Media>,
     disabled: bool,
     on_change: Option<Change<usize>>,
 }
@@ -508,14 +709,67 @@ impl RadioGroup {
             legend: legend.into(),
             options: options.into_iter().collect(),
             selected: None,
+            controlled: false,
+            default_value: None,
+            variant: RadioGroupVariant::default(),
+            help: None,
+            error: None,
+            required: None,
+            option_media: None,
             disabled: false,
             on_change: None,
         }
     }
 
-    /// Supplies the current selected option ID, if any.
+    /// Supplies the current selected option ID, if any: the web's `value`.
+    /// The application stores each change and redraws.
     pub fn selected(mut self, selected: Option<usize>) -> Self {
         self.selected = selected;
+        self.controlled = true;
+        self
+    }
+
+    /// The option selected first when the application does not supply
+    /// `selected`; the group then keeps its own selection, as the web's
+    /// `defaultValue`.
+    pub fn default_value(mut self, id: usize) -> Self {
+        self.default_value = Some(id);
+        self
+    }
+
+    /// Plain rows (the default) or framed cards.
+    pub fn variant(mut self, variant: RadioGroupVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    /// Supporting text under the options, announced with every radio.
+    pub fn help(mut self, help: impl Into<SharedString>) -> Self {
+        self.help = super::fieldset::nonempty(help.into());
+        self
+    }
+
+    /// An application-supplied validation message under the options: the
+    /// circles take the danger edge and the message is an accessibility alert.
+    pub fn error(mut self, error: impl Into<SharedString>) -> Self {
+        self.error = super::fieldset::nonempty(error.into());
+        self
+    }
+
+    /// Marks the group as required with its localized spoken equivalent. The
+    /// web draws no mark for a required group, and neither does this.
+    pub fn required(mut self, announcement: impl Into<SharedString>) -> Self {
+        self.required = Some(announcement.into());
+        self
+    }
+
+    /// Noninteractive media or metadata before each option's label, built
+    /// from its ID. The label and description remain the accessible text.
+    pub fn option_media(
+        mut self,
+        media: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.option_media = Some(Rc::new(media));
         self
     }
 
@@ -535,8 +789,58 @@ impl RadioGroup {
 impl RenderOnce for RadioGroup {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let appearance = self.appearance.for_app(cx);
-        let style = ChoiceStyle::new(&appearance);
-        let selected = self.selected;
+        let mut style = ChoiceStyle::new(&appearance);
+        let cards = self.variant == RadioGroupVariant::Cards;
+        // The resting geometry is the Spec's (radio-group.spec.json), as the
+        // web's recipe extends it: the rhythm, the target square, the round
+        // box, the roles and the cards' frame. States are drawn here.
+        let slots = radio_group_spec::resolve(radio_group_spec::Props {
+            variant: if cards {
+                radio_group_spec::Variant::Cards
+            } else {
+                radio_group_spec::Variant::List
+            },
+        });
+        style.target = slots
+            .choice
+            .resolve_box(&appearance)
+            .unwrap_or(style.target);
+        style.glyph = slots.r#box.resolve_box(&appearance).unwrap_or(style.glyph);
+        let palette = appearance.palette();
+        let danger = super::feedback::colors(&appearance, super::Tone::Danger)
+            .border
+            .gpui();
+        let invalid = self.error.is_some();
+        // Uncontrolled, the group keeps its own choice, first `default_value`.
+        let local = window.use_keyed_state((self.id.clone(), "radio-value"), cx, {
+            let initial = self.default_value;
+            move |_, _| initial
+        });
+        let selected = if self.controlled {
+            self.selected
+        } else {
+            *local.read(cx)
+        };
+        let select: Change<usize> = {
+            let local = local.clone();
+            let change = self.on_change.clone();
+            Rc::new(move |id: &usize, window: &mut Window, cx: &mut App| {
+                local.update(cx, |value, cx| {
+                    *value = Some(*id);
+                    cx.notify();
+                });
+                if let Some(change) = &change {
+                    change(id, window, cx);
+                }
+            })
+        };
+        // Every radio is described by its own description, then the group's
+        // help and error, as the web's `aria-describedby`.
+        let group_description = [self.help.clone(), self.error.clone()]
+            .into_iter()
+            .flatten()
+            .map(|text| text.to_string())
+            .collect::<Vec<_>>();
         let enabled = self
             .options
             .iter()
@@ -549,6 +853,11 @@ impl RenderOnce for RadioGroup {
             })
             .read(cx)
             .prepare(enabled, selected, cx);
+        // Cards pair up from the `lg` container, the web's
+        // `@lg/radio-cards:grid-cols-2`, read from the group's last width.
+        let breakpoint = appearance.container(crate::ContainerStep::Lg);
+        let wide = window.use_keyed_state((self.id.clone(), "radio-wide"), cx, |_, _| false);
+        let columns = if cards && *wide.read(cx) { 2 } else { 1 };
         let total = self.options.len();
         let rows = self
             .options
@@ -559,6 +868,11 @@ impl RenderOnce for RadioGroup {
                 let checked = selected == Some(option.id);
                 let id = option.id;
                 let target = ElementId::from((self.id.clone(), id.to_string()));
+                // The ring on the circle, not the row, as the web's.
+                let ring = !disabled
+                    && focus
+                        .target(id)
+                        .is_some_and(|(handle, _)| super::focus::keyboard_focused(handle, window));
                 let (radio, motion) = super::motion::selection_motion(
                     NativeRadio::new(target.clone()),
                     target,
@@ -567,62 +881,120 @@ impl RenderOnce for RadioGroup {
                     window,
                     cx,
                 );
+                let description = option
+                    .description
+                    .iter()
+                    .map(|text| text.to_string())
+                    .chain(group_description.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let select = select.clone();
                 let radio = radio
                     .set_position(position + 1, total)
                     .checked(checked)
                     .disabled(disabled)
                     .accessibility_label(option.label.clone())
-                    .when_some(option.description.clone(), |row, description| {
+                    .when(!description.is_empty(), |row| {
                         row.aria_description(description)
                     })
                     .when_some(focus.target(id), |row, (handle, tab_stop)| {
                         row.track_focus(handle).tab_stop(tab_stop)
                     })
-                    .when_some(self.on_change.clone(), |row, change| {
-                        row.on_change(move |_, _, window, cx| change(&id, window, cx))
-                    });
-                style
-                    .row(radio, style.gap, &appearance, disabled)
-                    .child(
-                        style.slot().child(
-                            style
-                                .indicator(checked, disabled, motion)
+                    .on_change(move |_, _, window, cx| select(&id, window, cx));
+                let indicator = style
+                    .indicator_on(
+                        slots.r#box.apply_styled(div(), &appearance),
+                        checked,
+                        disabled,
+                        motion,
+                    )
+                    // The web's invalid edge, over hover and the checked edge.
+                    .when(invalid, |indicator| indicator.border_color(danger))
+                    .when(checked, |indicator| {
+                        indicator.child(
+                            div()
+                                .size(style.glyph * 0.4)
                                 .rounded_full()
-                                .when(checked, |indicator| {
-                                    indicator.child(
-                                        div()
-                                            .size(style.glyph * 0.4)
-                                            .rounded_full()
-                                            .bg(style.on_primary),
-                                    )
-                                }),
-                        ),
-                    )
+                                .bg(style.on_primary),
+                        )
+                    });
+                let indicator = style.outline(indicator, ring, style.glyph, None);
+                let media = self
+                    .option_media
+                    .as_ref()
+                    .map(|media| media(id, window, cx));
+                let content = slots
+                    .content
+                    .apply(div(), &appearance)
+                    .flex_col()
+                    .children(media)
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .gap(style.gap)
-                            .child(option.label)
-                            .when_some(option.description, |label, description| {
-                                label.child(
-                                    self.appearance
-                                        .text(TextRole::Caption)
-                                        .text_color(style.muted)
-                                        .child(description),
-                                )
-                            }),
+                        slots
+                            .label
+                            .apply_text(div(), &appearance)
+                            .child(option.label),
                     )
+                    .when_some(option.description, |content, description| {
+                        content.child(
+                            slots
+                                .description
+                                .apply_text(div(), &appearance)
+                                .child(description),
+                        )
+                    });
+                slots
+                    .option
+                    .apply_styled(radio, &appearance)
+                    .min_h(style.target)
+                    .min_w_0()
+                    .font_family(appearance.sans_family())
+                    .when(cards, |card| {
+                        // The web's cards: the selected ground and an ink edge
+                        // when checked, the hover ground under the pointer.
+                        card.when(checked, |card| {
+                            card.bg(palette.selected.gpui()).border_color(style.ink)
+                        })
+                        .when(motion.hovered && !checked, |card| {
+                            card.bg(palette.hover.gpui())
+                        })
+                        .when(disabled, |card| card.opacity(0.5))
+                    })
+                    .when(disabled, |row| {
+                        row.cursor_not_allowed().text_color(style.muted)
+                    })
+                    .when(!disabled, |row| row.cursor_pointer())
+                    .child(style.slot().child(indicator))
+                    .child(content)
             })
             .collect::<Vec<_>>();
-        // The web fieldset: the legend `layout-gap-sm` above the list, options `gap-sm` apart.
-        let spatial = self.appearance.spatial();
-        NativeRadioGroup::new(self.id)
-            .aria_label(self.legend.clone())
-            .flex()
+        let list = slots
+            .list
+            .apply(div(), &appearance)
+            .id((self.id.clone(), "list"));
+        let list = if columns == 2 {
+            list.grid().grid_cols(2)
+        } else {
+            list.flex_col()
+        };
+        // The web fieldset: the legend `layout-gap-sm` above the list, the
+        // help and error under it; the Spec's root carries that rhythm.
+        let legend = crate::specs::fieldset::resolve(crate::specs::fieldset::Props {})
+            .legend
+            .apply_text(div(), &appearance)
+            .when(self.disabled, |legend| legend.text_color(style.muted))
+            .child(self.legend.clone());
+        let name: SharedString = match &self.required {
+            Some(required) => format!("{}\n{required}", self.legend).into(),
+            None => self.legend.clone(),
+        };
+        let id = self.id.clone();
+        let on_change = select;
+        slots
+            .root
+            .apply_styled(NativeRadioGroup::new(self.id), &appearance)
             .flex_col()
-            .gap(spatial.layout_gap_sm())
+            .w_full()
+            .aria_label(name)
             .on_key_down(move |event, window, cx| {
                 let axis = match event.keystroke.key.as_str() {
                     "left" | "right" => Axis::Horizontal,
@@ -630,18 +1002,33 @@ impl RenderOnce for RadioGroup {
                 };
                 if let Some(id) = focus.move_focus(axis, event, window, cx)
                     && Some(id) != selected
-                    && let Some(change) = &self.on_change
                 {
-                    change(&id, window, cx);
+                    on_change(&id, window, cx);
                 }
             })
+            .child(legend)
             .child(
-                self.appearance
-                    .text(self.appearance.label_role())
-                    .text_color(style.ink)
-                    .child(self.legend),
+                list.when(cards, |list| {
+                    list.on_prepaint(move |bounds, _, cx| {
+                        let now = bounds.size.width >= breakpoint;
+                        if *wide.read(cx) != now {
+                            wide.update(cx, |wide, cx| {
+                                *wide = now;
+                                cx.notify();
+                            });
+                        }
+                    })
+                })
+                .children(rows),
             )
-            .child(div().flex().flex_col().gap(spatial.gap_sm()).children(rows))
+            .children(
+                self.help
+                    .map(|help| super::fieldset::help_text(&appearance, &id, help)),
+            )
+            .children(
+                self.error
+                    .map(|error| super::fieldset::error_text(&appearance, &id, error)),
+            )
     }
 }
 
@@ -675,5 +1062,209 @@ mod tests {
         assert!(check_pop(0.93, 0.) > check_pop(0.96, 0.));
         assert_eq!(check_pop(1., 0.), 1.);
         assert_eq!(check_pop(0.975, 1.), 1.);
+    }
+}
+
+#[cfg(test)]
+mod field_tests {
+    use super::*;
+    use crate::Scheme;
+    use gpui::{
+        AppContext as _, Bounds, Context, HeadlessAppContext, Render, Role, WindowBounds,
+        WindowOptions, open_window, platform, point, size, test::TestQueryExt as _,
+        test::TestWindowExt as _,
+    };
+    use std::sync::Arc;
+
+    struct Terms {
+        a: Appearance,
+    }
+
+    impl Render for Terms {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let a = &self.a;
+            div().child(
+                Checkbox::new(a, "terms", "Accept the terms", CheckboxState::Unchecked)
+                    .checked(true)
+                    .help("Shown on the invoice.")
+                    .error("Accept the terms to continue.")
+                    .required("required"),
+            )
+        }
+    }
+
+    // The web's inline Field: help and error under the label, past the
+    // control and the row's gap; the error is an alert.
+    #[test]
+    fn help_and_error_sit_under_the_label_as_the_web_field() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let (handle, indent) = app.update(|cx| {
+            let a = Appearance::initialize(cx, Scheme::Light);
+            let indent = a.spatial().control_height_sm() + a.spatial().gap_md();
+            let (handle, _) = open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(480.), px(200.)),
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| Terms { a }),
+            )
+            .unwrap();
+            (handle, indent)
+        });
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let help = window.find_by_label("Shown on the invoice.");
+            let error = window.find_by_label("Accept the terms to continue.");
+            assert_eq!(help.bounds().left(), indent);
+            assert_eq!(error.bounds().left(), indent);
+            assert_eq!(error.role(), Some(Role::Alert));
+        })
+        .unwrap();
+    }
+
+    struct Regions {
+        a: Appearance,
+        changes: Vec<usize>,
+    }
+
+    impl Render for Regions {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let entity = cx.entity();
+            div().child(
+                RadioGroup::new(
+                    &self.a,
+                    "region",
+                    "Region",
+                    [
+                        RadioOption::new(1, "Brazil"),
+                        RadioOption::new(2, "Europe"),
+                        RadioOption::new(3, "Asia"),
+                    ],
+                )
+                .default_value(1)
+                .error("Choose a region.")
+                .on_change(move |id, _, cx| entity.update(cx, |view, _| view.changes.push(*id))),
+            )
+        }
+    }
+
+    // Uncontrolled, the group starts on `default_value` and keeps each choice
+    // itself, as the web's `defaultValue`; the error is an alert under it.
+    #[test]
+    fn an_uncontrolled_group_keeps_its_own_choice() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let (handle, view) = app.update(|cx| {
+            let a = Appearance::initialize(cx, Scheme::Light);
+            open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(480.), px(240.)),
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    cx.new(|_| Regions {
+                        a,
+                        changes: Vec::new(),
+                    })
+                },
+            )
+            .unwrap()
+        });
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find_by_label("Choose a region.").role(),
+                Some(Role::Alert)
+            );
+            assert_eq!(window.find_by_label("Brazil").checked(), Some(true));
+            // Down moves the choice; the application stores nothing, yet the
+            // group draws Europe chosen.
+            window.focus_next(cx);
+            window.render_frame(cx);
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).changes, [2]);
+            assert_eq!(window.find_by_label("Europe").checked(), Some(true));
+            assert_eq!(window.find_by_label("Brazil").checked(), Some(false));
+        })
+        .unwrap();
+    }
+
+    struct Toggles {
+        a: Appearance,
+        changes: Vec<&'static str>,
+    }
+
+    impl Render for Toggles {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let a = &self.a;
+            let entity = cx.entity();
+            let other = entity.clone();
+            div()
+                .child(
+                    Checkbox::new(a, "terms", "Accept", CheckboxState::Unchecked).on_change(
+                        move |_, _, cx| entity.update(cx, |view, _| view.changes.push("checkbox")),
+                    ),
+                )
+                .child(
+                    Switch::new(a, "alerts", "Alerts", false).on_change(move |_, _, cx| {
+                        other.update(cx, |view, _| view.changes.push("switch"))
+                    }),
+                )
+        }
+    }
+
+    // The ring moved onto the box and the track, so the controls take focus
+    // through their own handles: Tab still reaches each, and Space toggles it.
+    #[test]
+    fn tab_reaches_each_control_through_its_own_focus_handle() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let (handle, view) = app.update(|cx| {
+            let a = Appearance::initialize(cx, Scheme::Light);
+            open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(480.), px(200.)),
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    cx.new(|_| Toggles {
+                        a,
+                        changes: Vec::new(),
+                    })
+                },
+            )
+            .unwrap()
+        });
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.render_frame(cx);
+            window.press("space", cx);
+            window.focus_next(cx);
+            window.render_frame(cx);
+            window.press("space", cx);
+            assert_eq!(view.read(cx).changes, ["checkbox", "switch"]);
+        })
+        .unwrap();
     }
 }

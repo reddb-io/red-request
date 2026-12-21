@@ -337,7 +337,7 @@ impl RenderOnce for PhoneMockup {
                 .border_1()
                 .border_color(muted)
                 .bg(p.canvas.gpui())
-                .shadow_lg()
+                .shadow(a.shadow(crate::ShadowStep::Lg))
                 .p(s.inset_sm())
                 .flex()
                 .flex_col()
@@ -430,7 +430,7 @@ fn mockup_frame(a: &Appearance) -> gpui_kit::Div {
         .border_1()
         .border_color(p.border_muted().gpui())
         .bg(p.canvas.gpui())
-        .shadow_lg()
+        .shadow(a.shadow(crate::ShadowStep::Lg))
         .flex()
         .flex_col()
 }

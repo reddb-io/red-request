@@ -7,7 +7,6 @@ use gpui_kit::{
     base::{Accordion as KitAccordion, AccordionHeader, AccordionTrigger, Button},
     div,
     prelude::FluentBuilder as _,
-    px,
 };
 use std::rc::Rc;
 
@@ -144,6 +143,8 @@ impl RenderOnce for Accordion {
                 let expanded = open.contains(&item.value);
                 let id = ElementId::from((self.id.clone(), item.value.to_string()));
                 let disabled = self.disabled || item.disabled;
+                // A section opened after it was seen closed unfolds, as the web `data-unfold`.
+                let unfolded = super::motion::unfold_progress((id.clone(), "panel"), expanded, appearance, window, cx);
                 let heading = ElementId::from((id.clone(), "heading"));
                 let label = item.label.clone();
                 let icon = if expanded {
@@ -225,7 +226,7 @@ impl RenderOnce for Accordion {
                     .when(index + 1 < count, |section| section.border_b_1())
                     .child(header)
                     .when(expanded, |section| {
-                        section.child(super::motion::slide_reveal(
+                        section.child(super::motion::unfold(
                             appearance
                                 .text(TextRole::Body)
                                 .id((id.clone(), "panel"))
@@ -234,10 +235,7 @@ impl RenderOnce for Accordion {
                                 .aria_label(label)
                                 .pb(appearance.control_inset())
                                 .child(item.panel),
-                            (id, "panel-reveal"),
-                            appearance,
-                            px(0.),
-                            px(-4.),
+                            unfolded,
                         ))
                     })
             })

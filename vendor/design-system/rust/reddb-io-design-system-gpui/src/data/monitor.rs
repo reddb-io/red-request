@@ -291,11 +291,9 @@ impl TimeSeries {
                 .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
         };
         let mut traces = Vec::new();
+        let colors = dataset_colors(a, &frame.lines);
         for (idx, line) in frame.lines.iter().enumerate() {
-            let roles = SeriesRole::CATEGORICAL;
-            let color = a
-                .series_color(line.series.unwrap_or(roles[idx % roles.len()]))
-                .gpui();
+            let color = colors[idx];
             let value = time_value_at(&line.points, current)
                 .map_or_else(|| "—".into(), super::super::plot::number);
             let suffix = if card && frame.lines.len() <= 2 {
@@ -412,8 +410,8 @@ impl TimeSeries {
                 div()
                     .flex()
                     .justify_between()
-                    .child(a.text(TextRole::Caption).child((self.format_time)(start)))
-                    .child(a.text(TextRole::Caption).child((self.format_time)(end))),
+                    .child(a.text(TextRole::Caption).child(self.monitor_time(start)))
+                    .child(a.text(TextRole::Caption).child(self.monitor_time(end))),
             );
         }
         if opts.show_time || opts.show_age || opts.show_pause {
@@ -423,7 +421,7 @@ impl TimeSeries {
                 .items_center()
                 .justify_between();
             if opts.show_time {
-                footer = footer.child(a.text(TextRole::Caption).child((self.format_time)(current)));
+                footer = footer.child(a.text(TextRole::Caption).child(self.monitor_time(current)));
             }
             if opts.show_age {
                 let now = opts

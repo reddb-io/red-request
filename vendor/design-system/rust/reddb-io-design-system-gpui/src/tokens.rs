@@ -447,6 +447,13 @@ struct SeriesColors {
     dark: [Color; 7],
 }
 
+/// The web's categorical chart positions, `--reddb-color-chart-1..40`, per Color Scheme.
+#[derive(Deserialize)]
+struct ChartColors {
+    light: Vec<Color>,
+    dark: Vec<Color>,
+}
+
 /// Copy on a categorical tint, one per categorical position (not Highlight).
 #[derive(Deserialize)]
 struct SeriesTextColors {
@@ -879,6 +886,109 @@ pub(crate) struct ShadowToken {
     pub(crate) rgba: [f32; 4],
 }
 
+/// The web `--reddb-shadow-sm` to `--reddb-shadow-xl`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub(crate) struct ShadowSteps {
+    pub(crate) sm: ShadowToken,
+    pub(crate) md: ShadowToken,
+    pub(crate) lg: ShadowToken,
+    pub(crate) xl: ShadowToken,
+}
+
+/// The shadow each elevation casts, `--reddb-theme-elevation-<level>-shadow-<scheme>`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub(crate) struct ElevationShadows {
+    pub(crate) sunken: ShadowToken,
+    pub(crate) base: ShadowToken,
+    pub(crate) raised: ShadowToken,
+    pub(crate) overlay: ShadowToken,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub(crate) struct ElevationShadowSchemes {
+    pub(crate) light: ElevationShadows,
+    pub(crate) dark: ElevationShadows,
+}
+
+/// A step of the web's shadow scale, `--reddb-shadow-<step>`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShadowStep {
+    Sm,
+    Md,
+    Lg,
+    Xl,
+}
+
+/// A surface's elevation, as the web's `shadow-elevation-<level>`: `Sunken`
+/// under the page, `Base` on it, `Raised` above it (a raised Card or slide), and
+/// `Overlay` floating over it (a popover, a tooltip).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Elevation {
+    Sunken,
+    Base,
+    Raised,
+    Overlay,
+}
+
+const INK: [f32; 3] = [7., 8., 10.];
+const fn step(y: f32, blur: f32, alpha: f32) -> ShadowToken {
+    ShadowToken { x: 0., y, blur, spread: 0., rgba: [INK[0], INK[1], INK[2], alpha] }
+}
+
+/// The Tokens Layer's steps, for an export older than the shadow tokens.
+const STEPS: [ShadowToken; 4] = [step(1., 2., 0.12), step(2., 8., 0.16), step(8., 24., 0.2), step(16., 48., 0.24)];
+
+impl ShadowStep {
+    pub(crate) fn fallback(self) -> ShadowToken {
+        STEPS[self as usize]
+    }
+}
+
+impl Elevation {
+    /// The Base Theme's mapping, for an export older than the elevation shadows.
+    pub(crate) fn fallback(self) -> ShadowStep {
+        match self {
+            Elevation::Sunken => ShadowStep::Sm,
+            Elevation::Base => ShadowStep::Md,
+            Elevation::Raised => ShadowStep::Lg,
+            Elevation::Overlay => ShadowStep::Xl,
+        }
+    }
+}
+
+impl ShadowToken {
+    /// The shadow as GPUI draws it, its colour at `strength` of its opacity.
+    ///
+    /// CSS blurs a shadow with a Gaussian of half its blur radius; GPUI's shader
+    /// takes the radius it is given as that deviation, so it gets half the token's.
+    pub(crate) fn box_shadow(self, strength: f32) -> gpui_kit::BoxShadow {
+        let [r, g, b, a] = self.rgba;
+        let color: gpui_kit::Hsla = gpui_kit::Rgba { r: r / 255., g: g / 255., b: b / 255., a: a * strength.clamp(0., 1.) }.into();
+        gpui_kit::BoxShadow::new(px(self.x), px(self.y), color).blur_radius(px(self.blur / 2.)).spread_radius(px(self.spread))
+    }
+}
+
+#[cfg(test)]
+mod shadow_tests {
+    use super::*;
+
+    // The fallbacks are the Tokens Layer's steps and the Base Theme's mapping.
+    #[test]
+    fn the_fallback_steps_and_elevations_are_the_webs() {
+        assert_eq!(ShadowStep::Lg.fallback(), ShadowToken { x: 0., y: 8., blur: 24., spread: 0., rgba: [7., 8., 10., 0.2] });
+        assert_eq!(Elevation::Raised.fallback(), ShadowStep::Lg);
+        assert_eq!(Elevation::Overlay.fallback(), ShadowStep::Xl);
+    }
+
+    // CSS's 24px blur is a Gaussian of 12px; GPUI takes the deviation itself.
+    #[test]
+    fn a_token_shadow_reaches_gpui_with_the_webs_gaussian() {
+        let shadow = ShadowStep::Lg.fallback().box_shadow(0.5);
+        assert_eq!((shadow.offset.y, shadow.blur_radius, shadow.spread_radius), (px(8.), px(12.), px(0.)));
+        assert!((shadow.color.a - 0.1).abs() < 1e-6, "the strength scales the opacity");
+    }
+}
+
 /// Reads a CSS `cubic-bezier(x1, y1, x2, y2)`; any other easing is `None`.
 pub(crate) fn parse_cubic_bezier(value: &str) -> Option<[f32; 4]> {
     let inner = value.trim().strip_prefix("cubic-bezier(")?.strip_suffix(')')?;
@@ -918,6 +1028,8 @@ pub(crate) struct Tokens {
     measure_colors: Option<MeasurePalettes>,
     series_colors: Option<SeriesColors>,
     #[serde(default)]
+    chart_colors: Option<ChartColors>,
+    #[serde(default)]
     series_text_colors: Option<SeriesTextColors>,
     #[serde(default)]
     series_highlight_text_colors: Option<SeriesHighlightTextColors>,
@@ -933,6 +1045,12 @@ pub(crate) struct Tokens {
     /// The web `--reddb-shadow-sm`: the scroll shadow under a sticky header.
     #[serde(default)]
     pub(crate) shadow_sm: Option<ShadowToken>,
+    /// The web `--reddb-shadow-*` steps.
+    #[serde(default)]
+    pub(crate) shadows: Option<ShadowSteps>,
+    /// The shadow each elevation casts in each Color Scheme.
+    #[serde(default)]
+    pub(crate) elevation_shadows: Option<ElevationShadowSchemes>,
     /// The web `--reddb-easing-exit`: the curve a leaving surface takes.
     #[serde(default)]
     pub(crate) exit_easing: Option<[f32; 4]>,
@@ -1158,6 +1276,26 @@ impl Tokens {
                 palette[role as usize]
             },
         )
+    }
+
+    /// The web's `chartPaletteFor(count)[position]`: the first ten chart positions for up to
+    /// ten competing identities, all forty above that, repeating past the end. An export
+    /// without the chart palette falls back to the six categorical Series Roles.
+    pub(crate) fn chart_color(&self, scheme: Scheme, position: usize, count: usize) -> Color {
+        let colors = self.chart_colors.as_ref().map(|colors| match scheme {
+            Scheme::Light => &colors.light,
+            Scheme::Dark => &colors.dark,
+        });
+        match colors.filter(|colors| !colors.is_empty()) {
+            Some(colors) => {
+                let length = if count <= 10 { colors.len().min(10) } else { colors.len() };
+                colors[position % length]
+            }
+            None => {
+                let roles = SeriesRole::CATEGORICAL;
+                self.series_color(scheme, roles[position % roles.len()])
+            }
+        }
     }
 
     /// Copy on a series role's tint, held to 4.5:1 on it over every ground.

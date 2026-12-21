@@ -1,6 +1,6 @@
 use super::{Button, ButtonVariant, Date, DateRange, Field, Fieldset, ToggleGroup, ToggleOption, Tone, feedback, typography::Text};
 use super::input_group::Join;
-use crate::{Appearance, ContainerStep, ControlSize, Density, IconName, Scheme, TextRole, TypeRole as _, specs::SpecSlot, specs::input as input_spec};
+use crate::{Appearance, ContainerStep, ControlSize, Density, IconName, Scheme, TextRole, TypeRole as _, specs::SpecSlot, specs::input as input_spec, specs::textarea as textarea_spec};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
@@ -8,11 +8,11 @@ use gpui_kit::{
     component::{
         Disableable as _, Icon, Sizable as _, Size,
         button::{Button as ActionButton, ButtonVariants as _},
-        input::{Input as KitInput, InputState},
+        input::{Input as KitInput, InputEvent, InputState, Textarea as KitTextarea, TextareaState},
     },
     div, prelude::FluentBuilder as _, px, transparent_black,
 };
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 /// An Input's size, relative to Density: `Xs` for a dense inline field, then
 /// `Sm`, `Md` and `Lg`, level with a Button of the same size. The shared Spec
@@ -72,6 +72,8 @@ pub struct Input {
     mono: Option<bool>,
     flush: bool,
     cell: Option<(SpecSlot, bool)>,
+    segment: Option<gpui_kit::Pixels>,
+    numeric: bool,
 }
 
 impl Input {
@@ -97,6 +99,8 @@ impl Input {
             mono: None,
             flush: false,
             cell: None,
+            segment: None,
+            numeric: false,
         }
     }
 
@@ -159,6 +163,20 @@ impl Input {
 
     pub fn invalid(mut self, invalid: bool) -> Self {
         self.invalid = invalid;
+        self
+    }
+
+    /// Draws the Input as one segment of a date or a time: `width` wide, no inline
+    /// inset, its digits centred and tabular, as the web's segment recipe.
+    pub(crate) fn segment(mut self, width: gpui_kit::Pixels) -> Self {
+        self.segment = Some(width);
+        self
+    }
+
+    /// Sets digits in tabular figures, as the web's `numeric` utility, for a
+    /// number that is read column by column, such as a phone number.
+    pub(crate) fn numeric(mut self, numeric: bool) -> Self {
+        self.numeric = numeric;
         self
     }
 
@@ -230,10 +248,18 @@ impl RenderOnce for Input {
             // The kit's focus style draws a 1px edge, so a flush field keeps a transparent
             // one at rest (focus moves nothing) and pulls it outside the column.
             .when(self.flush, |input| input.mx(px(-1.)))
+            .when_some(self.segment, |input, width| {
+                input
+                    .w(width)
+                    .px_0()
+                    .text_align(gpui_kit::TextAlign::Center)
+                    .font_features(crate::tabular_figures())
+            })
             .when_some(self.cell.filter(|_| !self.invalid), |input, (slot, hovered)| {
                 slot.apply_styled(input, a)
                     .when(hovered, |input| input.border_color(a.workspace_colors().edge_subtle().gpui()))
             })
+            .when(self.numeric, |input| input.font_features(crate::tabular_figures()))
             .when(self.disabled, |input| input.opacity(0.5))
             .when_some(self.leading, |input, icon| {
                 input.prefix(
@@ -251,22 +277,42 @@ impl RenderOnce for Input {
     }
 }
 
-/// Multi-line text input surface sharing the Input border, radius, and Density insets.
+/// Multi-line text field on the shared Textarea Spec: the edge, the radius, the
+/// inline and block insets and the lg control height floor, as on the web.
+///
+/// The caller owns the multi-line `TextareaState`, which holds what was typed. `value` writes a
+/// caller's value into it when the two differ, and `on_change` hears every edit,
+/// as the web's `value` and `onvaluechange`.
 #[derive(IntoElement)]
 pub struct Textarea {
     appearance: Appearance,
     id: ElementId,
-    state: Entity<InputState>,
+    state: Entity<TextareaState>,
     label: SharedString,
     rows: usize,
     invalid: bool,
+    disabled: bool,
+    value: Option<SharedString>,
+    on_change: Option<TextHandler>,
+}
+
+type TextHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+/// What a Textarea keeps across frames: the subscription on its state, the
+/// handler from the latest frame that it calls, the caller's value as last seen,
+/// and a value just written into the state, whose change event is not an edit.
+struct TextareaSync {
+    handler: Rc<RefCell<Option<TextHandler>>>,
+    written: Rc<RefCell<Option<SharedString>>>,
+    seen: Option<SharedString>,
+    _subscription: gpui_kit::Subscription,
 }
 
 impl Textarea {
     pub fn new(
         appearance: &Appearance,
         id: impl Into<ElementId>,
-        state: &Entity<InputState>,
+        state: &Entity<TextareaState>,
         label: impl Into<SharedString>,
     ) -> Self {
         Self {
@@ -277,6 +323,9 @@ impl Textarea {
             // A native <textarea> without `rows` shows two, which is the web's.
             rows: 2,
             invalid: false,
+            disabled: false,
+            value: None,
+            on_change: None,
         }
     }
 
@@ -289,31 +338,100 @@ impl Textarea {
         self.invalid = invalid;
         self
     }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// The text to show; written into the state only when it differs, so the
+    /// caret stays where it is while the caller echoes each edit back.
+    pub fn value(mut self, value: impl Into<SharedString>) -> Self {
+        self.value = Some(value.into());
+        self
+    }
+
+    /// Called with the whole text after every edit.
+    pub fn on_change(mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
 }
 
 impl RenderOnce for Textarea {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let line_h = a.text_line_height(TextRole::Body);
-        // Border-box, as the web's: the rows, the block inset each side and the
-        // field's 1px edge each side, so the last row is not clipped by the edge.
+        // One record per field across frames: the handler from the latest frame, the
+        // caller's value as last seen, and a value just written into the state.
+        let state = self.state.clone();
+        let sync = window.use_keyed_state((self.id.clone(), "textarea-sync"), cx, move |window, cx| {
+            let handler: Rc<RefCell<Option<TextHandler>>> = Rc::default();
+            let written: Rc<RefCell<Option<SharedString>>> = Rc::default();
+            let (heard, skip) = (handler.clone(), written.clone());
+            let subscription = cx.subscribe_in(&state, window, move |_, input, event, window, cx| {
+                if !matches!(event, InputEvent::Change) {
+                    return;
+                }
+                let text = input.read(cx).value();
+                // A value the caller writes is not an edit: the web's `onvaluechange`
+                // hears only the user.
+                if skip.borrow_mut().take().is_some_and(|written| written == text) {
+                    return;
+                }
+                let handler = heard.borrow().clone();
+                if let Some(handler) = handler {
+                    handler(text.as_ref(), window, cx);
+                }
+            });
+            TextareaSync { handler, written, seen: None, _subscription: subscription }
+        });
+        *sync.read(cx).handler.borrow_mut() = self.on_change;
+        // The caller's value is written only when it changes, never because the
+        // field ran ahead of it: a frame may draw between an edit and the caller's
+        // echo of it, and rewriting the stale value would move the caret. Written
+        // after the frame, and only when the field still differs.
+        if let Some(value) = self.value.filter(|value| sync.read(cx).seen.as_ref() != Some(value)) {
+            sync.update(cx, |sync, _| sync.seen = Some(value.clone()));
+            let (state, written) = (self.state.clone(), sync.read(cx).written.clone());
+            window.defer(cx, move |window, cx| {
+                state.update(cx, |input, cx| {
+                    if input.value() != value.as_ref() {
+                        *written.borrow_mut() = Some(value.clone());
+                        input.set_value(value, window, cx);
+                    }
+                });
+            });
+        }
+        let slots = textarea_spec::resolve(textarea_spec::Props {});
+        let line_h = a.text_line_height(a.field_role());
+        // Border-box, as the web's: the rows, the Spec's block inset (sm) each side
+        // and the field's 1px edge each side, so the last row is not clipped by the
+        // edge. The Spec's lg control floor (`min_h`) holds it when that is less.
         let height = line_h * (self.rows as f32) + a.spatial().inset_sm() * 2. + px(2.);
         let border = if self.invalid {
             a.palette().danger
         } else {
             a.workspace_colors().edge
         };
-        let input = KitInput::new(&self.state)
-            .id(self.id)
+        // The kit pads a multi-line editor inside its frame by a fixed size step;
+        // `XSmall` is the least (4px inline, none on the block), and the frame
+        // takes the rest of the Spec's inline inset, so the text starts where
+        // the web's does at every Density.
+        let editor = Size::XSmall;
+        let input = KitTextarea::new(&self.state)
+            .with_size(editor)
             .aria_label(self.label)
-            .w_full()
-            .p(a.spatial().inset_sm())
+            .disabled(self.disabled);
+        let input = slots
+            .root
+            .apply_styled(input, a)
+            .px(slots.root.resolve_padding_x(a) - editor.input_px())
             .font_family(a.sans_family())
-            .type_role(a, TextRole::Body)
+            .type_role(a, a.field_role())
             .bg(a.palette().canvas.gpui())
             .border_color(border.gpui())
-            .rounded(a.radius());
-        Styled::h(input, height)
+            .when(self.disabled, |input| input.opacity(0.5));
+        input.h(height)
     }
 }
 
@@ -1293,63 +1411,6 @@ impl RenderOnce for FileInput {
     }
 }
 
-/// Country code badge paired with a phone number field.
-#[derive(IntoElement)]
-pub struct PhoneInput {
-    appearance: Appearance,
-    id: ElementId,
-    dial_code: SharedString,
-    value: SharedString,
-    label: Option<SharedString>,
-}
-
-impl PhoneInput {
-    pub fn new(
-        appearance: &Appearance,
-        id: impl Into<ElementId>,
-        dial_code: impl Into<SharedString>,
-        value: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            dial_code: dial_code.into(),
-            value: value.into(),
-            label: None,
-        }
-    }
-
-    /// The visible label stacked over the control, as the web's `label`.
-    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
-}
-
-impl RenderOnce for PhoneInput {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let control = div()
-            .id(self.id.clone())
-            .test_support()
-            .min_h(s.control_height_md())
-            .px(s.inset_sm())
-            .rounded(a.radius())
-            .border_1()
-            .border_color(a.workspace_colors().edge.gpui())
-            .bg(a.palette().canvas.gpui())
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(s.gap_sm())
-            .child(Text::new(a, self.dial_code).role(TextRole::Code).muted(true))
-            .child(div().w(px(1.)).h(s.icon_size_md()).bg(a.palette().border.gpui()))
-            .child(Text::new(a, self.value).role(TextRole::Code));
-        labelled(a, self.id, self.label, control)
-    }
-}
-
 /// Segmented N-character one-time verification code input display.
 #[derive(IntoElement)]
 pub struct OneTimeCodeInput {
@@ -1421,13 +1482,23 @@ impl RenderOnce for OneTimeCodeInput {
     }
 }
 
-/// Segmented ISO civil date field (YYYY-MM-DD) sharing Base `Date`.
+/// A civil date entered in three segments, as the web's DateField: a four-digit
+/// year, then the month and the day, each its own field. Typing keeps digits, moves
+/// on once a segment is full, and the arrows move between segments.
+/// [`DateField::on_change`] hears each complete possible date, and `None` while the
+/// segments make none. The date passed in shows when it changes, so a caller can set
+/// it or keep passing the same one while the user edits.
 #[derive(IntoElement)]
 pub struct DateField {
     appearance: Appearance,
     id: ElementId,
     value: Option<Date>,
     label: Option<SharedString>,
+    help: Option<SharedString>,
+    error: Option<SharedString>,
+    required: Option<SharedString>,
+    disabled: bool,
+    on_change: Option<Rc<dyn Fn(Option<Date>, &mut Window, &mut App)>>,
 }
 
 impl DateField {
@@ -1437,37 +1508,76 @@ impl DateField {
             id: id.into(),
             value,
             label: None,
+            help: None,
+            error: None,
+            required: None,
+            disabled: false,
+            on_change: None,
         }
     }
 
-    /// The visible label stacked over the control, as the web's `label`.
+    /// The visible label over the segments, as the web's `label`; each segment is
+    /// named by it and its part ("Date, year").
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Supporting text under the segments, as the web's `help`.
+    pub fn help(mut self, help: impl Into<SharedString>) -> Self {
+        self.help = Some(help.into());
+        self
+    }
+
+    /// The current validation error, marking every segment invalid, as the web's `error`.
+    pub fn error(mut self, error: impl Into<SharedString>) -> Self {
+        self.error = Some(error.into());
+        self
+    }
+
+    /// Marks the field required, with the announcement the Field reads, as the web's `required`.
+    pub fn required(mut self, announcement: impl Into<SharedString>) -> Self {
+        self.required = Some(announcement.into());
+        self
+    }
+
+    /// Disables every segment, as the web's `disabled`.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Hears each complete possible date, and `None` while the segments make none,
+    /// as the web's `onValueChange`.
+    pub fn on_change(mut self, handler: impl Fn(Option<Date>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
         self
     }
 }
 
 impl RenderOnce for DateField {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let text: SharedString = self
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let value = self
             .value
-            .map(|d| format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day()).into())
-            .unwrap_or_else(|| "YYYY-MM-DD".into());
-        let control = div()
-            .id(self.id.clone())
-            .test_support()
-            .min_h(s.control_height_md())
-            .px(s.inset_sm())
-            .rounded(a.radius())
-            .border_1()
-            .border_color(a.workspace_colors().edge.gpui())
-            .bg(a.palette().canvas.gpui())
-            .flex()
-            .items_center()
-            .child(Text::new(a, text).role(TextRole::Code).muted(self.value.is_none()));
-        labelled(a, self.id, self.label, control)
+            .map(|d| format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day()))
+            .unwrap_or_default();
+        super::segment_field::SegmentField {
+            appearance: self.appearance,
+            id: self.id,
+            label: self.label,
+            kind: super::segment_field::SegmentKind::Date,
+            value,
+            disabled: self.disabled,
+            help: self.help,
+            error: self.error,
+            required: self.required,
+            report: self.on_change.map(|handler| {
+                Rc::new(move |value: &str, window: &mut Window, cx: &mut App| {
+                    handler(value.parse::<Date>().ok(), window, cx)
+                }) as Rc<dyn Fn(&str, &mut Window, &mut App)>
+            }),
+        }
+        .render(window, cx)
     }
 }
 
@@ -1527,7 +1637,10 @@ impl RenderOnce for DateRangeField {
     }
 }
 
-/// Segmented HH:MM time field respecting Density control heights.
+/// A time of day entered in two segments, as the web's TimeField: the hour and the
+/// minute, each its own field, with up and down stepping either and, on a 12-hour
+/// clock, an AM/PM toggle. [`TimeField::on_change`] hears each complete time as
+/// `(hour, minute)` on the 00–23 clock, and `None` while the segments make none.
 #[derive(IntoElement)]
 pub struct TimeField {
     appearance: Appearance,
@@ -1535,6 +1648,12 @@ pub struct TimeField {
     hour: u8,
     minute: u8,
     label: Option<SharedString>,
+    help: Option<SharedString>,
+    error: Option<SharedString>,
+    required: Option<SharedString>,
+    disabled: bool,
+    hour_cycle: gpui_kit::component::time_field::HourCycle,
+    on_change: Option<Rc<dyn Fn(Option<(u8, u8)>, &mut Window, &mut App)>>,
 }
 
 impl TimeField {
@@ -1545,34 +1664,84 @@ impl TimeField {
             hour: hour.min(23),
             minute: minute.min(59),
             label: None,
+            help: None,
+            error: None,
+            required: None,
+            disabled: false,
+            hour_cycle: gpui_kit::component::time_field::HourCycle::H23,
+            on_change: None,
         }
     }
 
-    /// The visible label stacked over the control, as the web's `label`.
+    /// The visible label over the segments, as the web's `label`; each segment is
+    /// named by it and its part ("Date, year").
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Supporting text under the segments, as the web's `help`.
+    pub fn help(mut self, help: impl Into<SharedString>) -> Self {
+        self.help = Some(help.into());
+        self
+    }
+
+    /// The current validation error, marking every segment invalid, as the web's `error`.
+    pub fn error(mut self, error: impl Into<SharedString>) -> Self {
+        self.error = Some(error.into());
+        self
+    }
+
+    /// Marks the field required, with the announcement the Field reads, as the web's `required`.
+    pub fn required(mut self, announcement: impl Into<SharedString>) -> Self {
+        self.required = Some(announcement.into());
+        self
+    }
+
+    /// Disables every segment, as the web's `disabled`.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// The clock the hour shows: `H23` (default) or `H12`, which adds the AM/PM
+    /// toggle, as the web's `hourCycle`. The reported hour stays on the 00–23 clock.
+    pub fn hour_cycle(mut self, cycle: gpui_kit::component::time_field::HourCycle) -> Self {
+        self.hour_cycle = cycle;
+        self
+    }
+
+    /// Hears each complete time as `(hour, minute)`, and `None` while the segments
+    /// make none, as the web's `onValueChange`.
+    pub fn on_change(mut self, handler: impl Fn(Option<(u8, u8)>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
         self
     }
 }
 
 impl RenderOnce for TimeField {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let text: SharedString = format!("{:02}:{:02}", self.hour, self.minute).into();
-        let control = div()
-            .id(self.id.clone())
-            .test_support()
-            .min_h(s.control_height_md())
-            .px(s.inset_sm())
-            .rounded(a.radius())
-            .border_1()
-            .border_color(a.workspace_colors().edge.gpui())
-            .bg(a.palette().canvas.gpui())
-            .flex()
-            .items_center()
-            .child(Text::new(a, text).role(TextRole::Code));
-        labelled(a, self.id, self.label, control)
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let twelve = self.hour_cycle == gpui_kit::component::time_field::HourCycle::H12;
+        super::segment_field::SegmentField {
+            appearance: self.appearance,
+            id: self.id,
+            label: self.label,
+            kind: super::segment_field::SegmentKind::Time { twelve },
+            value: format!("{:02}:{:02}", self.hour, self.minute),
+            disabled: self.disabled,
+            help: self.help,
+            error: self.error,
+            required: self.required,
+            report: self.on_change.map(|handler| {
+                Rc::new(move |value: &str, window: &mut Window, cx: &mut App| {
+                    let time = value
+                        .split_once(':')
+                        .and_then(|(hour, minute)| Some((hour.parse().ok()?, minute.parse().ok()?)));
+                    handler(time, window, cx)
+                }) as Rc<dyn Fn(&str, &mut Window, &mut App)>
+            }),
+        }
+        .render(window, cx)
     }
 }
 

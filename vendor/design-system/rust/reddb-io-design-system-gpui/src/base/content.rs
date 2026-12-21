@@ -579,43 +579,6 @@ impl RenderOnce for ContentState {
     }
 }
 
-/// Passive token-colored graphic for empty, error, search, or offline states.
-#[derive(IntoElement)]
-pub struct StateIllustration {
-    appearance: Appearance,
-    kind: SharedString,
-}
-
-impl StateIllustration {
-    pub fn new(appearance: &Appearance, kind: impl Into<SharedString>) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            kind: kind.into(),
-        }
-    }
-}
-
-impl RenderOnce for StateIllustration {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let p = a.palette();
-        div()
-            .id(SharedString::from(format!("state-illustration:{}", self.kind)))
-            .test_support()
-            .w(px(64.))
-            .h(px(64.))
-            .rounded(a.panel_radius())
-            .border_1()
-            .border_color(p.border.gpui())
-            .bg(p.sunken.gpui())
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(Icon::new(a, IconName::Database).size(IconSize::Lg))
-            .aria_label(self.kind)
-    }
-}
-
 /// Clips overflowing content at a bounded max height.
 #[derive(IntoElement)]
 pub struct ContentMask {

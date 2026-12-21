@@ -14,7 +14,7 @@ pub use crate::viz_core::{
 };
 use crate::{Appearance, Color, MotionLevel, TextRole};
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, px,
 };
@@ -420,7 +420,6 @@ impl RenderOnce for VizTooltip {
         let p = a.palette();
         let bg = p.raised.gpui().opacity(0.88);
         let border = p.border.gpui().opacity(0.85);
-        let shadow = p.ink.gpui().opacity(0.18);
 
         let mut card = div()
             .id(self.id.clone())
@@ -437,7 +436,8 @@ impl RenderOnce for VizTooltip {
             .border_1()
             .border_color(border)
             .bg(bg)
-            .shadow(vec![BoxShadow::new(px(0.), px(6.), shadow).blur_radius(px(16.))])
+            // The web's `shadow-elevation-overlay`.
+            .shadow(a.elevation_shadow(crate::Elevation::Overlay))
             .flex()
             .flex_col()
             .gap(s.gap_sm());

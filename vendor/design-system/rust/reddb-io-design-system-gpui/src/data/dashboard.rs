@@ -423,7 +423,8 @@ pub struct DashboardGrid {
     fullscreen: bool,
     size: Option<DashboardGridSize>,
     palette: ChartColorPreset,
-    children: crate::Children,
+    /// Tiles in display order; a keyed tile slides to its new place when the keys change.
+    children: Vec<(Option<SharedString>, AnyElement)>,
 }
 
 impl DashboardGrid {
@@ -436,7 +437,7 @@ impl DashboardGrid {
             fullscreen: false,
             size: None,
             palette: ChartColorPreset::Series,
-            children: crate::Children::new(),
+            children: Vec::new(),
         }
     }
 
@@ -469,18 +470,27 @@ impl DashboardGrid {
     }
 
     pub fn child(mut self, element: impl IntoElement) -> Self {
-        self.children.push(element.into_any_element());
+        self.children.push((None, element.into_any_element()));
         self
     }
 
     pub fn children(mut self, elements: impl IntoIterator<Item = AnyElement>) -> Self {
-        self.children.extend(elements);
+        self.children.extend(elements.into_iter().map(|element| (None, element)));
+        self
+    }
+
+    /// A tile with a key unique in this grid. When tiles are added, removed
+    /// or reordered, each keyed tile that stays slides from where it was drawn
+    /// to its new place on the motion level's settle spring, as the web grid's
+    /// tiles do (`layoutFlip`). Calm and reduced motion land at once.
+    pub fn keyed_child(mut self, key: impl Into<SharedString>, element: impl IntoElement) -> Self {
+        self.children.push((Some(key.into()), element.into_any_element()));
         self
     }
 }
 
 impl RenderOnce for DashboardGrid {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = self.size.unwrap_or(if self.dense { DashboardGridSize::Xs } else { DashboardGridSize::Sm });
         let slots = grid_spec::resolve(grid_spec::Props {
             size: match size {
@@ -492,6 +502,17 @@ impl RenderOnce for DashboardGrid {
         });
         // One column, as the web grid below its first container break.
         let a = &self.appearance;
+        let keys: Vec<SharedString> = self.children.iter().filter_map(|(key, _)| key.clone()).collect();
+        let flip = window.use_keyed_state((self.id.clone(), "layout-flip"), cx, |_, _| crate::base::motion::LayoutFlip::default());
+        flip.update(cx, |flip, _| flip.begin(&keys));
+        let tiles: Vec<AnyElement> = self
+            .children
+            .into_iter()
+            .map(|(key, element)| match key {
+                Some(key) => crate::base::motion::layout_flip_item(flip.clone(), key, a, element),
+                None => element,
+            })
+            .collect();
         let grid = slots
             .root
             .apply(div(), a)
@@ -500,7 +521,7 @@ impl RenderOnce for DashboardGrid {
             .test_support()
             .role(Role::Region)
             .aria_label(self.label)
-            .children(self.children);
+            .children(tiles);
         if !self.fullscreen {
             return grid.into_any_element();
         }

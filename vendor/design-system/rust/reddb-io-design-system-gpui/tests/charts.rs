@@ -13,7 +13,8 @@ use reddb_design_system_gpui::{
     data::{
         Candle, Candlestick, DumbbellChart, DumbbellItem, FlameGraph, FlameNode, FunnelChart,
         FunnelStage, Gantt, GanttTask, HorizonChart, HorizonSeries, MetricChart, StateTimeline,
-        StateTimelineRow, StateTimelineSegment, Treemap, Waterfall,
+        StateTimelineRow, StateTimelineSegment, TimeSeriesDataset, TimeSeriesPoint, Treemap,
+        Waterfall,
     },
 };
 use std::sync::Arc;
@@ -209,9 +210,14 @@ fn a_waterfall_step_starts_at_the_previous_balance() {
 
 #[test]
 fn a_column_below_zero_hangs_from_the_zero_line() {
-    let painted =
-        paint(|a| MetricChart::new(a, "Net", "-50", vec![100., 0., -50.]).into_any_element());
-    let [high, low] = painted.marks[..] else {
+    let painted = paint(|a| {
+        let net = [(0, 100.), (1, 0.), (2, -50.)].map(|(t, v)| TimeSeriesPoint::new(t, v));
+        MetricChart::new(a, "net", "Net", [TimeSeriesDataset::new("Net", net)])
+            .expandable(false)
+            .into_any_element()
+    });
+    // The columns paint before the legend's swatch.
+    let [high, low, ..] = painted.marks[..] else {
         panic!("{:?}", painted.marks)
     };
     near(low.top, high.bottom());

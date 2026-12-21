@@ -241,9 +241,10 @@ mod tests {
                     });
                     assert_eq!(tip.role(), Some(Role::Tooltip));
                     assert_eq!(tip.label(), Some("Ajusta o relatório"));
+                    // The Tooltip Spec: one caption line on a control-sm band, as the web.
                     assert_eq!(
                         tip.bounds().size.height,
-                        view.read(cx).appearance.spatial().control_height_md()
+                        view.read(cx).appearance.spatial().control_height_sm()
                     );
                     let color = cx.theme().popover;
                     assert!(

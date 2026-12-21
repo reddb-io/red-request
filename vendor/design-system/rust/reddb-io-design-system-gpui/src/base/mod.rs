@@ -34,7 +34,11 @@ mod window_controls;
 mod navigation;
 mod notifications;
 mod number_field;
+mod segment_field;
 mod overlays;
+mod phone_countries;
+mod phone_format;
+mod phone_input;
 mod presentation;
 mod progress;
 pub(crate) mod roving;
@@ -45,13 +49,30 @@ mod skeleton;
 mod slider;
 mod snackbar;
 mod stack;
+mod state_illustration;
+pub mod illustrations;
+pub use state_illustration::{IllustrationAsset, StateIllustration, StateIllustrationSize};
 mod steps;
 #[cfg(test)]
 mod carousel_tests;
 #[cfg(test)]
+mod date_time_field_tests;
+#[cfg(test)]
 mod logo_tests;
 #[cfg(test)]
 mod patched_text_layer_tests;
+#[cfg(test)]
+mod number_field_tests;
+#[cfg(test)]
+mod phone_input_tests;
+#[cfg(test)]
+mod textarea_tests;
+#[cfg(test)]
+mod popover_tests;
+#[cfg(test)]
+mod tooltip_tests;
+#[cfg(test)]
+mod presentation_tests;
 #[cfg(test)]
 mod secret_value_tests;
 mod toggle;
@@ -70,7 +91,7 @@ pub use calendar::{
 };
 pub use card::{Card, CardActionsAlign, CardPadding, CardRadius, CardVariant};
 pub use celebration::{Celebration, CelebrationIntensity, SparkParticle, compute_sparks};
-pub use choice::{Checkbox, CheckboxState, RadioGroup, RadioOption, Switch};
+pub use choice::{Checkbox, CheckboxState, RadioGroup, RadioGroupVariant, RadioOption, Switch};
 pub use date_picker::{DatePicker, DateRangePicker};
 pub use description_list::{DescriptionList, DescriptionListGap, DescriptionListItem, DescriptionListSize};
 pub use dialog::{Dialog, DialogPanel, DialogSize, Drawer, DrawerSide};
@@ -95,6 +116,7 @@ pub use overlays::{Popover, PopoverPanel, Tooltip};
 pub use progress::{Progress, RadialProgress, Tone};
 pub use scroll_area::{ScrollArea, ScrollAreaOrientation, ScrollAreaVariant};
 pub use search::CollectionQuery;
+pub use phone_input::PhoneInput;
 pub use selection::{Combobox, SearchSelect, Select, SelectEmphasis, SelectOption, SelectSize, Selection, SelectionField};
 pub use skeleton::{Skeleton, SkeletonShape};
 pub use slider::{Slider, SliderEvent, SliderState, SliderValue};
@@ -119,13 +141,13 @@ pub use collection_state::{CollectionFeedback, CollectionState, CollectionView};
 pub(crate) use content::status_dot;
 pub use content::{
     CodeBlock, code_matches, ContentMask, ContentState, ContentStateKind, Icon, IconColor, IconSize, Image, Indicator, Logo,
-    MathExpression, RadialContent, StateIllustration, Statistic, StatusIndicator, Table, TableDividers, TableEntry, TableSize, Timeline,
+    MathExpression, RadialContent, Statistic, StatusIndicator, Table, TableDividers, TableEntry, TableSize, Timeline,
     TimelineItem,
 };
 pub use inputs::{
     AppearanceSwitch, AudioMeter, DateField, DateRangeField, FileInput, Form, FormActionsAlign,
     FormEditMode, FormMeasure, InlineEdit, InlineEditActionStyle, InlineEditLayout,
-    InlineEditPresentation, Input, InputSize, InputVariant, OneTimeCodeInput, PhoneInput, Rating, SecretHideReason, SecretValue, Textarea,
+    InlineEditPresentation, Input, InputSize, InputVariant, OneTimeCodeInput, Rating, SecretHideReason, SecretValue, Textarea,
     TimeField, TimeRangeField, Transfer, VoiceInput,
 };
 pub use layout::{AspectRatio, Container, GridList, List, ListContainer, MediaObject};

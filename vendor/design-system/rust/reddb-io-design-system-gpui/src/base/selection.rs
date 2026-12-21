@@ -44,6 +44,7 @@ fn caret_slot(appearance: &Appearance) -> (f32, f32) {
 pub struct SelectOption {
     value: SharedString,
     label: SharedString,
+    description: Option<SharedString>,
     keywords: Vec<SharedString>,
     disabled: bool,
     series: Option<SeriesRole>,
@@ -55,6 +56,7 @@ impl SelectOption {
         Self {
             value: value.into(),
             label: label.into(),
+            description: None,
             keywords: Vec::new(),
             disabled: false,
             series: None,
@@ -66,6 +68,14 @@ impl SelectOption {
     /// method. The label still carries the meaning.
     pub fn series(mut self, series: SeriesRole) -> Self {
         self.series = Some(series);
+        self
+    }
+
+    /// A caption under the label in the list, as the web option's `description`:
+    /// a country's name under its calling code. Search matches it; the trigger
+    /// shows the label alone.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
         self
     }
 
@@ -212,6 +222,7 @@ impl SearchableListDelegate for Options {
             .enumerate()
             .filter_map(|(index, item)| {
                 let fields = std::iter::once(item.label.as_ref())
+                    .chain(item.description.as_deref())
                     .chain(item.keywords.iter().map(|k| k.as_ref()));
                 query.score(fields).map(|score| (score, index))
             })
@@ -264,11 +275,23 @@ impl SearchableListDelegate for Options {
                             let label = item.label.clone();
                             move |window, cx| Tooltip::new(label.clone()).build(window, cx)
                         })
+                        .when(item.description.is_some(), |label| label.flex().flex_col())
                         .when(checked, |label| label.font_weight(FontWeight::MEDIUM))
                         .when_some(series_ink(&appearance, item.series.filter(|_| !item.disabled)), |label, ink| {
                             label.text_color(ink)
                         })
                         .child(item.label.clone())
+                        // The web's `description` slot: a caption block in muted ink.
+                        .when_some(item.description.clone(), |label, description| {
+                            label.child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .type_role(&appearance, TextRole::Caption)
+                                    .text_color(appearance.palette().muted.gpui())
+                                    .child(description),
+                            )
+                        })
                         .test_support(),
                 )
                 .when(checked, |row| {

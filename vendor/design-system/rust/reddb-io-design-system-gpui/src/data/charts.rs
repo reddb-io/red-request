@@ -1,10 +1,12 @@
 #[path = "monitor.rs"]
 mod monitor;
+#[path = "time_axes.rs"]
+pub(super) mod time_axes;
 pub use monitor::{CountPlacement, LegendOverflow, MonitorOptions, MonitorView};
 pub use super::plot::ChartCurve;
 use super::plot::{Marks, Range, Trace, axis, drawing, empty};
 use super::{VizPinnedPoint, VizSyncAction, VizSyncStore};
-use crate::{Appearance, Density, SeriesRole, TextRole};
+use crate::{Appearance, SeriesRole, TextRole};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Div, ElementId, Entity, FontWeight,
@@ -280,9 +282,113 @@ impl TimeSeriesDataset {
         self.series = Some(series);
         self
     }
+
+    pub(super) fn name(&self) -> &SharedString {
+        &self.label
+    }
+
+    /// Each sample's timestamp and reading, in time order; `None` is a gap.
+    pub(super) fn samples(&self) -> impl Iterator<Item = (i64, Option<f64>)> + '_ {
+        self.points.iter().map(|point| (point.timestamp, point.value))
+    }
+}
+
+/// Each identity's position in the web's `automaticChartPalette`: the distinct names in
+/// `Intl.Collator("en", { numeric: true })` order, so reordering datasets never repaints
+/// one. Returns the positions, in input order, and how many identities compete.
+pub(super) fn automatic_chart_positions(names: &[&str]) -> (Vec<usize>, usize) {
+    let mut sorted: Vec<&str> = names.to_vec();
+    sorted.sort_by(|a, b| natural_order(a, b).then_with(|| a.cmp(b)));
+    sorted.dedup();
+    let positions = names
+        .iter()
+        .map(|name| sorted.iter().position(|other| other == name).unwrap_or(0))
+        .collect();
+    (positions, sorted.len())
+}
+
+/// A numeric, case-insensitive collation: digit runs compare by value, letters by their
+/// lowercase form, as `Intl.Collator("en", { numeric: true })` orders plain names.
+fn natural_order(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let run = |chars: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut digits = String::new();
+                    while let Some(digit) = chars.next_if(char::is_ascii_digit) {
+                        digits.push(digit);
+                    }
+                    digits.trim_start_matches('0').to_owned()
+                };
+                let (x, y) = (run(&mut a), run(&mut b));
+                let order = x.len().cmp(&y.len()).then_with(|| x.cmp(&y));
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(x), Some(y)) => {
+                let order = x.to_lowercase().cmp(y.to_lowercase());
+                if order != Ordering::Equal {
+                    return order;
+                }
+                a.next();
+                b.next();
+            }
+        }
+    }
+}
+
+/// Each dataset's paint: its explicit Series Role, otherwise the web's automatic chart
+/// palette by sorted name (`chartColor` over `automaticChartPalette`).
+pub(super) fn dataset_colors(a: &Appearance, datasets: &[TimeSeriesDataset]) -> Vec<gpui_kit::Hsla> {
+    let names: Vec<&str> = datasets.iter().map(|dataset| dataset.label.as_ref()).collect();
+    let (positions, count) = automatic_chart_positions(&names);
+    datasets
+        .iter()
+        .zip(positions)
+        .map(|(dataset, position)| {
+            dataset
+                .series
+                .map_or_else(|| a.chart_color(position, count), |role| a.series_color(role))
+                .gpui()
+        })
+        .collect()
 }
 
 type SelectTime = Rc<dyn Fn(i64, &mut Window, &mut App)>;
+type HiddenChange = Rc<dyn Fn(Vec<SharedString>, &mut Window, &mut App)>;
+
+/// A TimeSeries' four sizes, each relative to Density (`time-series.spec.json`): `Xs` a
+/// compact tile with a three-row plot and a tighter legend and readout, `Sm` three rows,
+/// `Md` six and `Lg` ten.
+pub type TimeSeriesSize = crate::specs::time_series::Size;
+
+impl From<ChartSize> for TimeSeriesSize {
+    fn from(size: ChartSize) -> Self {
+        match size {
+            ChartSize::Small => Self::Sm,
+            ChartSize::Medium => Self::Md,
+            ChartSize::Large => Self::Lg,
+        }
+    }
+}
+
+/// The web TimeSeries' marks. Columns stay the web's own for now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TimeSeriesVariant {
+    /// Each series' own range, drawn as a line.
+    #[default]
+    Line,
+    /// Each series filled to zero at 0.3 under its line.
+    Area,
+    /// Contributions stacked around zero, each band filled at 0.7 under its top edge.
+    StackedArea,
+}
 
 /// A native chart for one or more named numeric series over time.
 #[derive(IntoElement)]
@@ -292,12 +398,14 @@ pub struct TimeSeries {
     id: ElementId,
     label: SharedString,
     datasets: Vec<TimeSeriesDataset>,
-    size: ChartSize,
+    size: Option<TimeSeriesSize>,
     height: Option<Pixels>,
     fill_height: bool,
-    area: bool,
+    variant: TimeSeriesVariant,
     curve: ChartCurve,
-    format_time: Rc<dyn Fn(i64) -> SharedString>,
+    format_time: Option<Rc<dyn Fn(i64) -> SharedString>>,
+    hidden: Option<Vec<SharedString>>,
+    on_hidden_change: Option<HiddenChange>,
     store: Option<Entity<VizSyncStore>>,
     interactive: bool,
     on_select: Option<SelectTime>,
@@ -317,26 +425,24 @@ impl TimeSeries {
             label: label.into(),
             datasets: datasets.into_iter().collect(),
             monitor: None,
-            size: ChartSize::Medium,
+            size: None,
             height: None,
             fill_height: false,
-            area: false,
+            variant: TimeSeriesVariant::Line,
             curve: ChartCurve::default(),
             interactive: false,
             on_select: None,
             store: None,
-            format_time: Rc::new(|timestamp| {
-                jiff::Timestamp::from_millisecond(timestamp)
-                    .map(|time| time.strftime("%m-%d %H:%M").to_string())
-                    .unwrap_or_else(|_| timestamp.to_string())
-                    .into()
-            }),
+            format_time: None,
+            hidden: None,
+            on_hidden_change: None,
         }
     }
 
-    /// Sets the plot height scale relative to the current Density.
-    pub fn size(mut self, size: ChartSize) -> Self {
-        self.size = size;
+    /// Sets the size, relative to Density: the plot's rows and the legend's and readout's
+    /// rhythm. Omitted, six rows with `Md`'s legend and readout. Takes a [`ChartSize`] too.
+    pub fn size(mut self, size: impl Into<TimeSeriesSize>) -> Self {
+        self.size = Some(size.into());
         self
     }
 
@@ -358,9 +464,31 @@ impl TimeSeries {
         self
     }
 
-    /// Fills under each series down to zero.
+    /// Fills under each series down to zero: the `Area` variant, or back to `Line`.
     pub fn area(mut self, area: bool) -> Self {
-        self.area = area;
+        self.variant = if area { TimeSeriesVariant::Area } else { TimeSeriesVariant::Line };
+        self
+    }
+
+    /// Chooses lines, areas filled to zero, or stacked areas.
+    pub fn variant(mut self, variant: TimeSeriesVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    /// The datasets (by label) the plot and readout leave out. The legend restores them.
+    /// Omitted, the chart keeps its own.
+    pub fn hidden_series(mut self, hidden: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        self.hidden = Some(hidden.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Reports the hidden datasets after a legend toggle.
+    pub fn on_hidden_series_change(
+        mut self,
+        change: impl Fn(Vec<SharedString>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_hidden_change = Some(Rc::new(change));
         self
     }
 
@@ -385,10 +513,30 @@ impl TimeSeries {
         self
     }
 
-    /// Formats the time endpoints. The default displays UTC month, day, and time.
+    /// Formats the time axis and the readout's sample. Omitted, the axis prints compact UTC
+    /// labels that follow the span (the web's `formatTimeTick`) and the readout the exact
+    /// UTC timestamp.
     pub fn format_time(mut self, format: impl Fn(i64) -> SharedString + 'static) -> Self {
-        self.format_time = Rc::new(format);
+        self.format_time = Some(Rc::new(format));
         self
+    }
+
+    /// The readout's and the explorer's label for a sample.
+    fn sample_label(&self, time: i64) -> SharedString {
+        self.format_time.as_ref().map_or_else(|| time_axes::time_sample(time), |format| format(time))
+    }
+
+    /// A monitor's time labels: the caller's, or UTC month, day and time.
+    fn monitor_time(&self, time: i64) -> SharedString {
+        self.format_time.as_ref().map_or_else(
+            || {
+                jiff::Timestamp::from_millisecond(time)
+                    .map(|stamp| stamp.strftime("%m-%d %H:%M").to_string())
+                    .unwrap_or_else(|_| time.to_string())
+                    .into()
+            },
+            |format| format(time),
+        )
     }
 }
 
@@ -429,7 +577,7 @@ impl TimeSeries {
             .as_ref()
             .and_then(|store| store.read(cx).snapshot().pinned_point.as_ref())
             .filter(|p| p.x >= start as f64 && p.x <= end as f64);
-        let mut reading = (self.format_time)(current).to_string();
+        let mut reading = self.sample_label(current).to_string();
         for dataset in &self.datasets {
             let point = time_value_at(&dataset.points, current);
             reading.push_str(&format!(
@@ -465,6 +613,7 @@ impl TimeSeries {
             let format = self.format_time.clone();
             let select = select.clone();
             Rc::new(move |stamp, window, cx| {
+                let label = format.as_ref().map_or_else(|| time_axes::time_sample(stamp), |format| format(stamp));
                 if let Some(store) = &store
                     && let Some((name, points)) = &primary
                     && let Some(y) = time_value_at(points, stamp)
@@ -473,7 +622,7 @@ impl TimeSeries {
                         x: stamp as f64,
                         y,
                         series_id: Some(name.to_string()),
-                        label: format(stamp).to_string(),
+                        label: label.to_string(),
                     };
                     store.update(cx, |s, cx| {
                         let same = s
@@ -730,128 +879,239 @@ impl RenderOnce for TimeSeries {
             }
         }
         let a = &self.appearance;
-        let height = self.height.unwrap_or_else(|| self.size.height(a));
+        let size = self.size.unwrap_or(TimeSeriesSize::Md);
+        let slots = crate::specs::time_series::resolve(crate::specs::time_series::Props { size });
+        // The web's `CHART_ROWS`; `xs` keeps `sm`'s three, and an unsized chart six.
+        let rows = match size {
+            TimeSeriesSize::Xs | TimeSeriesSize::Sm => 3.,
+            TimeSeriesSize::Md => 6.,
+            TimeSeriesSize::Lg => 10.,
+        };
+        let height = self.height.unwrap_or_else(|| a.spatial().control_height_md() * rows);
+        let local = window.use_keyed_state((self.id.clone(), "time-series-hidden"), cx, |_, _| {
+            Vec::<SharedString>::new()
+        });
+        let hidden = self.hidden.clone().unwrap_or_else(|| local.read(cx).clone());
+        let colors = dataset_colors(a, &self.datasets);
+        let visible: Vec<usize> = (0..self.datasets.len())
+            .filter(|&index| !hidden.contains(&self.datasets[index].label))
+            .collect();
+        // Every dataset's samples set the time axis and the value domain, hidden or not.
+        let mut samples: Vec<i64> = self
+            .datasets
+            .iter()
+            .flat_map(|dataset| dataset.points.iter().map(|point| point.timestamp))
+            .collect();
+        samples.sort_unstable();
+        samples.dedup();
         let readings = Range::from_values(
             self.datasets
                 .iter()
                 .flat_map(|dataset| dataset.points.iter().filter_map(|point| point.value)),
         );
-        let title = plot_title(a, self.label.clone());
-        let chart = figure(
-            a,
-            self.id.clone(),
-            self.label.clone(),
-            readings,
-            self.fill_height,
-        );
-        let Some(readings) = readings else {
-            return chart
-                .child(title)
-                .child(plot_height(empty(a), height, self.fill_height));
-        };
-        let range = if self.area {
-            readings.include_zero()
+        let domain = viewport
+            .map(|(from, to)| (from.floor() as i64, to.ceil() as i64))
+            .unwrap_or_else(|| time_axes::time_domain(&samples));
+        let stacked = self.variant == TimeSeriesVariant::StackedArea;
+        // `barDomain` for stacked areas: each sample's positive and negative sums, from zero.
+        let extremes = if stacked {
+            let (low, high) = samples.iter().fold((0f64, 0f64), |(low, high), &time| {
+                let (mut below, mut above) = (0., 0.);
+                for value in self.datasets.iter().filter_map(|dataset| time_value_at(&dataset.points, time)) {
+                    if value < 0. { below += value } else { above += value }
+                }
+                (low.min(below), high.max(above))
+            });
+            Some((low, if high == low { low + 1. } else { high }))
         } else {
-            readings
+            readings.map(|range| {
+                if self.variant == TimeSeriesVariant::Area { range.include_zero() } else { range }
+            })
+            .map(|range| (range.min, range.max))
         };
-        let start = self
-            .datasets
+        let value_labels: Vec<SharedString> = extremes
+            .map(|(low, high)| vec![time_axes::chart_number(low).into(), time_axes::chart_number(high).into()])
+            .unwrap_or_default();
+        let values = extremes.map_or((0., 1.), |(low, high)| time_axes::nice(low, high));
+        let gutters = time_axes::gutters(
+            &samples,
+            domain,
+            &value_labels,
+            self.format_time.as_deref(),
+            a.spatial().inset_sm().as_f32(),
+        );
+        // Stacked bands keep only the samples every shown series has (`timeSeriesAreas`).
+        let complete: Vec<i64> = samples
             .iter()
-            .filter_map(|data| data.points.first())
-            .map(|point| point.timestamp)
-            .min()
-            .unwrap_or(0);
-        let end = self
-            .datasets
+            .copied()
+            .filter(|&time| visible.iter().all(|&index| time_value_at(&self.datasets[index].points, time).is_some()))
+            .collect();
+        let mut positive = std::collections::HashMap::<i64, f64>::new();
+        let mut negative = std::collections::HashMap::<i64, f64>::new();
+        let bands = visible
             .iter()
-            .filter_map(|data| data.points.last())
-            .map(|point| point.timestamp)
-            .max()
-            .unwrap_or(start);
-        let (start, end) = viewport.map_or((start, end), |(from, to)| {
-            (from.floor() as i64, to.ceil() as i64)
-        });
-        let color = |index, role: Option<SeriesRole>| {
-            let roles = SeriesRole::CATEGORICAL;
-            a.series_color(role.unwrap_or_else(|| roles[index % roles.len()]))
-                .gpui()
+            .map(|&index| {
+                let dataset = &self.datasets[index];
+                let points = if stacked {
+                    samples
+                        .iter()
+                        .map(|&time| {
+                            let value = time_value_at(&dataset.points, time).filter(|_| complete.contains(&time))?;
+                            let sums = if value < 0. { &mut negative } else { &mut positive };
+                            let low = *sums.get(&time).unwrap_or(&0.);
+                            sums.insert(time, low + value);
+                            Some((time, low, low + value))
+                        })
+                        .collect()
+                } else {
+                    dataset
+                        .points
+                        .iter()
+                        .map(|point| point.value.map(|value| (point.timestamp, 0., value)))
+                        .collect()
+                };
+                time_axes::Band { color: colors[index], points, dashed: dataset.dashed, shape: dataset.shape }
+            })
+            .collect();
+        let fill = match self.variant {
+            TimeSeriesVariant::Line => None,
+            TimeSeriesVariant::Area => Some(0.3),
+            TimeSeriesVariant::StackedArea => Some(0.7),
         };
-        let gap = a.small_gap();
-        let legend = div().flex().flex_wrap().gap(a.spatial().gap_md()).children(
-            self.datasets.iter().enumerate().map(|(index, dataset)| {
+        let interaction = self.sample_cursor(a, domain.0, domain.1, window, cx, None).map(|(overlay, _)| overlay);
+        let cursor = if interaction.is_some() {
+            let local = self.cursor_state(window, cx).read(cx).1;
+            shared_cursor(self.store.as_ref(), local, cx)
+        } else {
+            None
+        };
+        let sample = (!samples.is_empty()).then(|| samples[cursor_index(&samples, cursor)]);
+
+        let explorer = div()
+            .relative()
+            .w_full()
+            .flex_none()
+            .map(|explorer| if self.fill_height { explorer.flex_1().min_h(height) } else { explorer.h(height) })
+            .child(
+                time_axes::explorer(
+                    a,
+                    time_axes::Drawing {
+                        bands,
+                        samples: samples.clone(),
+                        domain,
+                        values,
+                        gutters,
+                        fill,
+                        curve: self.curve,
+                        format_time: self.format_time.clone(),
+                    },
+                )
+                .size_full(),
+            )
+            .children(interaction.map(|overlay| {
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(gap)
+                    .absolute()
+                    .top(px(gutters.top))
+                    .left(px(gutters.left))
+                    .right(px(gutters.right))
+                    .bottom(px(gutters.bottom))
+                    .child(overlay)
+            }));
+
+        let toggle: Rc<dyn Fn(&SharedString, &mut Window, &mut App)> = {
+            let controlled = self.hidden.is_some();
+            let change = self.on_hidden_change.clone();
+            let hidden = hidden.clone();
+            Rc::new(move |label, window, cx| {
+                let mut next = hidden.clone();
+                if let Some(at) = next.iter().position(|name| name == label) {
+                    next.remove(at);
+                } else {
+                    next.push(label.clone());
+                }
+                if !controlled {
+                    let stored = next.clone();
+                    local.update(cx, |state, cx| {
+                        *state = stored;
+                        cx.notify();
+                    });
+                }
+                if let Some(change) = &change {
+                    change(next, window, cx);
+                }
+            })
+        };
+        let hover = a.palette().hover.gpui();
+        let ink = a.palette().ink.gpui();
+        let muted = a.palette().muted.gpui();
+        let legend = slots
+            .legend
+            .apply(div(), a)
+            .children(self.datasets.iter().enumerate().map(|(index, dataset)| {
+                let off = hidden.contains(&dataset.label);
+                let toggle = toggle.clone();
+                let label = dataset.label.clone();
+                let color = colors[index];
+                slots
+                    .legend_item
+                    .apply(div(), a)
+                    .max_w_full()
+                    .id((self.id.clone(), SharedString::from(format!("series-{index}"))))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(dataset.label.clone())
+                    .aria_toggled(if off { gpui_kit::accesskit::Toggled::False } else { gpui_kit::accesskit::Toggled::True })
+                    .cursor_pointer()
+                    .text_color(if off { muted } else { ink })
+                    .hover(move |style| style.bg(hover))
+                    .on_click(move |_, window, cx| toggle(&label, window, cx))
                     .child(
                         div()
                             .size(a.spatial().gap_md())
-                            .rounded(a.radius())
-                            .bg(color(index, dataset.series)),
+                            .flex_none()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(color)
+                            .when(!off, |swatch| swatch.bg(color)),
                     )
-                    .child(a.text(TextRole::Caption).child(dataset.label.clone()))
-            }),
-        );
-        let (interaction, reading) = self.sample_cursor(a, start, end, window, cx, None).unzip();
-        let traces = self
-            .datasets
-            .into_iter()
-            .enumerate()
-            .map(|(index, dataset)| Trace {
-                color: color(index, dataset.series),
-                shape: dataset.shape,
-                dashed: dataset.dashed,
-                points: dataset
-                    .points
-                    .iter()
-                    .map(|point| {
-                        point.value.map(|value| {
-                            (
-                                time_fraction(point.timestamp, start, end),
-                                range.fraction(value),
-                            )
-                        })
-                    })
-                    .collect(),
-            })
-            .collect();
-        let marks = Marks::Traces {
-            traces,
-            curve: self.curve,
-            area_baseline: self.area.then(|| range.fraction(0.)),
-            area_opacity: 0.18,
-        };
-        let time_label = |time| {
-            a.text(TextRole::Caption)
-                .min_w_0()
-                .text_color(a.palette().muted.gpui())
-                .truncate()
-                .child((self.format_time)(time))
-        };
-        let times = div()
-            .flex()
-            .justify_between()
-            .gap(gap)
-            .child(time_label(start))
-            .children((start != end).then(|| time_label(end).text_right()));
-        let header = div().flex().gap(gap);
-        let header = if a.density() == Density::Tiny {
-            header.flex_wrap().items_baseline().justify_between()
-        } else {
-            header.flex_col()
-        };
-        chart
-            .child(header.child(title).child(legend))
-            .child(plot_with_axes(
-                a,
-                height,
-                self.fill_height,
-                range,
-                marks,
-                times,
-                interaction,
-            ))
-            .children(reading.map(|text| a.text(TextRole::Caption).flex_none().child(text)))
+                    .child(slots.legend_label.apply_text(div(), a).child(dataset.label.clone()))
+            }));
+
+        let reading_value = |text: SharedString| slots.reading_value.apply_text(div(), a).child(text);
+        let readout = slots
+            .readout
+            .apply(div(), a)
+            // The web's tighter row gap when the readings wrap.
+            .gap_y(a.spatial().gap_sm())
+            .child(div().child(sample.map_or_else(|| "No samples".into(), |time| self.sample_label(time))))
+            .children(visible.iter().map(|&index| {
+                let dataset = &self.datasets[index];
+                let value = sample
+                    .and_then(|time| time_value_at(&dataset.points, time))
+                    .map_or_else(|| "No sample".into(), |value| SharedString::from(time_axes::chart_number(value)));
+                // `{label} <strong>{value}</strong>`: a space's width apart.
+                div()
+                    .flex()
+                    .child(SharedString::from(format!("{}\u{a0}", dataset.label)))
+                    .child(reading_value(value))
+            }))
+            .when(visible.is_empty(), |readout| {
+                readout.child(div().child("All series hidden. Use the legend to restore them."))
+            });
+
+        slots
+            .root
+            .apply(div(), a)
+            .id(self.id.clone())
+            .test_support()
+            .role(Role::Group)
+            .aria_label(self.label.clone())
+            .aria_description(readings.map_or_else(|| "No samples".to_owned(), Range::summary))
+            .p(a.spatial().inset_sm())
+            .when(self.fill_height, |chart| chart.h_full().flex_1())
+            .child(explorer)
+            .child(legend)
+            .child(readout)
     }
 }
 
@@ -1448,5 +1708,26 @@ mod sparkline_tests {
             assert_eq!(window.find_by_label("Bare").bounds().size.height, rows);
         })
         .unwrap();
+    }
+
+    /// The web's `automaticChartPalette`: datasets without a Series Role take
+    /// `--reddb-color-chart-<n>` by sorted name (numbers by value), and an explicit role wins.
+    #[test]
+    fn datasets_without_a_role_take_the_webs_chart_palette_by_sorted_name() {
+        let names = ["Edge", "region 10", "Cloud", "Region 2", "Edge"];
+        assert_eq!(automatic_chart_positions(&names), (vec![1, 3, 0, 2, 1], 4));
+        let mut app = HeadlessAppContext::with_asset_source(
+            platform::current_platform(true).text_system(),
+            Arc::new(crate::Assets),
+        );
+        app.update(|cx| {
+            let a = Appearance::initialize(cx, Scheme::Light);
+            let dataset = |name: &'static str| TimeSeriesDataset::new(name, [TimeSeriesPoint::new(0, 1.)]);
+            let colors = dataset_colors(&a, &[dataset("Edge"), dataset("Cloud"), dataset("Origin").series(SeriesRole::Two)]);
+            // Light chart-1 is the Theme's #3d6feb, the web's first automatic dataset.
+            assert_eq!(colors[1], crate::tokens::Color::from_hex("#3d6feb").unwrap().gpui());
+            assert_eq!(colors[0], a.chart_color(1, 3).gpui());
+            assert_eq!(colors[2], a.series_color(SeriesRole::Two).gpui());
+        });
     }
 }

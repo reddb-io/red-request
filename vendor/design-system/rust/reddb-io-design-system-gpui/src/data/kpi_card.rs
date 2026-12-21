@@ -57,6 +57,8 @@ pub struct KpiCard {
     size: KpiCardSize,
     tick: Option<KpiTick>,
     progress: Option<f32>,
+    /// The empty details row a MetricStrip's subgrid leaves under a bare reading.
+    empty_row: Option<gpui_kit::Pixels>,
 }
 
 impl KpiCard {
@@ -84,7 +86,27 @@ impl KpiCard {
             size: KpiCardSize::Md,
             tick: None,
             progress: None,
+            empty_row: None,
         }
+    }
+
+    /// Whether the card draws a details row under its reading: the comparison, or a description.
+    pub(super) fn has_details(&self) -> bool {
+        (self.layout != KpiCardLayout::Compact && self.delta.is_some()) || self.description.is_some()
+    }
+
+    /// The gap between the card's rows, at its size and layout.
+    pub(super) fn row_gap(&self, a: &Appearance) -> gpui_kit::Pixels {
+        if self.layout == KpiCardLayout::Compact {
+            return a.spatial().gap_sm();
+        }
+        spec::resolve(spec::Props { size: self.size }).root.resolve_gap(a).unwrap_or_default()
+    }
+
+    /// Ends the card with an empty details row this high, after its row gap.
+    pub(super) fn empty_row(mut self, height: gpui_kit::Pixels) -> Self {
+        self.empty_row = Some(height);
+        self
     }
 
     /// Applies the same semantic surface, border and text roles as the web KPI card.
@@ -174,8 +196,9 @@ impl RenderOnce for KpiCard {
         let palette = a.palette();
         let slots = spec::resolve(spec::Props { size: self.size });
         let compact = self.layout == KpiCardLayout::Compact;
+        // The neutral card keeps the Spec's muted edge, as the web's `border-muted`.
         let (surface, border, label, value) = if self.tone == Tone::Neutral {
-            (palette.raised, palette.border, palette.muted, palette.ink)
+            (palette.raised, palette.border_muted(), palette.muted, palette.ink)
         } else {
             let colors = feedback::colors(a, self.tone);
             (colors.surface, colors.border, colors.foreground, colors.foreground)
@@ -278,7 +301,8 @@ impl RenderOnce for KpiCard {
                 )
                 .child(figure)
         } else {
-            div().flex().flex_col().min_w_0().flex_1().gap(gap).child(label_el).child(figure)
+            // The web's reading column sets the figure straight under its label.
+            div().flex().flex_col().min_w_0().flex_1().child(label_el).child(figure)
         };
         let progress_bar = self.progress.map(|pct| {
             div()
@@ -348,6 +372,7 @@ impl RenderOnce for KpiCard {
             .children(details)
             .children(self.action)
             .children(progress_bar)
+            .children(self.empty_row.map(|height| div().flex_none().h(height)))
     }
 }
 
@@ -376,4 +401,50 @@ fn delta_presentation(
         ("Regression", palette.danger)
     };
     (trend, figure, meaning, color)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Scheme;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Context, HeadlessAppContext, Render, WindowOptions, open_window, platform, px};
+    use std::sync::Arc;
+
+    struct Card(Appearance);
+
+    impl Render for Card {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(480.)).child(KpiCard::new(&self.0, "queries", "Queries", "1,420"))
+        }
+    }
+
+    /// The web's reading column: the figure straight under its label, inside the md inset.
+    #[test]
+    fn the_figure_sits_straight_under_its_label_as_the_webs() {
+        let mut app = HeadlessAppContext::with_asset_source(
+            platform::current_platform(true).text_system(),
+            Arc::new(crate::Assets),
+        );
+        let (handle, a) = app.update(|cx| {
+            let a = Appearance::initialize(cx, Scheme::Light);
+            let a2 = a.clone();
+            let window = open_window(
+                WindowOptions { show: false, focus: false, ..Default::default() },
+                cx,
+                move |_, cx| cx.new(|_| Card(a2)),
+            )
+            .unwrap();
+            (window.0, a)
+        });
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let card = window.find("queries").bounds();
+            let value = window.find("kpi-value").bounds();
+            let s = a.spatial();
+            assert_eq!(value.origin.y - card.origin.y, s.inset_md() + px(1.) + a.text_line_height(TextRole::Caption));
+            assert_eq!(card.size.height, (s.inset_md() + px(1.)) * 2. + a.text_line_height(TextRole::Caption) + a.text_line_height(TextRole::Title));
+        })
+        .unwrap();
+    }
 }

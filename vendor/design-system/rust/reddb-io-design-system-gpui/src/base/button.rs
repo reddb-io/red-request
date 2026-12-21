@@ -149,6 +149,8 @@ pub struct Button {
     tooltip: Option<SharedString>,
     accessible_label: Option<SharedString>,
     icon: Option<Icon>,
+    expanded: Option<bool>,
+    focus: Option<gpui_kit::FocusHandle>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     style: StyleRefinement,
 }
@@ -181,6 +183,8 @@ impl Button {
             tooltip: None,
             accessible_label: None,
             icon: None,
+            expanded: None,
+            focus: None,
             on_click: None,
             style: StyleRefinement::default(),
         }
@@ -242,6 +246,19 @@ impl Button {
     /// Attaches a hover/focus tooltip to the button.
     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
         self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    /// Announces whether the region this button shows or hides is open, as the
+    /// web's `aria-expanded` on a Popover or Disclosure trigger.
+    pub fn expanded(mut self, open: bool) -> Self {
+        self.expanded = Some(open);
+        self
+    }
+
+    /// Focuses through `handle`, so the owner can return focus to the Button.
+    pub(crate) fn managed_focus(mut self, handle: &gpui_kit::FocusHandle) -> Self {
+        self.focus = Some(handle.clone());
         self
     }
 
@@ -322,7 +339,9 @@ impl RenderOnce for Button {
             })
             .when_some(self.tooltip, |el, tip| {
                 el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            });
+            })
+            .when_some(self.expanded, |el, open| el.aria_expanded(open))
+            .when_some(self.focus, |el, focus| el.track_focus(&focus));
 
         // The check settles in from 60% size, overshooting at expressive and
         // playful; it starts at rest when the Button is first drawn done.

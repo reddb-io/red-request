@@ -1,4 +1,4 @@
-use super::{SplitView, WorkspaceTab, WorkspaceTabEvent, WorkspaceTabs};
+use super::{SplitView, WorkspaceTab, WorkspaceTabEvent, WorkspaceTabs, WorkspaceTabsSize};
 use crate::{Appearance, ContainerStep, TextRole, TypeRole as _};
 use gpui_kit::{
     AnyElement, App, Axis, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
@@ -69,6 +69,12 @@ impl ApplicationWorkspace {
     /// Use named groups inside a host that already owns the landmarks.
     pub fn embedded(mut self) -> Self {
         self.landmarks = false;
+        self
+    }
+
+    /// The document tabs' size; see [`WorkspaceTabs::size`].
+    pub fn tab_size(mut self, size: WorkspaceTabsSize) -> Self {
+        self.tabs = self.tabs.size(size);
         self
     }
 
@@ -275,7 +281,7 @@ impl WorkspaceFrame<'_> {
         let height = docs
             .tab_height
             // The web's tab row and the rule under it.
-            .unwrap_or_else(|| WorkspaceTabs::height(tab_appearance) + px(1.))
+            .unwrap_or_else(|| self.workspace.tabs.row_height(tab_appearance) + px(1.))
             .max(px(1.));
         let strip = self.workspace.tabs.render(
             tab_appearance,
@@ -285,36 +291,33 @@ impl WorkspaceFrame<'_> {
             docs.on_event,
             cx,
         );
-        let palette = self.appearance.palette();
-        let strip = div()
+        let slots = crate::specs::workspace_tabs::resolve(Default::default());
+        // The Spec's header band: the sunken plane over its edge rule.
+        let strip = slots
+            .header
+            .apply(div(), self.appearance)
             .h(height)
             .w_full()
-            .flex_none()
-            .flex()
             .items_center()
-            .border_b_1()
-            .border_color(palette.border.gpui())
-            .bg(palette.sunken.gpui())
             .child(strip)
             .into_any_element();
         let content = match (active, docs.panel) {
-            (Some(item), Some((id, content))) if item.id == id => div()
+            // The Spec's panel, inset on every side; a block, as the web's.
+            (Some(item), Some((id, content))) if item.id == id => slots
+                .panel
+                .apply(div(), self.appearance)
+                .block()
                 .id(("workspace-document", id))
                 .test_support()
                 .role(Role::TabPanel)
                 .aria_label(item.label.clone())
                 .size_full()
-                .min_h_0()
-                .min_w_0()
-                // The web's tab panel is inset on every side.
-                .p(self.appearance.spatial().inset_md())
                 .child(content)
                 .into_any_element(),
-            // As the web's empty line: inset, in the body role, muted.
-            _ => div()
-                .p(self.appearance.spatial().inset_md())
-                .type_role(self.appearance, TextRole::Body)
-                .text_color(palette.muted.gpui())
+            // The Spec's empty line: inset, in the body role, muted.
+            _ => slots
+                .empty
+                .apply_text(div(), self.appearance)
                 .child(docs.empty)
                 .into_any_element(),
         };

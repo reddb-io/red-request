@@ -6,8 +6,8 @@ use crate::{
 };
 use gpui_kit::{
     AnyElement, App, Axis, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    ParentElement as _, Pixels, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use std::rc::Rc;
 
@@ -162,11 +162,25 @@ impl SettingsOverview {
     }
 }
 
-/// Bounded details with fixed identity, actions and optional view controls.
+/// InspectorPanel's size relative to Density, from its Component Spec: `Md` (the
+/// default) is a desktop inspector, `Sm` and `Xs` a tool window's denser panel, `Lg`
+/// a touch-first one.
+pub use crate::specs::inspector_panel::Size as InspectorPanelSize;
+
+/// Bounded details with fixed identity, actions and optional view controls, as the
+/// web's: the header (identity, actions, and the views on a line of their own) over
+/// its rule, then the details, which scroll under it and start on its inset.
 pub struct InspectorPanel {
-    panel: SidebarPanel,
+    id: ElementId,
+    label: SharedString,
+    size: InspectorPanelSize,
     heading: AnyElement,
     actions: Option<AnyElement>,
+    views: Option<AnyElement>,
+    body: AnyElement,
+    /// The details' scroll handle and one row: the header casts the scroll
+    /// shadow over them once that row has passed under it.
+    scroll: Option<(ScrollHandle, Pixels)>,
 }
 impl InspectorPanel {
     pub fn new(
@@ -176,28 +190,84 @@ impl InspectorPanel {
         body: impl IntoElement,
     ) -> Self {
         Self {
-            panel: SidebarPanel::new(id, label, body),
+            id: id.into(),
+            label: label.into(),
+            size: InspectorPanelSize::Md,
             heading: heading.into_any_element(),
             actions: None,
+            views: None,
+            body: body.into_any_element(),
+            scroll: None,
         }
     }
+    /// The view selector, on its own full-width line under the identity.
     pub fn views(mut self, controls: impl IntoElement) -> Self {
-        self.panel = self.panel.controls(controls);
+        self.views = Some(controls.into_any_element());
         self
     }
     pub fn actions(mut self, actions: impl IntoElement) -> Self {
         self.actions = Some(actions.into_any_element());
         self
     }
+    /// The panel's size: `Md` by default, as the web's `size`.
+    pub fn size(mut self, size: InspectorPanelSize) -> Self {
+        self.size = size;
+        self
+    }
+    /// Keeps the details' scroll in `handle` between frames: once one detail
+    /// row has passed under the header, it casts the scroll shadow, as the web's
+    /// sticky header does. None at rest.
+    pub fn track_scroll(mut self, a: &Appearance, handle: &ScrollHandle) -> Self {
+        self.scroll = Some((handle.clone(), a.spatial().row_md()));
+        self
+    }
     pub fn render(self, a: &Appearance) -> AnyElement {
-        let header = div()
+        use crate::specs::inspector_panel as spec;
+        let slots = spec::resolve(spec::Props { size: self.size });
+        // The Spec's header: identity, actions and the views' own line, over the
+        // muted rule the scroll shadow falls from.
+        let header = slots
+            .header
+            .apply(div(), a)
+            .child(slots.identity.apply(div(), a).child(self.heading))
+            .children(self.actions.map(|actions| slots.actions.apply(div(), a).child(actions)))
+            .children(self.views.map(|views| slots.views.apply(div(), a).child(views)));
+        let body = slots
+            .body
+            .apply_styled(div().id("inspector-body"), a)
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .role(Role::Group)
+            .aria_label(self.label.clone())
+            .when_some(self.scroll.as_ref(), |el, (handle, _)| el.track_scroll(handle))
+            .child(self.body);
+        let progress = self
+            .scroll
+            .as_ref()
+            .map_or(0., |(handle, row)| crate::base::motion::scroll_handle_progress(handle, *row));
+        let details = div()
+            .relative()
             .flex()
-            .items_center()
-            .gap(a.spatial().gap_md())
-            .p(a.spatial().inset_md())
-            .child(div().flex_1().min_w_0().child(self.heading))
-            .children(self.actions);
-        self.panel.header(header).render(a)
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(body)
+            .children(crate::base::motion::scroll_shade(a, progress, px(0.)));
+        let panel = slots
+            .root
+            .apply_styled(div().id(self.id), a)
+            .test_support()
+            .role(Role::Group)
+            .aria_label(self.label)
+            .size_full()
+            // Nothing paints past the panel, as the web's scrolling region clips it.
+            .overflow_hidden()
+            .child(header)
+            .child(details);
+        crate::on_plane(crate::Plane::Canvas, panel).into_any_element()
     }
 }
 
@@ -509,5 +579,83 @@ mod tests {
         assert!(SettingsOverview::matches(" WEST ", &["eu-west"]));
         assert!(SettingsOverview::matches("", &[]));
         assert!(!SettingsOverview::matches("east", &["eu-west"]));
+    }
+}
+
+#[cfg(test)]
+mod inspector_panel_tests {
+    use super::*;
+    use crate::Scheme;
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, HeadlessAppContext, Render, WindowBounds, WindowOptions,
+        open_window, platform, point, size, test::TestWindowExt as _,
+    };
+    use std::sync::Arc;
+
+    const SIZES: [InspectorPanelSize; 4] =
+        [InspectorPanelSize::Xs, InspectorPanelSize::Sm, InspectorPanelSize::Md, InspectorPanelSize::Lg];
+
+    struct Panels {
+        a: Appearance,
+    }
+
+    impl Render for Panels {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let a = &self.a;
+            let tag = |id: (&'static str, usize)| div().id(id).test_support().w(px(40.)).h(px(20.));
+            div().flex().flex_col().children(SIZES.iter().enumerate().map(|(i, size)| {
+                div().h(px(160.)).child(
+                    InspectorPanel::new(("inspector", i), "Host details", tag(("identity", i)), tag(("detail", i)))
+                        .actions(tag(("actions", i)))
+                        .views(tag(("views", i)))
+                        .size(*size)
+                        .render(a),
+                )
+            }))
+        }
+    }
+
+    /// At every size the details start on the header's inset, the views take a
+    /// line of their own under the identity, and the actions sit at the end.
+    #[test]
+    fn the_details_start_on_the_headers_inset_at_every_size() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let (handle, a) = app.update(|cx| {
+            let a = Appearance::initialize(cx, Scheme::Light);
+            let (handle, _) = open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(400.), px(700.)),
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| Panels { a: a.clone() }),
+            )
+            .unwrap();
+            (handle, a)
+        });
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let s = a.spatial();
+            let insets = [s.gap_md(), s.inset_sm(), s.inset_md(), s.inset_lg()];
+            for (i, inset) in insets.into_iter().enumerate() {
+                let find = |part: &'static str| window.find((part, i)).bounds();
+                let (panel, identity, actions, views, detail) =
+                    (window.find(("inspector", i)).bounds(), find("identity"), find("actions"), find("views"), find("detail"));
+                assert_eq!(identity.left() - panel.left(), inset, "size {i}");
+                assert_eq!(detail.left() - panel.left(), inset, "size {i}");
+                assert_eq!(panel.right() - actions.right(), inset, "size {i}");
+                assert_eq!(views.left(), identity.left(), "size {i}");
+                assert!(views.top() > identity.bottom(), "size {i}");
+                // The header's inset, its rule, then the details' inset.
+                assert_eq!(detail.top() - views.bottom(), inset + px(1.) + inset, "size {i}");
+            }
+        })
+        .unwrap();
     }
 }

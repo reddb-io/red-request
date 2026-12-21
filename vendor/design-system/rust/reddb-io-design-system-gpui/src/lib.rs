@@ -21,8 +21,8 @@ pub use design_system::{
 pub use gpui_kit as gpui;
 pub use plane::{Plane, PlaneScope, on_plane};
 pub use tokens::{
-    Color, ContainerStep, Density, LoopMotion, MotionLevel, MotionSpec, Palette, Scheme, SeriesRole, Spacing,
-    SpatialRoles, SpringName, SpringSpec,
+    Color, ContainerStep, Density, Elevation, LoopMotion, MotionLevel, MotionSpec, Palette, Scheme, SeriesRole,
+    ShadowStep, Spacing, SpatialRoles, SpringName, SpringSpec,
 };
 
 use gpui_kit::component::{
@@ -817,6 +817,14 @@ impl Appearance {
         self.system.tokens.series_color(self.scheme(), role)
     }
 
+    /// The automatic chart color at `position` among `count` competing identities: the
+    /// web's `--reddb-color-chart-<position + 1>`, from its ten-position palette for up to ten
+    /// identities and its forty-position palette above that.
+    #[inline]
+    pub fn chart_color(&self, position: usize, count: usize) -> Color {
+        self.system.tokens.chart_color(self.scheme(), position, count)
+    }
+
     /// Copy on a series role's tint (a tinted Badge), from the Theme's
     /// `series-<n>-text` or `series-highlight-text`. `None` for an export without the role.
     #[inline]
@@ -1322,5 +1330,50 @@ impl Appearance {
                 .title(appearance.text(TextRole::Heading).child(title.clone()))
                 .child(content(&appearance))
         });
+    }
+}
+
+/// The web's shadows, read from one place: the `--reddb-shadow-*` steps and the
+/// shadow each elevation takes in each Color Scheme.
+impl Appearance {
+    /// The web's `--reddb-shadow-<step>`.
+    pub fn shadow(&self, step: ShadowStep) -> Vec<gpui_kit::BoxShadow> {
+        vec![self.shadow_token(step).box_shadow(1.)]
+    }
+
+    /// The shadow a surface at `elevation` casts in this Color Scheme, as the
+    /// web's `shadow-elevation-<level>`.
+    pub fn elevation_shadow(&self, elevation: Elevation) -> Vec<gpui_kit::BoxShadow> {
+        vec![self.elevation_shadow_token(elevation).box_shadow(1.)]
+    }
+
+    pub(crate) fn shadow_token(&self, step: ShadowStep) -> tokens::ShadowToken {
+        let tokens = &self.system.tokens;
+        let exported = tokens.shadows.as_ref().map(|shadows| match step {
+            ShadowStep::Sm => shadows.sm,
+            ShadowStep::Md => shadows.md,
+            ShadowStep::Lg => shadows.lg,
+            ShadowStep::Xl => shadows.xl,
+        });
+        let exported = exported.or(match step {
+            ShadowStep::Sm => tokens.shadow_sm,
+            _ => None,
+        });
+        exported.unwrap_or_else(|| step.fallback())
+    }
+
+    pub(crate) fn elevation_shadow_token(&self, elevation: Elevation) -> tokens::ShadowToken {
+        let scheme = self.system.tokens.elevation_shadows.as_ref().map(|schemes| match self.scheme() {
+            Scheme::Light => &schemes.light,
+            Scheme::Dark => &schemes.dark,
+        });
+        scheme
+            .map(|levels| match elevation {
+                Elevation::Sunken => levels.sunken,
+                Elevation::Base => levels.base,
+                Elevation::Raised => levels.raised,
+                Elevation::Overlay => levels.overlay,
+            })
+            .unwrap_or_else(|| self.shadow_token(elevation.fallback()))
     }
 }
