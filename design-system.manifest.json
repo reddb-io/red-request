@@ -1,0 +1,9 @@
+{
+  "consumer": "red-request",
+  "version": "v2026.12.71",
+  "source": "reddb-io/design-system",
+  "dest": "vendor/design-system",
+  "kits": ["data"],
+  "framework": "gpui",
+  "agentRules": true
+}
