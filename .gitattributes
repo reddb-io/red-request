@@ -1,2 +1,2 @@
-/vendor/design-system/** -text
+/vendor/design-system/** -text -whitespace
 /vendor/design-system/**/assets/*-OFL.txt whitespace=cr-at-eol,-blank-at-eol
