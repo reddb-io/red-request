@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 108 108">
+  <!-- The RedDB field, outlined: a file that could be RedDB but is not yet. -->
+  <path d="M0 0 H58 L100 38 V100 H0 Z" fill="none" stroke="#000" stroke-width="6" stroke-linejoin="round"/>
+</svg>
