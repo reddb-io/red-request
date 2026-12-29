@@ -178,7 +178,8 @@ impl RenderOnce for ScrollArea {
     }
 }
 
-fn scroll_key(
+/// Scrolls by an arrow, a page or to an end; whether the key moved it.
+pub(super) fn scroll_key(
     scroll: &ScrollHandle,
     orientation: ScrollAreaOrientation,
     line: Pixels,

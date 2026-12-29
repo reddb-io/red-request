@@ -5,7 +5,7 @@ use gpui_kit::{
     div, linear_color_stop, linear_gradient, point, px, relative, size, white,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     hash::Hash,
     rc::Rc,
@@ -77,7 +77,7 @@ pub(crate) fn focus_ring<S: Styled>(style: S, color: gpui_kit::Hsla) -> S {
 const DEFAULT_CURVE: [f32; 4] = [0.2, 0., 0., 1.];
 
 /// CSS cubic-bezier uses elapsed time as x. Invert x before evaluating y.
-pub(super) fn eased(time: f32, [x1, y1, x2, y2]: [f32; 4]) -> f32 {
+pub(crate) fn eased(time: f32, [x1, y1, x2, y2]: [f32; 4]) -> f32 {
     if time <= 0. || time >= 1. {
         return time.clamp(0., 1.);
     }
@@ -157,7 +157,7 @@ pub(super) fn transition_progress(
 
 /// The elapsed share of a binary transition, uneased, for a caller that plays
 /// its own keyframes over it, as a web `@keyframes` eases each step.
-pub(super) fn transition_time(
+pub(crate) fn transition_time(
     id: ElementId,
     checked: bool,
     ms: u32,
@@ -188,8 +188,9 @@ fn transition_on(
     next.value
 }
 
-/// A binary position that settles on the motion level's spring: a hint of
-/// give at tactile, a bounce at expressive and a ring at playful. A reversal starts from the last painted value.
+/// A binary position that settles on one of the motion level's springs (the
+/// travel spring for a part that moves, the pop spring for one that changes in
+/// place): a hint of give at tactile, more bounce at each level after. A reversal starts from the last painted value.
 #[derive(Clone, Copy)]
 struct Settle {
     target: bool,
@@ -232,6 +233,31 @@ impl Settle {
     }
 }
 
+/// Like [`settle_progress`], on the motion level's pop spring: for an
+/// in-place change (a scale, an opacity) rather than a part that travels.
+/// Calm and reduced motion land at once.
+pub(super) fn pop_progress(
+    id: ElementId,
+    target: bool,
+    disabled: bool,
+    appearance: &Appearance,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let now = cx.background_executor().now();
+    let state = window.use_keyed_state((id, "pop-progress"), cx, |_, _| {
+        (now, Cell::new(Settle::resting(target)))
+    });
+    let (epoch, pop) = state.read(cx);
+    let mut next = pop.get();
+    let spring = if disabled { None } else { appearance.pop() };
+    if next.sample(target, now.duration_since(*epoch), spring) {
+        window.request_animation_frame();
+    }
+    pop.set(next);
+    next.value
+}
+
 /// Like [`transition_progress`], on the motion level's settle spring. The
 /// value may pass 1 or 0 briefly while it overshoots; `None` settles at once.
 pub(super) fn settle_progress(
@@ -256,18 +282,67 @@ pub(super) fn settle_progress(
     next.value
 }
 
+/// How far past its limit a drag may be drawn, in px, by Density (Tiny,
+/// Compact, Comfortable, Spacious): half at Tiny. The web's `RUBBER_BAND_REACH`
+/// (`kits/base/src/core/rubber-band.ts`).
+pub(crate) const RUBBER_BAND_REACH: [f32; 4] = [16., 32., 32., 32.];
+
+/// How much of the pointer's first pixels past the limit the drawn stretch
+/// follows: the web's `RUBBER_BAND_GIVE`.
+pub(crate) const RUBBER_BAND_GIVE: f32 = 0.55;
+
+/// The stretch drawn for a drag `over` px past its limit (signed), as the
+/// web's `rubberBand`: it follows at `RUBBER_BAND_GIVE` at first, then gives
+/// less and less, approaching `reach`.
+pub(crate) fn rubber_band(over: f32, reach: f32) -> f32 {
+    if reach <= 0. || !over.is_finite() || over == 0. {
+        return 0.;
+    }
+    over.signum() * reach * (1. - 1. / (RUBBER_BAND_GIVE * over.abs() / reach + 1.))
+}
+
+/// The reach a drag stretches by at this Density, as the web's
+/// `rubberBandReach`: 0 at calm and under reduced motion, where it stops hard.
+pub(crate) fn rubber_band_reach(appearance: &Appearance) -> f32 {
+    if appearance.settle().is_none() {
+        return 0.;
+    }
+    match appearance.density() {
+        crate::Density::Tiny => RUBBER_BAND_REACH[0],
+        crate::Density::Compact => RUBBER_BAND_REACH[1],
+        crate::Density::Comfortable => RUBBER_BAND_REACH[2],
+        crate::Density::Spacious => RUBBER_BAND_REACH[3],
+    }
+}
+
+/// What is left of a stretch of `from` px let go `elapsed` ago, springing back
+/// on `snappy` × the Density tempo, as the web's `snapBack`; `None` once it has
+/// landed, and at once at calm and under reduced motion.
+pub(crate) fn snap_back(appearance: &Appearance, from: f32, elapsed: Duration) -> Option<f32> {
+    appearance.settle()?;
+    let spring = appearance.spring(crate::SpringName::Snappy);
+    let tempo = appearance.motion_tempo();
+    let run = spring.settle_ms as f32 * tempo / 1000.;
+    let seconds = elapsed.as_secs_f32();
+    if from == 0. || seconds >= run {
+        return None;
+    }
+    Some(from * (1. - spring.position(seconds / tempo)))
+}
+
 /// Stagger steps in one arrival: rows past the last step enter with it. The
 /// web `ARRIVAL_STEPS` and the tokens' `STAGGER_STEPS`.
 pub(crate) const ARRIVAL_STEPS: usize = 8;
 
 /// How long an arrival is remembered, as the web `ARRIVAL_MEMORY_MS`: the
-/// longest settle spring plus every stagger step at the slowest level. A row
-/// drawn later than this (a virtualized row scrolled into view) does not move.
-pub(crate) const ARRIVAL_MEMORY: Duration = Duration::from_millis(1200);
+/// longest travel spring (springy, 590ms) plus every stagger step at the
+/// slowest level (56ms × 7), rounded up. A row drawn later than this (a
+/// virtualized row scrolled into view) does not move.
+pub(crate) const ARRIVAL_MEMORY: Duration = Duration::from_millis(1000);
 
 /// Which rows of a live collection just arrived, so they can enter on the
 /// motion level's settle spring one stagger step apart: the web
-/// `ArrivalTracker` (`kits/data/src/core/arrivals.ts`). Nothing arrives on
+/// `ArrivalTracker` (`kits/base/src/core/arrivals.ts`). Nothing arrives on
 /// the first load, or when every key changed at once (a new result).
 pub(crate) struct Arrivals<K> {
     seen: Option<HashSet<K>>,
@@ -306,6 +381,18 @@ impl<K: Eq + Hash + Clone> Arrivals<K> {
         self.seen = Some(seen);
     }
 
+    /// [`Self::update`] for a list that says itself which of its rows were `here`, as a tree does
+    /// for the rows a filter gives back.
+    pub(crate) fn update_from(&mut self, here: HashSet<K>, keys: impl IntoIterator<Item = K>, now: Instant) {
+        self.seen = Some(here);
+        self.update(keys, now);
+    }
+
+    /// Has one row come in again, where it was put.
+    pub(crate) fn land(&mut self, key: K, now: Instant) {
+        self.arrived.insert(key, (0, now));
+    }
+
     /// Forgets the collection, so the next update is a first load.
     pub(crate) fn reset(&mut self) {
         self.seen = None;
@@ -323,6 +410,29 @@ impl<K: Eq + Hash + Clone> Arrivals<K> {
     }
 }
 
+/// Where the rows of a short list whose rows all stay drawn are on their way in, each by its
+/// key, as the web's `EntryArrivals`. It draws on until they have landed. A list that is not
+/// drawn for a frame starts over.
+pub(crate) fn row_arrivals<K: Eq + Hash + Clone + 'static>(
+    id: ElementId,
+    keys: impl IntoIterator<Item = K>,
+    appearance: &Appearance,
+    window: &mut Window,
+    cx: &mut App,
+) -> HashMap<K, ArrivalFrame> {
+    let now = cx.background_executor().now();
+    let state = window.use_keyed_state((id, "arrivals"), cx, |_, _| RefCell::new(Arrivals::<K>::default()));
+    let frames = {
+        let mut arrivals = state.read(cx).borrow_mut();
+        arrivals.update(keys, now);
+        arrivals.frames(appearance, now)
+    };
+    if !frames.is_empty() {
+        window.request_animation_frame();
+    }
+    frames
+}
+
 /// An arriving row's opacity and how far below its place it still sits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ArrivalFrame {
@@ -331,8 +441,9 @@ pub(crate) struct ArrivalFrame {
 }
 
 /// Where a row that arrived `elapsed` ago is, as the web `reddb-row-arrive`:
-/// it waits unseen for its stagger step, then rises 4 × the level's hover lift
-/// and fades in on the settle spring, all on the Density's tempo. `None` once
+/// it waits unseen for its stagger step, then rises the level's arrival rise
+/// (`MotionSpec::arrival_rise_px`: 4px, 4px, 6px) and fades in on the travel
+/// (settle) spring, all on the Density's tempo. `None` once
 /// it has landed, and at once at calm or with reduced motion.
 pub(crate) fn arrival_frame(appearance: &Appearance, step: usize, elapsed: Duration) -> Option<ArrivalFrame> {
     arrival_frame_at(appearance, step as f32, elapsed)
@@ -354,7 +465,7 @@ pub(crate) fn arrival_frame_at(appearance: &Appearance, step: f32, elapsed: Dura
     };
     Some(ArrivalFrame {
         opacity: progress.clamp(0., 1.),
-        offset: px(4. * spec.hover_lift_px * (1. - progress)),
+        offset: px(spec.arrival_rise_px() * (1. - progress)),
     })
 }
 
@@ -951,12 +1062,25 @@ fn interaction<E: Styled + StatefulInteractiveElement>(
         window.request_animation_frame();
     }
     animation.set((hover, press));
+    // Flourish: a released Button springs past its size on the pop spring and
+    // back, as the web `[data-flourish="release"]`. Only after a press (a
+    // resting press has never started), only where the level overshoots, and
+    // never at calm or under reduced motion, which have no pop spring.
+    let release = (lift && ms > 0 && !press.target && press.start > Duration::ZERO)
+        .then(|| appearance.pop())
+        .flatten()
+        .and_then(|(spring, run)| {
+            release_scale(spec, press.from, spring, run, time.saturating_sub(press.start))
+        });
+    if release.is_some() {
+        window.request_animation_frame();
+    }
     let frame = ControlFrame {
         hovered: current.hover,
         pressed,
         hover: hover.value,
         press: press.value,
-        scale: 1. - (1. - spec.press_scale) * press.value,
+        scale: release.unwrap_or(1. - (1. - spec.press_scale) * press.value),
         lift: px(spec.hover_lift_px * hover.value * (1. - press.value)),
         glow: spec.glow_opacity * hover.value,
         sweep,
@@ -1012,16 +1136,173 @@ fn interaction<E: Styled + StatefulInteractiveElement>(
     (el, frame)
 }
 
+/// Flourishes: small in-place answers to a change, as the web's
+/// `[data-flourish]` (`kits/base/src/core/flourish.ts`). The share (0 to 1) of
+/// a flourish `run` long since `key` last changed. `None` at rest, on the
+/// first render (a value drawn as it was mounted never flourishes), and when
+/// the level has no flourish (`run` is `None` or zero: calm, reduced motion,
+/// or an amount of 0).
+pub(crate) fn flourish_time(
+    id: ElementId,
+    key: u64,
+    run: Option<Duration>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<f32> {
+    let now = cx.background_executor().now();
+    let state = window.use_keyed_state((id, "flourish"), cx, |_, _| {
+        (now, Cell::new((key, None::<Duration>)))
+    });
+    let (epoch, changed) = state.read(cx);
+    let time = now.duration_since(*epoch);
+    let (last, start) = changed.get();
+    let start = if last == key { start } else { Some(time) };
+    changed.set((key, start));
+    let run = run.filter(|run| !run.is_zero())?;
+    let t = time.saturating_sub(start?).as_secs_f32() / run.as_secs_f32();
+    if t >= 1. {
+        return None;
+    }
+    window.request_animation_frame();
+    Some(t)
+}
+
+/// How long a flourish whose amount is `amount` runs: the pop spring's run at
+/// this Density, as the web's `--reddb-motion-pop-duration` × tempo. `None`
+/// when the amount is 0 or the level has no pop spring (calm, reduced motion).
+pub(crate) fn flourish_run(appearance: &Appearance, amount: f32) -> Option<Duration> {
+    if amount <= 0. {
+        return None;
+    }
+    appearance.pop().map(|(_, run)| run)
+}
+
+/// Interpolates keyframes `(offset, value)` at `t`, easing each step on
+/// ease-in-out, as CSS eases every keyframe.
+fn keyframes(frames: &[(f32, f32)], t: f32) -> f32 {
+    const EASE_IN_OUT: [f32; 4] = [0.42, 0., 0.58, 1.];
+    let t = t.clamp(0., 1.);
+    for pair in frames.windows(2) {
+        let ((a, from), (b, to)) = (pair[0], pair[1]);
+        if t <= b {
+            let share = if b > a { (t - a) / (b - a) } else { 1. };
+            return from + (to - from) * eased(share, EASE_IN_OUT);
+        }
+    }
+    frames.last().map_or(0., |frame| frame.1)
+}
+
+/// The wiggle at `t` (0 to 1) for a level that rocks `deg` each way, as the
+/// web `reddb-flourish-wiggle`: (rotation in degrees, width scale, height
+/// scale). GPUI rotates only an SVG, so a round thumb or dot (and the box)
+/// show the squash, which grows with `deg` (6% at 6°).
+pub(crate) fn wiggle_frame(t: f32, deg: f32) -> (f32, f32, f32) {
+    let squash = deg / 100.;
+    let rotate = keyframes(&[(0., 0.), (0.22, deg), (0.52, -deg), (0.78, deg * 0.3), (1., 0.)], t);
+    let width = keyframes(&[(0., 1.), (0.22, 1. + squash), (0.52, 1. - squash * 2. / 3.), (0.78, 1.), (1., 1.)], t);
+    let height = keyframes(&[(0., 1.), (0.22, 1. - squash), (0.52, 1. + squash * 2. / 3.), (0.78, 1.), (1., 1.)], t);
+    (rotate, width, height)
+}
+
+/// A newly selected label's opacity at `t` (0 to 1) of its blink, as the web
+/// `reddb-flourish-blink`: it dims to 1 − `depth` at 35% and brightens back.
+pub(crate) fn blink_opacity(t: f32, depth: f32) -> f32 {
+    keyframes(&[(0., 1.), (0.35, 1. - depth), (1., 1.)], t)
+}
+
+/// Flourish: a Tab, toggle or segment selected after it was drawn blinks
+/// once over the pop spring's run, at expressive and playful (the level's
+/// `blink_opacity`): its opacity now. `None` at rest, for an item that was
+/// not just selected, at calm, at tactile and under reduced motion.
+pub(crate) fn blink(
+    appearance: &Appearance,
+    id: ElementId,
+    selected: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<f32> {
+    let depth = appearance.motion_spec().blink_opacity;
+    let run = flourish_run(appearance, depth);
+    let t = flourish_time(ElementId::from((id, "blink")), u64::from(selected), run, window, cx)?;
+    selected.then(|| blink_opacity(t, depth))
+}
+
+/// Flourish: a Badge whose label (`key`) changed after it was drawn pops its
+/// box, at expressive and playful (the level's `jump_scale`): its scale now,
+/// over the pop spring's run × 1.2, as the web `[data-flourish="jump"]`.
+/// `None` at rest, at calm, at tactile and under reduced motion.
+pub(crate) fn jump(
+    appearance: &Appearance,
+    id: ElementId,
+    key: u64,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<f32> {
+    let amount = appearance.motion_spec().jump_scale;
+    let (spring, run) = appearance.pop().filter(|_| amount > 0.)?;
+    let t = flourish_time(ElementId::from((id, "jump")), key, Some(run.mul_f32(1.2)), window, cx)?;
+    Some(jump_scale(t, amount, spring))
+}
+
+/// A popped box's scale at `t` (0 to 1) of its run, as the web
+/// `reddb-flourish-pop` from 1: it rises to 1 + `amount` over the first sixth
+/// (a fifth of the pop spring's run), then springs back to 1 on `spring`.
+/// The run is the pop spring's run × 1.2.
+pub(crate) fn jump_scale(t: f32, amount: f32, spring: SpringSpec) -> f32 {
+    const RISE: f32 = 1. / 6.;
+    let t = t.clamp(0., 1.);
+    let peak = 1. + amount;
+    if t < RISE {
+        1. + (peak - 1.) * eased(t / RISE, DEFAULT_CURVE)
+    } else {
+        let p = spring.position((t - RISE) / (1. - RISE) * spring.settle_ms as f32 / 1000.);
+        peak + (1. - peak) * p
+    }
+}
+
+/// The scale of a control released `elapsed` ago, as the web
+/// `reddb-flourish-pop` keyframes: from where its press had reached
+/// (`pressed`, 0 to 1) it rises to 1 + the level's release overshoot over a
+/// fifth of the pop spring's run, then springs back to 1 on the pop spring.
+/// `None` once it has settled, or where the level has no overshoot.
+pub(super) fn release_scale(
+    spec: MotionSpec,
+    pressed: f32,
+    spring: SpringSpec,
+    run: Duration,
+    elapsed: Duration,
+) -> Option<f32> {
+    let run = run.as_secs_f32();
+    if spec.release_overshoot <= 0. || run <= 0. {
+        return None;
+    }
+    let rise = run * 0.2;
+    let t = elapsed.as_secs_f32();
+    if t >= rise + run {
+        return None;
+    }
+    let from = 1. - (1. - spec.press_scale) * pressed;
+    let peak = 1. + spec.release_overshoot;
+    Some(if t < rise {
+        from + (peak - from) * eased(t / rise, DEFAULT_CURVE)
+    } else {
+        let p = spring.position((t - rise) / run * spring.settle_ms as f32 / 1000.);
+        peak + (1. - peak) * p
+    })
+}
+
 /// How much a range thumb grows under the pointer, as the web `rangeScale`:
-/// 1 + depth × 3.5 on hover and 1 + depth × 5.5 while held, rounded to
-/// hundredths, where depth is the level's press depth. Calm never grows.
+/// 1 + depth × 2.5 on hover and 1 + depth × 4 while held, rounded to
+/// thousandths, where depth is the level's press depth: 1.075 / 1.12 at
+/// tactile, 1.1 / 1.16 at expressive, 1.125 / 1.2 at playful. Calm never
+/// grows. The slider feeds it hover and press on the pop spring.
 pub(super) fn range_scale(spec: &MotionSpec, hover: f32, press: f32) -> f32 {
     if spec.press_duration_ms == 0 {
         return 1.;
     }
     let depth = 1. - spec.press_scale;
-    let grow = |factor: f32| ((1. + depth * factor) * 100.).round() / 100. - 1.;
-    1. + grow(3.5) * hover * (1. - press) + grow(5.5) * press
+    let grow = |factor: f32| ((1. + depth * factor) * 1000.).round() / 1000. - 1.;
+    1. + grow(2.5) * hover * (1. - press) + grow(4.) * press
 }
 
 impl ControlFrame {
@@ -1098,10 +1379,28 @@ impl ControlFrame {
     }
 }
 
-/// Applies card/surface hover lift and ambient glow driven by `Appearance::motion_spec()`.
+/// The group a lifting surface's still shell names ([`hover_lift_shell`]).
+///
+/// GPUI hit-tests an element where layout put it, offsets included, so a
+/// surface lifted by `top` took its hitbox up with it: a pointer near its
+/// bottom edge fell out, the hover dropped, the lift with it, and the hover
+/// came back. The surface lifts on its shell's hover instead, and the shell
+/// stays where layout put it, as the web's `.reddb-lift-reach` keeps the box a
+/// lifted control left. A control's press and lift (`control_motion`) never
+/// had this: its target stays still and only the painted face moves.
+pub(crate) const HOVER_LIFT_GROUP: &str = "reddb-hover-lift";
+
+/// The still box a surface given [`with_hover_lift`] sits in: it owns the
+/// hover the surface lifts on. Without it the surface does not lift.
+pub(crate) fn hover_lift_shell(surface: impl IntoElement) -> Div {
+    div().group(HOVER_LIFT_GROUP).w_full().min_w_0().child(surface)
+}
+
+/// Applies card/surface hover lift and ambient glow driven by `Appearance::motion_spec()`,
+/// on the hover of the [`hover_lift_shell`] the surface sits in.
 /// - `Calm`: static (no lift, no glow)
-/// - `Tactile`: subtle ambient hover shadow (`glow_opacity: 0.08`)
-/// - `Expressive` / `Playful`: `-2px` / `-3px` lift + stronger ambient shadow
+/// - `Tactile`: subtle ambient hover shadow (`glow_opacity: 0.14`)
+/// - `Expressive` / `Playful`: the level's small lift (1px / 2px) + stronger ambient shadow
 pub(crate) fn with_hover_lift<E: Styled + InteractiveElement>(
     el: E,
     appearance: &Appearance,
@@ -1117,7 +1416,7 @@ pub(crate) fn with_hover_lift<E: Styled + InteractiveElement>(
         return el;
     }
     let shadow_color = appearance.palette().ink.gpui().opacity(glow_alpha);
-    el.relative().hover(move |style| {
+    el.relative().group_hover(HOVER_LIFT_GROUP, move |style| {
         let style = if lift > 0.0 {
             style.top(px(-lift))
         } else {
@@ -1249,6 +1548,286 @@ pub(crate) fn unfold_progress(
         window.request_animation_frame();
     }
     progress
+}
+
+/// The lengths a set of values is drawn at while they move to new ones.
+struct Following {
+    from: Vec<f32>,
+    to: Vec<f32>,
+    start: Instant,
+}
+
+impl Following {
+    /// The lengths `progress` of the way there.
+    fn at(&self, progress: f32) -> Vec<f32> {
+        if progress >= 1. {
+            return self.to.clone();
+        }
+        self.from.iter().zip(&self.to).map(|(from, to)| from + (to - from) * progress).collect()
+    }
+}
+
+/// How far a length that stands for a value has moved `elapsed` after the value changed, as a web
+/// width that transitions on `--reddb-spring-gentle` over `--reddb-motion-slide-duration`: it
+/// never passes a length that was true. 1 at rest, at calm and under reduced motion.
+pub(crate) fn follow_frame(appearance: &Appearance, elapsed: Duration) -> f32 {
+    let run = Duration::from_millis(u64::from(appearance.motion_spec().slide_duration_ms));
+    if appearance.settle().is_none() || elapsed >= run {
+        return 1.;
+    }
+    let spring = appearance.spring(crate::SpringName::Gentle);
+    let t = elapsed.as_secs_f32() / run.as_secs_f32();
+    spring.position(t * spring.settle_ms as f32 / 1000.).clamp(0., 1.)
+}
+
+/// The lengths to draw now for `targets`, each on its way from where it was drawn: see
+/// [`follow_frame`]. One that was not there before is simply there, as all are on the first render.
+pub(crate) fn follow(
+    id: impl Into<ElementId>,
+    targets: Vec<f32>,
+    appearance: &Appearance,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<f32> {
+    let now = cx.background_executor().now();
+    let state = window.use_keyed_state((id.into(), "follow"), cx, |_, _| {
+        RefCell::new(Following { from: targets.clone(), to: targets.clone(), start: now })
+    });
+    let (drawn, moving) = {
+        let mut lengths = state.read(cx).borrow_mut();
+        let progress = |start: Instant| follow_frame(appearance, now.saturating_duration_since(start));
+        if lengths.to != targets {
+            let drawn = lengths.at(progress(lengths.start));
+            let from = targets.iter().enumerate().map(|(at, to)| drawn.get(at).copied().unwrap_or(*to)).collect();
+            *lengths = Following { from, to: targets, start: now };
+        }
+        let progress = progress(lengths.start);
+        (lengths.at(progress), progress < 1. && lengths.from != lengths.to)
+    };
+    if moving {
+        window.request_animation_frame();
+    }
+    drawn
+}
+
+/// Where a field's help and error are on their way in, and how far its control
+/// is off its place, as the web's `[data-message-arriving]`. All `None` at rest.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct MessageFrames {
+    pub help: Option<ArrivalFrame>,
+    pub error: Option<ArrivalFrame>,
+    pub shake: Option<Pixels>,
+}
+
+/// Which of the field `id`'s messages arrive, as the web `MessageArrivals`
+/// (`kits/base/src/core/message-arrival.ts`): only one that shows up after the
+/// field was drawn without it. One shown on its first render is simply there.
+pub(crate) fn message_frames(
+    id: ElementId,
+    help: bool,
+    error: bool,
+    appearance: &Appearance,
+    window: &mut Window,
+    cx: &mut App,
+) -> MessageFrames {
+    let now = cx.background_executor().now();
+    let state = window.use_keyed_state((id, "messages"), cx, |_, _| {
+        (now, Cell::new((Unfolds::first(help), Unfolds::first(error))))
+    });
+    let (epoch, seen) = state.read(cx);
+    let since = now.duration_since(*epoch);
+    let (mut helps, mut errors) = seen.get();
+    let help_for = helps.read(help, since).map(|start| since.saturating_sub(start));
+    let error_for = errors.read(error, since).map(|start| since.saturating_sub(start));
+    seen.set((helps, errors));
+    let frames = MessageFrames {
+        help: help_for.and_then(|elapsed| arrival_frame(appearance, 0, elapsed)),
+        error: error_for.and_then(|elapsed| arrival_frame(appearance, 0, elapsed)),
+        shake: error_for.and_then(|elapsed| refused_offset(appearance, elapsed)),
+    };
+    if frames != MessageFrames::default() {
+        window.request_animation_frame();
+    }
+    frames
+}
+
+/// Flourish: how far the control beside an error that arrived `elapsed` ago is
+/// off its place, as the web `reddb-refuse`: it shakes its head once over the
+/// pop spring's run, by the level's release overshoot × 100px (2px at
+/// expressive, 5px at playful). `None` at calm, at tactile, under reduced
+/// motion and once it is still.
+pub(crate) fn refused_offset(appearance: &Appearance, elapsed: Duration) -> Option<Pixels> {
+    let reach = appearance.motion_spec().release_overshoot * 100.;
+    let run = flourish_run(appearance, reach)?;
+    let t = elapsed.as_secs_f32() / run.as_secs_f32();
+    let frames = [(0., 0.), (0.2, -reach), (0.4, reach * 0.75), (0.6, -reach * 0.5), (0.8, reach * 0.25), (1., 0.)];
+    (t < 1.).then(|| px(keyframes(&frames, t)))
+}
+
+/// A field's message on its way out from under its control, or in its place.
+pub(crate) fn arriving(message: AnyElement, frame: Option<ArrivalFrame>) -> AnyElement {
+    match frame {
+        Some(frame) => div()
+            .relative()
+            .top(-frame.offset)
+            .opacity(frame.opacity)
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .child(message)
+            .into_any_element(),
+        None => message,
+    }
+}
+
+/// A field's control, `shake` off its place while it shakes its head.
+pub(super) fn shaken(control: AnyElement, shake: Option<Pixels>) -> AnyElement {
+    match shake {
+        Some(shake) => div().relative().left(shake).flex().flex_col().min_w_0().child(control).into_any_element(),
+        None => control,
+    }
+}
+
+/// A code cell's scale `elapsed` after it took its character, `step` cells into
+/// a paste, as the web `[data-flourish="fill"]`: it waits for its stagger step,
+/// then pops as a checked box does, by the press depth × 2.4. `None` once it
+/// has settled, at calm and under reduced motion.
+pub(super) fn filled_scale(appearance: &Appearance, step: usize, elapsed: Duration) -> Option<f32> {
+    let (spring, run) = appearance.pop()?;
+    let spec = appearance.motion_spec();
+    let step = step.min(ARRIVAL_STEPS - 1) as f32;
+    let delay = spec.stagger_ms as f32 * step * appearance.motion_tempo() / 1000.;
+    let t = (elapsed.as_secs_f32() - delay).max(0.) / (run.as_secs_f32() * 1.2);
+    (t < 1.).then(|| jump_scale(t, (1. - spec.press_scale) * 2.4, spring))
+}
+
+/// Where a text that changed after it was first drawn is on its way in, as an
+/// arriving row. `None` at rest, on the first render, at calm and under
+/// reduced motion.
+pub(crate) fn text_arrival(
+    id: ElementId,
+    text: &str,
+    appearance: &Appearance,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<ArrivalFrame> {
+    let run = appearance.settle().map(|(_, run)| run);
+    let t = flourish_time(id, text_key(text), run, window, cx)?;
+    arrival_frame(appearance, 0, run?.mul_f32(t))
+}
+
+/// What tells one text from another across frames.
+fn text_key(text: &str) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// How visible a reading is after it changed while it was watched, as the web's
+/// `valuePresentation`: it dims at once and comes back over 180 ms. `None` at rest, on the first
+/// render, at calm and under reduced motion.
+pub(super) fn refreshed(appearance: &Appearance, id: ElementId, text: &str, window: &mut Window, cx: &mut App) -> Option<f32> {
+    let run = appearance.settle().map(|_| Duration::from_millis(180));
+    let t = flourish_time(ElementId::from((id, "refreshed")), text_key(text), run, window, cx)?;
+    Some(0.45 + 0.55 * eased(t, [0., 0., 0.58, 1.]))
+}
+
+/// Where a page that took another's place in the same box is on its way in, as the web's
+/// `[data-page-turning]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PageFrame {
+    pub opacity: f32,
+    /// How far from its place it is, to the right when positive.
+    pub shift: Pixels,
+}
+
+/// Where the `page` now drawn, any number that grows with the pages, is on its way in, as the web
+/// `PageTurns` (`kits/base/src/core/flourish.ts`): it fades in from the side it was turned to by
+/// twice the arrival rise, on the travel spring. `None` at rest, on the first render, at calm and
+/// under reduced motion.
+pub(crate) fn page_turn(
+    id: ElementId,
+    page: i64,
+    rtl: bool,
+    appearance: &Appearance,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<PageFrame> {
+    let now = cx.background_executor().now();
+    let state = window.use_keyed_state((id, "page"), cx, |_, _| (now, Cell::new((page, 1_f32, None::<Duration>))));
+    let (epoch, turns) = state.read(cx);
+    let since = now.duration_since(*epoch);
+    let (last, mut side, mut start) = turns.get();
+    if last != page {
+        side = if (page > last) == rtl { -1. } else { 1. };
+        start = Some(since);
+    }
+    turns.set((page, side, start));
+    let frame = arrival_frame(appearance, 0, since.saturating_sub(start?))?;
+    window.request_animation_frame();
+    Some(PageFrame { opacity: frame.opacity, shift: frame.offset * 2. * side })
+}
+
+/// Flourish: how thick a bar is drawn after it reached its end while it was
+/// watched, as the web `[data-bar-finished]`: once the fill gets there
+/// (`slide`), it swells across its length by the level's release overshoot ×
+/// 20 (1.4 at expressive, 2 at playful) and springs back. `None` at rest, for a
+/// bar already full when first drawn, at calm, at tactile and under reduced motion.
+pub(super) fn bar_finished(
+    appearance: &Appearance,
+    id: ElementId,
+    full: bool,
+    slide: Duration,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<f32> {
+    bar_swell(appearance, ElementId::from((id, "finished")), u64::from(full), slide, window, cx).filter(|_| full)
+}
+
+/// The swell of [`bar_finished`] each time `key` changes, as the web `swellBar`: a Meter's
+/// bar answers with it as its reading crosses into another tone.
+pub(super) fn bar_swell(
+    appearance: &Appearance,
+    id: ElementId,
+    key: u64,
+    slide: Duration,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<f32> {
+    let amount = appearance.motion_spec().release_overshoot * 20.;
+    let (spring, run) = appearance.pop().filter(|_| amount > 0.)?;
+    let run = run.mul_f32(1.2);
+    let whole = slide + run;
+    let t = flourish_time(id, key, Some(whole), window, cx)?;
+    let since = whole.mul_f32(t).saturating_sub(slide);
+    Some(jump_scale(since.as_secs_f32() / run.as_secs_f32(), amount, spring))
+}
+
+/// The scale of a mark whose meaning (`key`) changed after it was drawn, as the web
+/// `popFilled`: it pops as a checked box does, by the press depth × 2.4. 1 at rest, on the
+/// first render, at calm and under reduced motion.
+pub(crate) fn changed_scale(appearance: &Appearance, id: ElementId, key: u64, window: &mut Window, cx: &mut App) -> f32 {
+    let pop = appearance.pop();
+    let run = pop.as_ref().map(|(_, run)| run.mul_f32(1.2));
+    match (flourish_time(id, key, run, window, cx), pop) {
+        (Some(t), Some((spring, _))) => jump_scale(t, (1. - appearance.motion_spec().press_scale) * 2.4, spring),
+        _ => 1.,
+    }
+}
+
+/// The scale of a mark that turned on after it was drawn, as the web
+/// `reddb-check-pop`: 1 + the press depth × 2.4, easing back on the pop spring.
+/// 1 at rest, while it is off, at calm and under reduced motion.
+pub(super) fn check_scale(
+    appearance: &Appearance,
+    id: ElementId,
+    on: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let settled = pop_progress(id, on, false, appearance, window, cx);
+    if on { 1. + (1. - appearance.motion_spec().press_scale) * 2.4 * (1. - settled) } else { 1. }
 }
 
 /// Height to auto, as the web `[data-unfold]`: the panel takes its full
@@ -1550,6 +2129,140 @@ impl gpui_kit::Element for FlipItem {
     }
 }
 
+/// How far past the destination's edges a morph's clip opens by its end, the
+/// web `MORPH_REACH`: the surface's shadow is never cut when it lands.
+pub(crate) const MORPH_REACH: f32 = 64.;
+
+/// The share of a morph's travel over which the destination fades in, the web `MORPH_FADE`.
+pub(crate) const MORPH_FADE: f32 = 0.25;
+
+/// One frame of a shared-element morph: see [`morph_frame`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MorphGeometry {
+    /// Where the destination is drawn from its own place.
+    pub(crate) offset: gpui_kit::Point<Pixels>,
+    /// What of it is drawn, in window pixels.
+    pub(crate) visible: Bounds<Pixels>,
+    pub(crate) opacity: f32,
+}
+
+/// The web `morphFrame`: the frame at spring position `p` of a surface
+/// morphing out of `from` into its own place `to`. What is drawn runs from
+/// `from`'s top-left at as much of its size as `to` has, to `to` widened by
+/// [`MORPH_REACH`]; the move and the clip are straight lines in `p`, which may
+/// pass 1 while the spring overshoots. Nothing is scaled, so text stays crisp.
+pub(crate) fn morph_frame(from: Bounds<Pixels>, to: Bounds<Pixels>, p: f32) -> MorphGeometry {
+    let width = from.size.width.min(to.size.width);
+    let height = from.size.height.min(to.size.height);
+    let lerp = |a: Pixels, b: Pixels| a + (b - a) * p;
+    let reach = px(MORPH_REACH);
+    let left = lerp(from.origin.x, to.origin.x - reach);
+    let top = lerp(from.origin.y, to.origin.y - reach);
+    let right = lerp(from.origin.x + width, to.right() + reach);
+    let bottom = lerp(from.origin.y + height, to.bottom() + reach);
+    MorphGeometry {
+        offset: point((from.origin.x - to.origin.x) * (1. - p), (from.origin.y - to.origin.y) * (1. - p)),
+        visible: Bounds { origin: point(left, top), size: size((right - left).max(px(0.)), (bottom - top).max(px(0.))) },
+        opacity: morph_opacity(p),
+    }
+}
+
+/// How far in a morphing surface has faded at spring position `p`.
+pub(crate) fn morph_opacity(p: f32) -> f32 {
+    (p / MORPH_FADE).clamp(0., 1.)
+}
+
+/// The spring position `elapsed` into a morph on the settle spring `spring`
+/// run over `run` (its settle time × the Density's tempo), as the web's
+/// `linear()` easing; `None` once it has landed.
+pub(crate) fn morph_position(spring: SpringSpec, run: Duration, elapsed: Duration) -> Option<f32> {
+    if run.is_zero() || elapsed >= run {
+        return None;
+    }
+    let t = elapsed.as_secs_f32() / run.as_secs_f32();
+    Some(spring.position(t * spring.settle_ms as f32 / 1000.))
+}
+
+/// Where each morph source was last drawn, by window and key.
+#[derive(Default)]
+pub(crate) struct MorphSources(pub(crate) HashMap<(gpui_kit::WindowId, gpui_kit::SharedString), Bounds<Pixels>>);
+
+impl gpui_kit::Global for MorphSources {}
+
+/// Where the morph source `key` was last drawn in this window.
+pub(crate) fn morph_source(key: &gpui_kit::SharedString, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+    cx.try_global::<MorphSources>()?.0.get(&(window.window_handle().window_id(), key.clone())).copied()
+}
+
+/// Draws `child` (laid out in its own place) as frame `p` of a morph out of
+/// `from`: moved and clipped, as the web's translate and `clip-path`.
+/// Hit-testing follows what is drawn. Fade it with [`morph_opacity`].
+pub(crate) fn morph(child: impl IntoElement, from: Bounds<Pixels>, p: f32) -> AnyElement {
+    Morph { child: child.into_any_element(), from, p }.into_any_element()
+}
+
+/// See [`morph`].
+struct Morph {
+    child: AnyElement,
+    from: Bounds<Pixels>,
+    p: f32,
+}
+
+impl gpui_kit::Element for Morph {
+    type RequestLayoutState = ();
+    type PrepaintState = gpui_kit::ContentMask<Pixels>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui_kit::LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui_kit::ContentMask<Pixels> {
+        let frame = morph_frame(self.from, bounds, self.p);
+        let mask = gpui_kit::ContentMask { bounds: frame.visible };
+        let child = &mut self.child;
+        window.with_element_offset(frame.offset, |window| {
+            window.with_content_mask(Some(mask.clone()), |window| child.prepaint(window, cx))
+        });
+        mask
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        mask: &mut gpui_kit::ContentMask<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let child = &mut self.child;
+        window.with_content_mask(Some(mask.clone()), |window| child.paint(window, cx));
+    }
+}
+
 /// The web `--reddb-easing-exit`, for a theme without one: a leaving surface
 /// speeds up as it goes.
 const EXIT_CURVE: [f32; 4] = [0.4, 0., 1., 1.];
@@ -1713,22 +2426,79 @@ mod tests {
         }
         assert_eq!(hover(MotionLevel::Calm), 1.);
         assert_eq!(held(MotionLevel::Calm), 1.);
-        assert!((hover(MotionLevel::Tactile) - 1.09).abs() < 1e-5);
-        assert!((held(MotionLevel::Tactile) - 1.14).abs() < 1e-5);
-        assert!((hover(MotionLevel::Playful) - 1.25).abs() < 1e-5);
-        assert!((held(MotionLevel::Playful) - 1.39).abs() < 1e-5);
+        // The web `rangeScale`: 1 + depth × 2.5 hovered, 1 + depth × 4 held.
+        assert!((hover(MotionLevel::Tactile) - 1.075).abs() < 1e-5);
+        assert!((held(MotionLevel::Tactile) - 1.12).abs() < 1e-5);
+        assert!((hover(MotionLevel::Expressive) - 1.1).abs() < 1e-5);
+        assert!((held(MotionLevel::Expressive) - 1.16).abs() < 1e-5);
+        assert!((hover(MotionLevel::Playful) - 1.125).abs() < 1e-5);
+        assert!((held(MotionLevel::Playful) - 1.2).abs() < 1e-5);
         assert!(held(MotionLevel::Expressive) > held(MotionLevel::Tactile));
+    }
+
+    #[test]
+    fn a_released_button_springs_past_its_size_on_the_pop_spring_at_expressive_and_playful() {
+        use crate::{SpringName, SpringSpec};
+        let ms = |ms: f32| Duration::from_secs_f32(ms / 1000.);
+        let wild = SpringSpec::default_for(SpringName::PopWild);
+        let run = ms(wild.settle_ms as f32);
+        let playful = MotionSpec::default_for(MotionLevel::Playful);
+        // From the full press it rises to 1 + the overshoot over a fifth of the run...
+        assert!((release_scale(playful, 1., wild, run, Duration::ZERO).unwrap() - 0.95).abs() < 1e-5);
+        let peak = release_scale(playful, 1., wild, run, ms(0.2 * 840.)).unwrap();
+        assert!((peak - 1.05).abs() < 1e-4, "{peak}");
+        // ...then rings back through 1 on pop-wild (down to about 0.985) and settles.
+        let least = (168..1008)
+            .map(|t| release_scale(playful, 1., wild, run, ms(t as f32)).unwrap_or(1.))
+            .fold(f32::MAX, f32::min);
+        assert!(least < 0.99 && least > 0.984, "{least}");
+        assert_eq!(release_scale(playful, 1., wild, run, ms(1.2 * 840. + 1.)), None);
+        // Expressive overshoots half as far; tactile and calm have no release.
+        let pop = SpringSpec::default_for(SpringName::Pop);
+        let expressive = MotionSpec::default_for(MotionLevel::Expressive);
+        let peak = release_scale(expressive, 1., pop, ms(460.), ms(92.)).unwrap();
+        assert!((peak - 1.02).abs() < 1e-4, "{peak}");
+        for level in [MotionLevel::Calm, MotionLevel::Tactile] {
+            let spec = MotionSpec::default_for(level);
+            assert_eq!(release_scale(spec, 1., pop, ms(460.), ms(92.)), None);
+        }
+    }
+
+    #[test]
+    fn flourishes_follow_the_web_keyframes() {
+        use crate::{SpringName, SpringSpec};
+        // Wiggle: +6° at 22%, −6° at 52%, a third back at 78%, at rest at both ends.
+        assert_eq!(wiggle_frame(0., 6.), (0., 1., 1.));
+        let (rotate, width, height) = wiggle_frame(0.22, 6.);
+        assert!((rotate - 6.).abs() < 1e-4 && (width - 1.06).abs() < 1e-4 && (height - 0.94).abs() < 1e-4);
+        assert!((wiggle_frame(0.52, 6.).0 + 6.).abs() < 1e-4);
+        let (rotate, width, height) = wiggle_frame(1., 6.);
+        assert!(rotate.abs() < 1e-4 && (width - 1.).abs() < 1e-4 && (height - 1.).abs() < 1e-4);
+        // No amount, no wiggle.
+        assert_eq!(wiggle_frame(0.22, 0.), (0., 1., 1.));
+        // Blink: dims to 1 − depth at 35% and brightens back.
+        assert!((blink_opacity(0.35, 0.6) - 0.4).abs() < 1e-4);
+        assert_eq!(blink_opacity(0., 0.6), 1.);
+        assert!((blink_opacity(1., 0.6) - 1.).abs() < 1e-4);
+        // Jump: up to 1 + the amount at a sixth, then pop-wild rings it back (to about 0.95).
+        let wild = SpringSpec::default_for(SpringName::PopWild);
+        assert!((jump_scale(1. / 6., 0.16, wild) - 1.16).abs() < 1e-4);
+        let least = (17..100).map(|t| jump_scale(t as f32 / 100., 0.16, wild)).fold(f32::MAX, f32::min);
+        assert!(least < 0.96 && least > 0.95, "{least}");
+        assert!((jump_scale(1., 0.16, wild) - 1.).abs() < 0.005 * 0.16 + 1e-5);
     }
 
     #[test]
     fn springs_settle_with_the_web_tokens() {
         use crate::{SpringName, SpringSpec};
-        let names = [SpringName::Snappy, SpringName::Bouncy, SpringName::Springy, SpringName::Gentle];
         // `--reddb-spring-*-duration` in packages/tokens/dist/tokens.css.
-        assert_eq!(names.map(|n| SpringSpec::default_for(n).settle_ms), [320, 540, 780, 570]);
+        assert_eq!(SpringName::ALL.map(|n| SpringSpec::default_for(n).settle_ms), [360, 440, 590, 570, 290, 460, 840]);
         let bouncy = SpringSpec::default_for(SpringName::Bouncy);
-        assert!((0..54).any(|ms| bouncy.position(ms as f32 / 100.) > 1.));
-        assert!((bouncy.position(0.54) - 1.).abs() <= 0.005);
+        assert!((0..44).any(|ms| bouncy.position(ms as f32 / 100.) > 1.));
+        assert!((bouncy.position(0.44) - 1.).abs() <= 0.005);
+        // The travel springs overshoot only a little: about 1.5%, 3.8% and 7.3%.
+        let top = |name| (0..100).map(|ms| SpringSpec::default_for(name).position(ms as f32 / 100.)).fold(0., f32::max);
+        assert!(top(SpringName::Springy) < 1.08);
         // Each level that moves is springier than the one before it.
         let peak = |name| (0..100).map(|ms| SpringSpec::default_for(name).position(ms as f32 / 100.)).fold(0., f32::max);
         assert!(peak(SpringName::Snappy) < peak(SpringName::Bouncy));
@@ -1754,8 +2524,8 @@ mod tests {
     fn a_tab_panel_enters_from_the_side_the_edge_moved_toward_and_settles() {
         use crate::{SpringName, SpringSpec};
         let ms = |ms: u64| Duration::from_millis(ms);
-        let snappy = Some((SpringSpec::default_for(SpringName::Snappy), ms(320)));
-        let springy = Some((SpringSpec::default_for(SpringName::Springy), ms(780)));
+        let snappy = Some((SpringSpec::default_for(SpringName::Snappy), ms(360)));
+        let springy = Some((SpringSpec::default_for(SpringName::Springy), ms(590)));
         // From the first tab (at 0) to the third (at 141): it starts 8px toward the third, at 0.6.
         let mut run = PanelRun::resting(0, Some(0.));
         assert_eq!(run.sample(0, Some(0.), ms(0), snappy, true), (0., 1., false));
@@ -1763,18 +2533,18 @@ mod tests {
         // Tactile settles flush: never past its place, never above full opacity, and at
         // rest (asking for no more frames) once the spring reaches its place.
         let mut last = TABS_PANEL_SHIFT;
-        for t in (10..320).step_by(10) {
+        for t in (10..360).step_by(10) {
             let (offset, opacity, moving) = run.sample(2, Some(141.), ms(t), snappy, true);
             assert!(offset >= 0. && offset <= last && opacity <= 1.);
             assert_eq!(moving, offset != 0.);
             last = offset;
         }
-        assert_eq!(run.sample(2, Some(141.), ms(320), snappy, true), (0., 1., false));
-        // Playful overshoots a little, past its place and back.
+        assert_eq!(run.sample(2, Some(141.), ms(360), snappy, true), (0., 1., false));
+        // Playful settles a little past its place (7% of the shift, about 0.58px) and back.
         let mut bouncy = PanelRun::resting(0, Some(0.));
         bouncy.sample(2, Some(141.), ms(0), springy, false);
-        let least = (0..780).step_by(10).map(|t| bouncy.sample(2, Some(141.), ms(t), springy, false).0).fold(f32::MAX, f32::min);
-        assert!(least < 0. && least > -2.);
+        let least = (0..590).step_by(10).map(|t| bouncy.sample(2, Some(141.), ms(t), springy, false).0).fold(f32::MAX, f32::min);
+        assert!(least < -0.5 && least > -0.65, "{least}");
         // Back the other way mid-slide: it starts from what is drawn, one shift back, never two.
         let mut quick = PanelRun::resting(0, Some(0.));
         quick.sample(2, Some(141.), ms(0), snappy, true);
@@ -1917,7 +2687,7 @@ mod tests {
         assert_eq!(keys, ["a", "b"]);
         // The origin rises in at once; "a" (as far as any cell) waits the last step unseen.
         assert_eq!(frames["a"].opacity, 0.);
-        let wait = (24. * 7. * a.motion_tempo()) as u64;
+        let wait = (30. * 7. * a.motion_tempo()) as u64;
         assert!(ripple.frames(&a, at(10 + wait - 2)).get("a").is_some_and(|frame| frame.opacity == 0.));
         assert!(ripple.frames(&a, at(10 + wait + 20)).get("a").is_some_and(|frame| frame.opacity > 0.));
         assert!(ripple.frames(&a, at(10 + 2000)).is_empty());
@@ -1928,6 +2698,20 @@ mod tests {
         calm.update(vec![("a", 0)], None, at(0));
         calm.update(vec![("a", 1)], None, at(10));
         assert!(calm.frames(&a.with_motion(MotionLevel::Calm), at(10)).is_empty());
+    }
+
+    #[test]
+    fn a_drag_past_its_limit_gives_less_and_less_up_to_the_reach_as_the_web() {
+        // The web's fixture (kits/base/test/rubber-band.test.ts).
+        assert_eq!(rubber_band(0., 32.), 0.);
+        assert_eq!(rubber_band(40., 0.), 0.);
+        for (over, reach, stretch) in [(10., 32., 4.6933), (100., 32., 20.2299), (-100., 16., -12.3944)] {
+            assert!((rubber_band(over, reach) - stretch).abs() < 1e-3, "{over} {reach}");
+        }
+        // It never reaches the reach, and gives less per pixel the further it goes.
+        assert!(rubber_band(1e6, 32.) < 32.);
+        assert!(rubber_band(20., 32.) - rubber_band(10., 32.) < rubber_band(10., 32.));
+        assert_eq!(RUBBER_BAND_REACH, [16., 32., 32., 32.]);
     }
 
     #[test]
@@ -1978,16 +2762,22 @@ mod tests {
         let tactile = appearance.with_motion(MotionLevel::Tactile);
         let (_, run) = tactile.settle().expect("tactile settles");
         let ms = |ms: f32| Duration::from_secs_f32(ms / 1000.);
-        let stagger = ms(24. * tactile.motion_tempo());
-        // Unseen and 4 × the 1px hover lift below its place until its step comes.
+        let stagger = ms(30. * tactile.motion_tempo());
+        // Unseen and the level's 4px rise below its place until its step comes.
         let waiting = arrival_frame(&tactile, 1, stagger / 2).expect("still arriving");
         assert_eq!((waiting.opacity, waiting.offset), (0., px(4.)));
         let rising = arrival_frame(&tactile, 1, stagger + run / 4).expect("still arriving");
         assert!(rising.opacity > 0. && rising.offset < px(4.));
         assert_eq!(arrival_frame(&tactile, 1, stagger + run), None);
-        // Playful travels farther, 4 × its 3px lift.
+        // Distances stay small: 4px at expressive, 6px at playful.
+        let expressive = appearance.with_motion(MotionLevel::Expressive);
+        assert_eq!(arrival_frame(&expressive, 0, Duration::ZERO).map(|frame| frame.offset), Some(px(4.)));
         let playful = appearance.with_motion(MotionLevel::Playful);
-        assert_eq!(arrival_frame(&playful, 0, Duration::ZERO).map(|frame| frame.offset), Some(px(12.)));
+        assert_eq!(arrival_frame(&playful, 0, Duration::ZERO).map(|frame| frame.offset), Some(px(6.)));
+        // The memory outlasts the slowest arrival: the longest travel spring
+        // and seven stagger steps at playful.
+        let slowest = 590 + 7 * MotionSpec::default_for(MotionLevel::Playful).stagger_ms;
+        assert!(Duration::from_millis(u64::from(slowest)) < ARRIVAL_MEMORY);
         // Calm is simply there.
         assert_eq!(arrival_frame(&appearance.with_motion(MotionLevel::Calm), 0, Duration::ZERO), None);
     }
@@ -2021,6 +2811,39 @@ mod tests {
         assert_eq!(receipt_frame(&calm, ms(total - 10.)), Some(1.));
         assert_eq!(receipt_frame(&calm, ms(total + 1.)), None);
         assert!(Duration::from_secs_f32(total / 1000.) < RECEIPT_MEMORY);
+    }
+
+    #[test]
+    fn a_filled_cell_pops_in_its_turn_and_a_refused_control_shakes_where_the_level_does() {
+        use crate::{Appearance, MotionLevel, Scheme};
+        use gpui_kit::{HeadlessAppContext, platform};
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, std::sync::Arc::new(crate::Assets));
+        let appearance = app.update(|cx| {
+            let appearance = Appearance::initialize(cx, Scheme::Light);
+            cx.set_reduce_motion(false);
+            appearance.for_app(cx)
+        });
+        let tactile = appearance.with_motion(MotionLevel::Tactile);
+        let (_, run) = tactile.pop().expect("tactile pops");
+        // The first cell is at its largest a sixth of the way in: 1 + 0.03 × 2.4.
+        let peak = filled_scale(&tactile, 0, run.mul_f32(0.2)).expect("popping");
+        assert!((peak - 1.072).abs() < 0.002, "{peak}");
+        // The third waits for two stagger steps at its own size.
+        let step = Duration::from_secs_f32(0.030 * tactile.motion_tempo());
+        assert_eq!(filled_scale(&tactile, 2, step), Some(1.));
+        assert!(filled_scale(&tactile, 2, step * 2 + run.mul_f32(0.2)).expect("popping") > 1.07);
+        assert_eq!(filled_scale(&tactile, 0, run.mul_f32(1.21)), None);
+        // Tactile refuses without a shake; playful shakes 5px each way.
+        assert_eq!(refused_offset(&tactile, Duration::ZERO), None);
+        let playful = appearance.with_motion(MotionLevel::Playful);
+        let (_, run) = playful.pop().expect("playful pops");
+        let left = refused_offset(&playful, run.mul_f32(0.2)).expect("shaking");
+        assert!((f32::from(left) + 5.).abs() < 0.05, "{left:?}");
+        assert_eq!(refused_offset(&playful, run), None);
+        let calm = appearance.with_motion(MotionLevel::Calm);
+        assert_eq!(filled_scale(&calm, 0, Duration::ZERO), None);
+        assert_eq!(refused_offset(&calm, Duration::ZERO), None);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Only the body of a collection follows its request state.
 use super::{
-    Button, ContentState, ContentStateKind, LoadingIndicator, LoadingIndicatorSize, Skeleton,
+    Button, ContentState, ContentStateKind, FieldSize, LoadingIndicator, LoadingIndicatorSize, Skeleton,
     SkeletonShape,
 };
 use crate::{Appearance, ControlSize};
@@ -53,6 +53,7 @@ pub struct CollectionFeedback {
     id: Option<ElementId>,
     state: CollectionState,
     loading_rows: usize,
+    size: FieldSize,
     loading_label: SharedString,
     refreshing_label: SharedString,
     retry_label: SharedString,
@@ -66,20 +67,12 @@ impl CollectionFeedback {
             id: Some(id.into()),
             state,
             loading_rows: 5,
+            size: FieldSize::default(),
             loading_label: "Loading".into(),
             refreshing_label: "Refreshing".into(),
             retry_label: "Retry".into(),
             on_retry: None,
             fill: false,
-        }
-    }
-
-    // Uncontrolled lists keep their original element hierarchy and do not
-    // introduce an identical parent ID for multiple lists on the same screen.
-    pub(crate) fn ready() -> Self {
-        Self {
-            id: None,
-            ..Self::new("collection", CollectionState::Ready)
         }
     }
 
@@ -92,6 +85,12 @@ impl CollectionFeedback {
     /// Uses the shared list skeleton limit of one to twenty rows.
     pub fn loading_rows(mut self, rows: usize) -> Self {
         self.loading_rows = rows.clamp(1, 20);
+        self
+    }
+
+    /// The size of the loading rows, those of a ListRow. `Md` by default.
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
         self
     }
 
@@ -172,13 +171,13 @@ impl CollectionFeedback {
         }
         match view.placeholder {
             Some(ContentStateKind::Loading) => {
-                body.children((0..self.loading_rows).map(|row| {
-                    Skeleton::new(a, ("loading-row", row)).shape(SkeletonShape::Rectangle)
-                }))
+                // The web's `shape="list"`; a list that fills a pane loads down to its end.
+                let rows = Skeleton::new(a, "loading-rows").shape(SkeletonShape::List).size(self.size);
+                body.child(if self.fill { rows.fill() } else { rows.rows(self.loading_rows) })
             }
-            Some(ContentStateKind::Empty) => body.child(
-                ContentState::new(a, "empty", ContentStateKind::Empty).empty_title(empty_title),
-            ),
+            Some(ContentStateKind::Empty) => {
+                body.child(super::EmptyState::new(a, "empty", empty_title))
+            }
             Some(ContentStateKind::Error(_)) => body,
             None | Some(ContentStateKind::Ready) => body.child(items),
         }

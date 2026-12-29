@@ -1,7 +1,6 @@
-use crate::{
-    Appearance,
-    specs::{field as field_spec, fieldset as fieldset_spec},
-};
+use super::field::{FieldLayout, FieldSize};
+use super::motion::{arriving, message_frames, shaken};
+use crate::{Appearance, specs::fieldset as fieldset_spec};
 use gpui_kit::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -11,12 +10,18 @@ use gpui_kit::{
 /// State a Fieldset supplies when building its controls.
 #[derive(Clone)]
 pub struct FieldsetContext {
+    appearance: Appearance,
     disabled: bool,
     has_error: bool,
     description: Option<SharedString>,
 }
 
 impl FieldsetContext {
+    /// The group's appearance, carrying the size a sized Fieldset gives its controls.
+    pub fn appearance(&self) -> &Appearance {
+        &self.appearance
+    }
+
     /// Passes the group-disabled state to a native control.
     pub fn disabled(&self) -> bool {
         self.disabled
@@ -44,6 +49,7 @@ pub struct Fieldset {
     help: Option<SharedString>,
     error: Option<SharedString>,
     disabled: bool,
+    size: Option<FieldSize>,
     controls: Option<Controls>,
 }
 
@@ -61,8 +67,18 @@ impl Fieldset {
             help: None,
             error: None,
             disabled: false,
+            size: None,
             controls: None,
         }
+    }
+
+    /// Size of the legend, the rhythm, the help and the error relative to Density. Defaults to
+    /// the enclosing group's. The controls take it too when they are built with
+    /// [`FieldsetContext::appearance`].
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.appearance = self.appearance.with_control_size(size.controls());
+        self.size = Some(size);
+        self
     }
 
     /// Shows supplemental help below the controls and includes it in the group description.
@@ -100,18 +116,28 @@ impl Fieldset {
 }
 
 impl RenderOnce for Fieldset {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let appearance = &self.appearance;
+        // A message that shows up after the first render comes out from under the controls.
+        let motion = appearance.for_app(cx);
+        let frames = message_frames(self.id.clone(), self.help.is_some(), self.error.is_some(), &motion, window, cx);
         let palette = appearance.palette();
-        // The Spec owns the legend's role and ink, the same as the web recipe;
-        // both sides space the group on its small layout rhythm.
-        let slots = fieldset_spec::resolve(fieldset_spec::Props {});
-        let gap = appearance.spatial().layout_gap_sm();
+        // The Spec owns the legend's role and ink and the group's rhythm at each size, the same
+        // as the web recipe.
+        let size = self
+            .size
+            .unwrap_or_else(|| FieldSize::under(appearance.control_size()));
+        let slots = slots(size);
+        let gap = slots
+            .root
+            .resolve_gap(appearance)
+            .unwrap_or_else(|| appearance.spatial().layout_gap_sm());
         let description = match (&self.help, &self.error) {
             (Some(help), Some(error)) => Some(format!("{help}\n{error}").into()),
             (help, error) => help.clone().or_else(|| error.clone()),
         };
         let context = FieldsetContext {
+            appearance: appearance.clone(),
             disabled: self.disabled,
             has_error: self.error.is_some(),
             description: description.clone(),
@@ -135,12 +161,14 @@ impl RenderOnce for Fieldset {
             .gap(gap)
             .children(
                 self.controls
-                    .map_or_else(Vec::new, |controls| controls(context)),
+                    .map_or_else(Vec::new, |controls| controls(context))
+                    .into_iter()
+                    .map(|control| shaken(control, frames.shake)),
             )
-            .children(self.help.map(|help| help_text(appearance, &self.id, help)))
+            .children(self.help.map(|help| arriving(help_text(appearance, &self.id, size, help), frames.help)))
             .children(
                 self.error
-                    .map(|error| error_text(appearance, &self.id, error)),
+                    .map(|error| arriving(error_text(appearance, &self.id, size, error), frames.error)),
             );
         div()
             .id(self.id)
@@ -155,14 +183,32 @@ impl RenderOnce for Fieldset {
     }
 }
 
-/// A group's help under its controls: Field's help slot (the label's size in
-/// the regular weight, in the hint's ink), as the web's `field().help()`.
-pub(crate) fn help_text(appearance: &Appearance, id: &ElementId, help: SharedString) -> AnyElement {
+/// The Fieldset Spec's parts at a size, which a RadioGroup's own legend reads too.
+pub(crate) fn slots(size: FieldSize) -> fieldset_spec::Slots {
+    fieldset_spec::resolve(fieldset_spec::Props {
+        size: match size {
+            FieldSize::Xs => fieldset_spec::Size::Xs,
+            FieldSize::Sm => fieldset_spec::Size::Sm,
+            FieldSize::Md => fieldset_spec::Size::Md,
+            FieldSize::Lg => fieldset_spec::Size::Lg,
+            FieldSize::Xl => fieldset_spec::Size::Xl,
+        },
+    })
+}
+
+/// A group's help under its controls: Field's help slot at the group's size, as the web's
+/// `field({ size }).help()`.
+pub(crate) fn help_text(
+    appearance: &Appearance,
+    id: &ElementId,
+    size: FieldSize,
+    help: SharedString,
+) -> AnyElement {
     feedback(
         appearance,
         id,
         "help",
-        &field_slots().help,
+        &size.slots(FieldLayout::Stacked).help,
         help,
         Role::Label,
     )
@@ -174,20 +220,17 @@ pub(crate) fn help_text(appearance: &Appearance, id: &ElementId, help: SharedStr
 pub(crate) fn error_text(
     appearance: &Appearance,
     id: &ElementId,
+    size: FieldSize,
     error: SharedString,
 ) -> AnyElement {
     feedback(
         appearance,
         id,
         "error",
-        &field_slots().error,
+        &size.slots(FieldLayout::Stacked).error,
         error,
         Role::Alert,
     )
-}
-
-fn field_slots() -> field_spec::Slots {
-    field_spec::resolve(field_spec::Props::default())
 }
 
 fn feedback(

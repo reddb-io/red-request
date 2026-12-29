@@ -16,6 +16,7 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
+ui-tests = ["desktop", "reddb-io-design-system-gpui/test-support"]
 desktop = ["dep:reddb-io-design-system-gpui", "dep:mimalloc"]
 
 [dependencies]

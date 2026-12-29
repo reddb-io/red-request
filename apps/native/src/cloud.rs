@@ -57,6 +57,17 @@ impl Environment {
     }
 }
 
+#[derive(Debug)]
+pub struct SessionExpired;
+
+impl std::fmt::Display for SessionExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RedDB Cloud sign-in expired. Sign in again.")
+    }
+}
+
+impl std::error::Error for SessionExpired {}
+
 #[derive(Clone)]
 pub struct Session {
     environment: Environment,
@@ -71,6 +82,8 @@ pub struct Database {
     org_id: String,
     #[serde(skip)]
     pub organization: String,
+    #[serde(default)]
+    pub region: Option<String>,
     status: String,
     public_hostname_ready: bool,
     connection_host: Option<String>,
@@ -78,10 +91,54 @@ pub struct Database {
 }
 
 #[derive(Deserialize)]
-struct Organization {
-    id: String,
-    name: String,
+pub struct Organization {
+    pub id: String,
+    pub name: String,
     role: Option<String>,
+    #[serde(skip)]
+    pub databases: Vec<Database>,
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.trim().is_empty() && !matches!(id, "." | "..")
+}
+
+impl Organization {
+    fn eligible(&self) -> bool {
+        valid_id(&self.id) && matches!(self.role.as_deref(), Some("owner" | "admin"))
+    }
+
+    pub fn creation_url(&self) -> Option<Url> {
+        if !self.eligible() {
+            return None;
+        }
+        let mut url = Url::parse("https://app.reddb.io").ok()?;
+        url.path_segments_mut()
+            .ok()?
+            .extend(["orgs", &self.id, "databases", "new"]);
+        Some(url)
+    }
+
+    fn set_databases(&mut self, mut choices: Vec<Database>, environment: Environment) {
+        choices.retain_mut(|db| {
+            if db.org_id != self.id
+                || !valid_id(&db.id)
+                || db.status != "ready"
+                || !db.public_hostname_ready
+                || db.connection_port == Some(0)
+                || !db
+                    .connection_host
+                    .as_deref()
+                    .is_some_and(|host| environment.accepts_database_host(host))
+            {
+                return false;
+            }
+            db.organization.clone_from(&self.name);
+            true
+        });
+        choices.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        self.databases = choices;
+    }
 }
 
 #[derive(Deserialize)]
@@ -264,7 +321,7 @@ impl Session {
         }
         let response = request.send().await.map_err(reqwest::Error::without_url)?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-            bail!("RedDB Cloud sign-in expired. Sign in again.");
+            bail!(SessionExpired);
         }
         ensure!(
             response.status().is_success(),
@@ -279,35 +336,26 @@ impl Session {
         Ok(envelope.data)
     }
 
-    pub async fn databases(&self) -> Result<Vec<Database>> {
-        let organizations: Vec<Organization> = self.api(&["orgs"], false).await?;
-        let mut databases = Vec::new();
-        for organization in organizations {
-            if !matches!(organization.role.as_deref(), Some("owner" | "admin")) {
-                continue;
-            }
-            let choices: Vec<Database> = self
+    pub async fn inventory(&self) -> Result<Vec<Organization>> {
+        let mut organizations: Vec<Organization> = self.api(&["orgs"], false).await?;
+        organizations.retain(Organization::eligible);
+        organizations.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        for organization in &mut organizations {
+            let choices = self
                 .api(&["orgs", &organization.id, "databases"], false)
                 .await?;
-            databases.extend(choices.into_iter().filter_map(|mut database| {
-                if database.org_id != organization.id
-                    || database.status != "ready"
-                    || !database.public_hostname_ready
-                    || !database
-                        .connection_host
-                        .as_deref()
-                        .is_some_and(|host| self.environment.accepts_database_host(host))
-                {
-                    return None;
-                }
-                database.organization.clone_from(&organization.name);
-                Some(database)
-            }));
+            organization.set_databases(choices, self.environment);
         }
-        databases.sort_by(|a, b| {
-            (&a.organization, &a.name, &a.id).cmp(&(&b.organization, &b.name, &b.id))
-        });
-        Ok(databases)
+        Ok(organizations)
+    }
+
+    pub async fn databases(&self) -> Result<Vec<Database>> {
+        Ok(self
+            .inventory()
+            .await?
+            .into_iter()
+            .flat_map(|org| org.databases)
+            .collect())
     }
 
     pub async fn database_connection(&self, database: &Database) -> Result<RedWireClient> {
@@ -365,5 +413,66 @@ mod tests {
         assert!(!prod.accepts_database_host("main.acme.dbs.example.com"));
         assert!(!prod.accepts_database_host("main.acme.dbs.reddb.io.invalid"));
         assert!(!prod.accepts_database_host("main.evil.acme.dbs.reddb.io"));
+    }
+
+    #[test]
+    fn creation_is_scoped_to_an_administered_organization_even_when_empty() {
+        let mut org: Organization = serde_json::from_value(serde_json::json!({
+            "id": "one/two?other", "name": "Studio", "role": "admin"
+        }))
+        .unwrap();
+        assert!(org.databases.is_empty());
+        assert_eq!(
+            org.creation_url().unwrap().as_str(),
+            "https://app.reddb.io/orgs/one%2Ftwo%3Fother/databases/new"
+        );
+        org.role = Some("member".into());
+        assert!(org.creation_url().is_none());
+        org.role = Some("owner".into());
+        for id in ["", " ", ".", ".."] {
+            org.id = id.into();
+            assert!(org.creation_url().is_none());
+        }
+    }
+
+    #[test]
+    fn inventory_keeps_only_ready_tls_databases_in_the_selected_organization() {
+        let mut org: Organization = serde_json::from_value(serde_json::json!({
+            "id": "a", "name": "Studio", "role": "owner"
+        }))
+        .unwrap();
+        let db: Database = serde_json::from_value(serde_json::json!({
+            "org_id": "a", "id": "db", "name": "Notes", "region": "Paris",
+            "status": "ready", "public_hostname_ready": true, "connection_host": "notes.studio.dbs.reddb.io"
+        })).unwrap();
+        org.set_databases(
+            vec![
+                Database {
+                    org_id: "b".into(),
+                    ..db.clone()
+                },
+                Database {
+                    status: "paused".into(),
+                    ..db.clone()
+                },
+                Database {
+                    public_hostname_ready: false,
+                    ..db.clone()
+                },
+                Database {
+                    connection_host: Some("example.org".into()),
+                    ..db.clone()
+                },
+                Database {
+                    connection_port: Some(0),
+                    ..db.clone()
+                },
+                db,
+            ],
+            Environment::Production,
+        );
+        assert_eq!(org.databases.len(), 1);
+        assert_eq!(org.databases[0].organization, "Studio");
+        assert_eq!(org.databases[0].region.as_deref(), Some("Paris"));
     }
 }

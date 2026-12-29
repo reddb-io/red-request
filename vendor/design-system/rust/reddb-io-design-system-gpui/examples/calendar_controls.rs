@@ -92,11 +92,10 @@ impl Render for Schedule {
                         "Escolher entrega",
                         "Data de entrega",
                     )
-                    .placeholder("Sem data")
                     .value(self.delivery)
                     .options(options())
-                    .on_change(cx.listener(|view, value: &Date, _, cx| {
-                        view.delivery = Some(*value);
+                    .on_change(cx.listener(|view, value: &Option<Date>, _, cx| {
+                        view.delivery = *value;
                         cx.notify();
                     })),
                 ),
@@ -178,7 +177,9 @@ mod tests {
         let mut app =
             HeadlessAppContext::with_asset_source(text, Arc::new(reddb_design_system_gpui::Assets));
         let (handle, view) = app.update(|cx| {
-            let appearance = Appearance::initialize(cx, Scheme::Light);
+            // Measure the settled colours, independent of the month's turn and the day's pop.
+            let appearance = Appearance::initialize(cx, Scheme::Light)
+                .with_motion(reddb_design_system_gpui::MotionLevel::Calm);
             open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -316,10 +317,11 @@ mod tests {
                         .unwrap();
                     agent.act(Action::Click(day.target), window, cx).unwrap();
                     assert_eq!(view.read(cx).delivery, Some(date(11, 21)));
-                    assert_eq!(
-                        window.find(control("delivery", "value")).value(),
-                        Some("2026-11-21")
-                    );
+                    // The picked date shows in the field's segments.
+                    for (part, text) in [("year", "2026"), ("month", "11"), ("day", "21")] {
+                        let segment = ElementId::from((ElementId::from("delivery"), "field"));
+                        assert_eq!(window.find((segment, part)).value(), Some(text), "{part}");
+                    }
                     assert_eq!(window.find(picker_trigger()).expanded(), Some(false));
                     assert_eq!(window.find(picker_trigger()).focused(), Some(true));
                 }

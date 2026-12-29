@@ -148,41 +148,22 @@ impl Render for DataTable10k {
 
 struct WorkspaceShellScene {
     appearance: Appearance,
-    rail: SidebarRail,
     items: Vec<SharedString>,
 }
 
 impl Render for WorkspaceShellScene {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let a = &self.appearance;
-        let rail_items: Vec<SidebarRailItem> = (0..12)
-            .map(|i| {
-                let icon = if i % 2 == 0 {
-                    IconName::Database.render(px(16.))
-                } else {
-                    IconName::Code.render(px(16.))
-                };
-                let mut item = SidebarRailItem::new(i, self.items[i].clone(), icon);
-                if i == 2 {
-                    item = item.badge(14, "14 alerts");
-                }
-                item
-            })
-            .collect();
-        let rail = self
-            .rail
-            .render(a, rail_items, Some(0), |_, _, _| {}, cx);
-        let panel = SidebarPanel::new(
-            "nav-panel",
-            "Databases",
-            div().child(a.text(TextRole::Body).child("50 items")),
-        )
-        .virtualized(true)
-        .header(a.text(TextRole::Heading).child("Databases"))
-        .footer_with(a, |fa| {
-            Button::new(fa, "new-db", "New DB").variant(ButtonVariant::Primary)
-        })
-        .render(a);
+        let rail_items = (0..12).map(|i| {
+            let item = SidebarRailItem::new(self.items[i].clone(), self.items[i].clone())
+                .icon(if i % 2 == 0 { IconName::Database } else { IconName::Code });
+            if i == 2 { item.badge(14).badge_label("14 alerts") } else { item }
+        });
+        let rail = SidebarRail::new(a, "bench-rail", "Primary", rail_items).current_id(self.items[0].clone());
+        let panel = SidebarPanel::new(a, "nav-panel", "Databases")
+            .virtualized(true)
+            .child(a.text(TextRole::Body).child("50 items"))
+            .footer_with(|a| Button::new(a, "new-db", "New DB").variant(ButtonVariant::Primary));
         let mut page = PageFrame::new(a, "Production Overview");
         for i in 0..12 {
             page = page.child(
@@ -330,7 +311,6 @@ fn main() {
 
     bench_scene("workspace_shell", 60, |a, _| WorkspaceShellScene {
         appearance: a,
-        rail: SidebarRail::new("bench-rail", "Primary", px(72.)),
         items: (0..12)
             .map(|i| SharedString::from(format!("Workspace {i}")))
             .collect(),

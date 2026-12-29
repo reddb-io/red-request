@@ -1,6 +1,9 @@
 //! Editorial elements share the typography of the surrounding document.
-use super::{Disclosure, Tone, feedback::colors};
-use crate::{Appearance, IconName, TextRole};
+use super::{Disclosure, DisclosureVariant, FieldSize, Tone, feedback::colors, motion, spec_sizes::field_step};
+use crate::{
+    Appearance, IconName, TextRole,
+    specs::{blockquote as blockquote_spec, callout as callout_spec, disclosure as disclosure_spec},
+};
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, HighlightStyle, IntoElement, ParentElement as _,
     RenderOnce, SharedString, Styled as _, StyledText, UnderlineStyle, Window,
@@ -127,6 +130,7 @@ pub struct Blockquote {
     attribution: Option<SharedString>,
     cite: Option<SharedString>,
     tone: Tone,
+    size: FieldSize,
 }
 
 impl Blockquote {
@@ -138,6 +142,7 @@ impl Blockquote {
             attribution: None,
             cite: None,
             tone: Tone::Neutral,
+            size: FieldSize::default(),
         }
     }
     pub fn attribution(mut self, credit: impl Into<SharedString>) -> Self {
@@ -153,6 +158,12 @@ impl Blockquote {
         self.tone = tone;
         self
     }
+    /// Sizes the words and the space around them, relative to Density. `Md` by default; `Xl` is a
+    /// pull quote.
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
+        self
+    }
 }
 
 impl RenderOnce for Blockquote {
@@ -165,28 +176,28 @@ impl RenderOnce for Blockquote {
         } else {
             colors(a, self.tone).foreground
         };
-        let inset = a.spatial().inset_md();
-        a.text(TextRole::Body)
-            .min_w_0()
-            .flex()
+        let slots = blockquote_spec::resolve(blockquote_spec::Props { size: field_step!(blockquote_spec, self.size) });
+        slots
+            .root
+            .apply(a.text(TextRole::Body), a)
             .flex_col()
-            .gap(a.spatial().gap_md())
             .id(self.id).test_support().role(Role::Group)
             .when_some(self.cite, |el, source| el.aria_description(source))
             .child(
-                div()
-                    .min_w_0()
+                slots
+                    .quote
+                    .apply_text(div(), a)
                     .border_s(px(2.), cx)
                     .border_color(edge.gpui())
-                    .ps(inset, cx)
-                    .text_color(palette.ink.gpui())
+                    .ps(slots.quote.resolve_padding_start(a), cx)
                     .child(self.content),
             )
             .when_some(self.attribution, |el, credit| {
                 el.child(
-                    a.text(TextRole::Caption)
-                        .ps(inset, cx)
-                        .text_color(palette.muted.gpui())
+                    slots
+                        .credit
+                        .apply_text(a.text(TextRole::Caption), a)
+                        .ps(slots.credit.resolve_padding_start(a), cx)
                         .child(credit),
                 )
             })
@@ -203,6 +214,7 @@ pub struct Callout {
     body: AnyElement,
     title: Option<SharedString>,
     tone: Tone,
+    size: FieldSize,
     icon: bool,
     filled: bool,
     rule: bool,
@@ -219,6 +231,7 @@ impl Callout {
             body: body.into_any_element(),
             title: None,
             tone: Tone::Neutral,
+            size: FieldSize::default(),
             icon: true,
             filled: true,
             rule: true,
@@ -233,6 +246,11 @@ impl Callout {
     }
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = tone;
+        self
+    }
+    /// Sizes the title, the content and the inset together, relative to Density. `Md` by default.
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
         self
     }
     pub fn icon(mut self, show: bool) -> Self {
@@ -284,10 +302,25 @@ impl RenderOnce for Callout {
 }
 
 impl Callout {
-    fn render_on_plane(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
+    fn render_on_plane(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let a = &self.appearance.for_app(cx);
         let s = a.spatial();
         let colors = colors(a, self.tone);
+        let slots = callout_spec::resolve(callout_spec::Props { size: field_step!(callout_spec, self.size) });
+        let role = slots.title.resolve_role(a).unwrap_or(TextRole::Body);
+        // The mark is a glyph of the title's size, centred on the title's line, or beside a
+        // collapsible title on its trigger. A note whose tone changes while it is read pops it.
+        let glyph = a.glyph_beside(role);
+        let line = if self.collapsible {
+            let header = disclosure_spec::Props {
+                size: field_step!(disclosure_spec, self.size),
+                variant: DisclosureVariant::Framed,
+            };
+            disclosure_spec::resolve(header).trigger.resolve_min_height(a).unwrap_or(s.control_height_sm())
+        } else {
+            a.text_line_height(role)
+        };
+        let pop = motion::changed_scale(a, ElementId::from((self.id.clone(), "mark")), self.tone as u64, window, cx);
         let (label, icon) = Self::label(self.tone);
         let title = self
             .title
@@ -301,7 +334,9 @@ impl Callout {
         };
         let content = if self.collapsible {
             Disclosure::new(a, self.id, title)
-                .plain(fg)
+                .size(self.size)
+                .variant(DisclosureVariant::Framed)
+                .plain(fg, role)
                 .when_some(self.open, |d, value| d.open(value))
                 .when_some(self.change, |d, change| {
                     d.on_open_change(move |v, w, cx| change(v, w, cx))
@@ -314,42 +349,29 @@ impl Callout {
                 .flex_col()
                 .min_w_0()
                 .gap(s.gap_sm())
-                .child(
-                    div()
-                        .text_color(fg)
-                        .font_weight(FontWeight::BOLD)
-                        .child(title),
-                )
+                .child(slots.title.apply_text(div(), a).text_color(fg).child(title))
                 .child(self.body)
                 .into_any_element()
         };
-        a.text(TextRole::Body)
-            .min_w_0()
+        slots
+            .root
+            .apply(a.text(TextRole::Body), a)
             .w_full()
-            .text_color(a.palette().ink.gpui())
-            .flex()
             .flex_row_dir(cx)
             .items_start()
-            .gap(s.gap_md())
-            .px(s.inset_md())
-            .py(s.inset_sm())
-            .rounded(a.radius())
+            .gap(slots.row.resolve_gap(a).unwrap_or(s.gap_md()))
             .when(self.filled, |el| el.bg(colors.surface.gpui()))
             .when(self.rule, |el| el.border_s(px(2.), cx).border_color(edge))
             .when(self.icon, |el| {
                 el.child(
-                    // The body's glyph, centred on the title's line; beside a
-                    // collapsible title, on its trigger.
                     div()
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .min_h(if self.collapsible {
-                            s.control_height_sm()
-                        } else {
-                            a.text_line_height(TextRole::Body)
-                        })
-                        .child(icon.render(px(a.body_glyph().size)).text_color(fg)),
+                        .justify_center()
+                        .w(glyph)
+                        .min_h(line)
+                        .child(icon.render(glyph * pop).flex_shrink_0().text_color(fg)),
                 )
             })
             .child(div().min_w_0().flex_1().child(content))

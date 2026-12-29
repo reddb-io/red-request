@@ -8,7 +8,7 @@
 
 use super::phone_countries::{PHONE_COUNTRIES, PhoneCountryRow};
 use super::phone_format::{PhoneReading, phone_caret, phone_digit_count, phone_reading, phone_separator_deletion};
-use super::{Combobox, Field, Input, InputVariant, SelectOption};
+use super::{Combobox, Field, Input, InputSize, InputVariant, SelectOption};
 use crate::Appearance;
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement as _, IntoElement,
@@ -255,6 +255,13 @@ impl PhoneInput {
             on_change: None,
             on_country_change: None,
         }
+    }
+
+    /// Size of the country and the number, `ThreeXs` to `TwoXl`, matching Input's; the label, the help and the error step
+    /// with it. A `ControlSize` converts; unset follows the region's control size.
+    pub fn size(mut self, size: impl Into<InputSize>) -> Self {
+        self.appearance = self.appearance.with_control_size(size.into().into());
+        self
     }
 
     /// The visible label stacked over the control, as the web's `label`.

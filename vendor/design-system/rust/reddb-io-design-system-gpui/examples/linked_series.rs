@@ -426,7 +426,7 @@ mod tests {
             w.render_frame(cx);
             assert_eq!(store.read(cx).snapshot().hover_x, Some(200.));
             assert_eq!(read(w, "errors"), "T+200 ms, Errors: 3");
-            w.within("regions").click(("slice-legend", 0usize), cx);
+            w.click((gpui::ElementId::from("regions"), "slice-0"), cx);
             w.render_frame(cx);
             assert_eq!(
                 store.read(cx).snapshot().selected_category.as_deref(),

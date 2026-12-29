@@ -130,6 +130,7 @@ impl WorkspaceTabs {
             WorkspaceTabsSize::Sm => s.control_height_xs(),
             WorkspaceTabsSize::Md => s.control_height_sm(),
             WorkspaceTabsSize::Lg => s.control_height_md(),
+            WorkspaceTabsSize::Xl => s.control_height_lg(),
         }
     }
 
@@ -432,11 +433,12 @@ mod tests {
         })
         .unwrap();
     }
-    const SIZES: [WorkspaceTabsSize; 4] = [
+    const SIZES: [WorkspaceTabsSize; 5] = [
         WorkspaceTabsSize::Xs,
         WorkspaceTabsSize::Sm,
         WorkspaceTabsSize::Md,
         WorkspaceTabsSize::Lg,
+        WorkspaceTabsSize::Xl,
     ];
 
     /// One closable "Draft" strip at each size, each on its own row height.
@@ -484,9 +486,9 @@ mod tests {
             let s = a.spatial();
             let tabs = window.find_all_by_label("Draft");
             let closes = window.find_all_by_label("Close Draft");
-            assert_eq!((tabs.len(), closes.len()), (4, 4));
-            let controls = [s.control_height_xs(), s.control_height_sm(), s.control_height_md(), s.control_height_lg()];
-            let close = [s.control_height_2xs(), s.control_height_xs(), s.control_height_sm(), s.control_height_md()];
+            assert_eq!((tabs.len(), closes.len()), (5, 5));
+            let controls = [s.control_height_xs(), s.control_height_sm(), s.control_height_md(), s.control_height_lg(), s.control_height_xl()];
+            let close = [s.control_height_2xs(), s.control_height_xs(), s.control_height_sm(), s.control_height_md(), s.control_height_lg()];
             let mut rows = Vec::new();
             for (index, size) in SIZES.iter().enumerate() {
                 let row = WorkspaceTabs::new("probe", "Documents").size(*size).row_height(&a);

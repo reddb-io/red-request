@@ -1,10 +1,10 @@
-use super::{Link, link::Navigate};
-use crate::{Appearance, IconName, TextRole, TypeRole as _};
+use super::{FieldSize, Link, link::Navigate, spec_sizes::field_step};
+use crate::{Appearance, IconName, specs::steps as spec};
 use gpui_kit::{
-    App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, Window, base::LogicalStyledExt as _, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _,
 };
 use std::rc::Rc;
 
@@ -69,6 +69,7 @@ pub struct Steps {
     id: ElementId,
     label: SharedString,
     items: Vec<StepItem>,
+    size: FieldSize,
     state_labels: StepLabels,
     navigate: Option<Navigate>,
 }
@@ -86,9 +87,17 @@ impl Steps {
             id: id.into(),
             label: label.into(),
             items: items.into_iter().collect(),
+            size: FieldSize::default(),
             state_labels: StepLabels::default(),
             navigate: None,
         }
+    }
+
+    /// The size of the markers, the text and the space between them, relative to Density.
+    /// Defaults to `Md`.
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
+        self
     }
 
     /// Receives a non-current step's destination when its link is activated.
@@ -108,19 +117,22 @@ impl Steps {
 }
 
 impl RenderOnce for Steps {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let appearance = &self.appearance;
-        let colors = appearance.system.tokens.measure_colors(appearance.scheme());
-        let (marker_size, _) = appearance
-            .system
-            .tokens
-            .content_control_heights(appearance.density());
-        let gap = px(appearance
-            .system
-            .tokens
-            .choice_spacing(appearance.density())
-            .gap);
-        let palette = appearance.palette();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let appearance = &self.appearance.for_app(cx);
+        // The Spec's trail, markers and text, as on the web at each size.
+        let slots = spec::resolve(spec::Props { size: field_step!(spec, self.size) });
+        let marker_size = slots.marker.resolve_box(appearance).unwrap_or_default();
+        let check_size = slots.check.resolve_box(appearance).unwrap_or_default();
+        let gap = slots.content.resolve_gap(appearance).unwrap_or_default();
+        // A step finished after it was drawn pops its marker, as a checked box does.
+        let pops: Vec<f32> = self
+            .items
+            .iter()
+            .map(|item| {
+                let id = ElementId::from((self.id.clone(), format!("done-{}", item.id)));
+                super::motion::check_scale(appearance, id, item.state == StepState::Complete, window, cx)
+            })
+            .collect();
         let labels = self.state_labels;
         let navigate = self.navigate;
         let rows = self.items.into_iter().enumerate().map(|(index, item)| {
@@ -130,18 +142,14 @@ impl RenderOnce for Steps {
                 StepState::Upcoming => &labels.upcoming,
             };
             let name = format!("{}, {}", item.label, status);
-            let marker = div()
-                .size(marker_size)
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .border_1()
-                .border_color(colors.muted_surface.gpui())
-                .type_role(appearance, appearance.label_role())
+            let pop = pops[index];
+            let marker = slots
+                .marker
+                .apply(div(), appearance)
+                .size(marker_size * pop)
+                .m(-marker_size * ((pop - 1.) / 2.))
                 .child(if item.state == StepState::Complete {
-                    IconName::check(px(appearance.caption_glyph().size)).into_any_element()
+                    IconName::check(check_size * pop).into_any_element()
                 } else {
                     (index + 1).to_string().into_any_element()
                 });
@@ -161,14 +169,18 @@ impl RenderOnce for Steps {
                         .child(
                             div()
                                 .min_w_0()
-                                .when(item.state == StepState::Current, |label| {
-                                    label.font_weight(FontWeight::MEDIUM)
+                                .map(|label| {
+                                    if item.state == StepState::Current {
+                                        slots.current.apply_text(label, appearance)
+                                    } else {
+                                        label
+                                    }
                                 })
                                 .child(item.label),
                         )
                         .when(item.state == StepState::Complete, |label| {
                             label
-                                .child(div().text_color(palette.muted.gpui()).child(status.clone()))
+                                .child(slots.status.apply_text(div(), appearance).child(status.clone()))
                         }),
                 );
             if let (false, Some(href), Some(navigate)) =
@@ -201,7 +213,9 @@ impl RenderOnce for Steps {
                     .into_any_element()
             }
         });
-        div()
+        slots
+            .root
+            .apply_text(div(), appearance)
             .id(self.id)
             .test_support()
             .role(Role::Navigation)
@@ -209,8 +223,6 @@ impl RenderOnce for Steps {
             .w_full()
             .min_w_0()
             .font_family(appearance.sans_family())
-            .text_color(palette.ink.gpui())
-            .type_role(appearance, TextRole::Body)
             .child(
                 div()
                     .id("step-list")
@@ -218,7 +230,7 @@ impl RenderOnce for Steps {
                     .flex()
                     .flex_col()
                     .items_start()
-                    .gap(appearance.spatial().gap_md())
+                    .gap(slots.list.resolve_gap(appearance).unwrap_or_default())
                     .children(rows),
             )
     }

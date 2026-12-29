@@ -1,5 +1,6 @@
-use super::{Tone, feedback};
-use crate::{Appearance, SeriesRole, TextRole, specs::heading, specs::text};
+use super::{FieldSize, Tone, feedback, spec_sizes::field_step};
+use crate::specs::{heading, label as label_spec, section_heading as section_heading_spec, text};
+use crate::{Appearance, SeriesRole, TextRole};
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
     Refineable as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
@@ -36,6 +37,7 @@ pub struct Heading {
     level: u8,
     role: Option<TextRole>,
     muted: bool,
+    tight: bool,
 }
 
 impl Heading {
@@ -47,7 +49,14 @@ impl Heading {
             level: 2,
             role: None,
             muted: false,
+            tight: false,
         }
+    }
+
+    /// Sets its lines close, as the web's `leading-tight`.
+    pub(crate) fn tight(mut self) -> Self {
+        self.tight = true;
+        self
     }
 
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
@@ -92,12 +101,15 @@ impl RenderOnce for Heading {
                 };
                 heading::resolve(heading::Props { role: visual })
                     .root
-                    .apply(a.text(role), a)
+                    .apply_text(a.text(role), a)
             }
             _ => a.text(role).text_color(a.palette().ink.gpui()),
         };
         if self.muted {
             el = el.text_color(a.palette().muted.gpui());
+        }
+        if self.tight {
+            el = el.line_height(Appearance::whole_line(a.text_size(role), a.tight_line_height()));
         }
         let el = el.font_family(a.text_family(role)).child(self.text);
         if let Some(id) = self.id {
@@ -264,7 +276,7 @@ impl RenderOnce for Text {
         let mut el = if let Some(role) = role {
             text::resolve(text::Props { ink, role })
                 .root
-                .apply(div(), a)
+                .apply_text(div(), a)
         } else {
             let palette = a.palette();
             a.text(self.role).text_color(match ink {
@@ -320,6 +332,7 @@ impl RenderOnce for Eyebrow {
 pub struct Label {
     appearance: Appearance,
     text: SharedString,
+    size: FieldSize,
     required: bool,
     disabled: bool,
 }
@@ -329,9 +342,16 @@ impl Label {
         Self {
             appearance: appearance.clone(),
             text: text.into(),
+            size: FieldSize::Md,
             required: false,
             disabled: false,
         }
+    }
+
+    /// The size of the text, a Field's label's at each size, relative to Density. Defaults to `Md`.
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
+        self
     }
 
     pub fn required(mut self, required: bool) -> Self {
@@ -348,9 +368,9 @@ impl Label {
 impl RenderOnce for Label {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        // The Spec owns the label role (its size, line, weight and tracking) and
-        // the foreground ink, as the web's `text-label text-foreground`.
-        let slots = crate::specs::label::resolve(crate::specs::label::Props {});
+        // The Spec owns each size's type role (its size, line, weight and tracking) and
+        // the foreground ink, as the web's `text-label text-foreground` at `md`.
+        let slots = label_spec::resolve(label_spec::Props { size: field_step!(label_spec, self.size) });
         let label = if self.required {
             format!("{} *", self.text)
         } else {
@@ -452,20 +472,34 @@ impl RenderOnce for Prose {
 
 /// 65ch of the body role, as CSS measures `ch`: the advance of `0` in the body face.
 pub(crate) fn prose_measure(a: &Appearance, window: &Window) -> gpui_kit::Pixels {
-    let size = a.text_size(TextRole::Body);
+    characters(a, TextRole::Body, 65., window)
+}
+
+/// So many `ch` of a role's own face and size: 65 are the web's `max-w-prose` on its text.
+pub(crate) fn characters(a: &Appearance, role: TextRole, count: f32, window: &Window) -> gpui_kit::Pixels {
+    let size = a.text_size(role);
     let font = gpui_kit::Font {
-        weight: a.text_weight(TextRole::Body).unwrap_or_default(),
-        ..gpui_kit::font(a.text_family(TextRole::Body))
+        weight: a.text_weight(role).unwrap_or_default(),
+        ..gpui_kit::font(a.text_family(role))
     };
     let text = window.text_system();
     let id = text.resolve_font(&font);
     text.advance(id, size, '0')
-        .map_or(Measure::Prose.max_width().unwrap_or(px(624.)), |advance| {
-            advance.width * 65.
-        })
+        .map_or(px(624. / 65. * count), |advance| advance.width * count)
 }
 
-/// Section header band pairing optional eyebrow, title, description, and trailing actions.
+/// The sizes of a [`SectionHeading`], relative to Density, then the Theme's `Display` role. A
+/// [`FieldSize`] converts.
+pub type SectionHeadingSize = section_heading_spec::Size;
+
+impl From<FieldSize> for SectionHeadingSize {
+    fn from(size: FieldSize) -> Self {
+        field_step!(section_heading_spec, size)
+    }
+}
+
+/// A section's title with a line about it and its actions, over a rule. Its outline level and
+/// its size are separate choices.
 #[derive(IntoElement)]
 pub struct SectionHeading {
     appearance: Appearance,
@@ -473,6 +507,11 @@ pub struct SectionHeading {
     title: SharedString,
     eyebrow: Option<SharedString>,
     description: Option<SharedString>,
+    leading: Option<AnyElement>,
+    level: u8,
+    size: SectionHeadingSize,
+    rule: bool,
+    close: bool,
     actions: crate::Children,
 }
 
@@ -484,12 +523,38 @@ impl SectionHeading {
             title: title.into(),
             eyebrow: None,
             description: None,
+            leading: None,
+            level: 2,
+            size: SectionHeadingSize::Md,
+            rule: true,
+            close: false,
             actions: crate::Children::new(),
         }
     }
 
+    /// Names the heading, whose title is then `(id, "title")` for assistive technology. A title
+    /// that changes under the same id comes in as a new row does.
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = Some(id.into());
+        self
+    }
+
+    /// The title's level in the outline, 1 to 6; its size stays the section's.
+    pub fn level(mut self, level: u8) -> Self {
+        self.level = level.clamp(1, 6);
+        self
+    }
+
+    /// The size of the title, the line about it and the space between them, relative to Density,
+    /// or the Theme's `Display` role. Defaults to `Md`.
+    pub fn size(mut self, size: impl Into<SectionHeadingSize>) -> Self {
+        self.size = size.into();
+        self
+    }
+
+    /// Draws the line under the heading and keeps its space. It does by default.
+    pub fn rule(mut self, rule: bool) -> Self {
+        self.rule = rule;
         self
     }
 
@@ -503,53 +568,87 @@ impl SectionHeading {
         self
     }
 
+    /// Stands before the words and says nothing to assistive technology.
+    pub fn leading(mut self, leading: impl IntoElement) -> Self {
+        self.leading = Some(leading.into_any_element());
+        self
+    }
+
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
+        self
+    }
+
+    /// The heading's controls, at the end of its line.
+    pub fn actions<E: IntoElement>(mut self, actions: impl IntoIterator<Item = E>) -> Self {
+        self.actions.extend(actions.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+
+    /// Sets the actions level with the top of the title, as a card's heading does.
+    pub(crate) fn close(mut self) -> Self {
+        self.close = true;
         self
     }
 }
 
 impl RenderOnce for SectionHeading {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let mut copy = div().min_w_0().flex_1().flex().flex_col().gap(s.gap_sm());
-        if let Some(eyebrow) = self.eyebrow {
-            copy = copy.child(Eyebrow::new(a, eyebrow));
-        }
-        copy = copy.child(Heading::new(a, self.title).role(TextRole::Heading));
-        if let Some(desc) = self.description {
-            copy = copy.child(Text::new(a, desc).muted(true));
-        }
-
-        let mut row = div()
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let a = &self.appearance.for_app(cx);
+        // The Spec's roles and space at this size, the same as the web's.
+        let slots = section_heading_spec::resolve(section_heading_spec::Props {
+            size: self.size,
+            rule: match self.rule {
+                true => section_heading_spec::Rule::True,
+                false => section_heading_spec::Rule::False,
+            },
+        });
+        let role = slots.title.resolve_role(a).unwrap_or(TextRole::Heading);
+        let arrival = self.id.clone().and_then(|id| {
+            super::motion::text_arrival(ElementId::from((id, "title-in")), &self.title, a, window, cx)
+        });
+        let title = slots.title.apply_text(a.text(role), a).font_family(a.text_family(role)).child(self.title);
+        let title = title.when_some(arrival, |title, frame| title.relative().top(frame.offset).opacity(frame.opacity));
+        let title = match self.id.clone() {
+            Some(id) => title
+                .id((id, "title"))
+                .test_support()
+                .role(Role::Heading)
+                .aria_level(self.level as usize)
+                .into_any_element(),
+            None => title.into_any_element(),
+        };
+        let line = slots.description.resolve_role(a).unwrap_or(TextRole::Body);
+        let description = self.description.map(|text| {
+            slots.description.apply_text(a.text(line), a).max_w(characters(a, line, 65., window)).child(text)
+        });
+        let words = slots
+            .text
+            .apply(div(), a)
+            .flex_1()
+            .min_w_0()
+            .children(self.eyebrow.map(|eyebrow| Eyebrow::new(a, eyebrow)))
+            .child(title)
+            .children(description);
+        let words = match self.leading {
+            Some(leading) => {
+                let leading = slots.leading.apply(div(), a).child(leading);
+                slots.group.apply(div(), a).flex_1().child(leading).child(words)
+            }
+            None => words,
+        };
+        let actions = self.actions;
+        let row = slots
+            .root
+            .apply(div(), a)
             .w_full()
             .min_w_0()
-            .flex()
-            .flex_wrap()
-            .items_end()
-            .justify_between()
-            .gap(s.gap_md())
-            .pb(s.gap_md())
-            .border_b_1()
-            .border_color(a.palette().border.gpui())
-            .child(copy);
-
-        if !self.actions.is_empty() {
-            row = row.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(s.gap_sm())
-                    .children(self.actions),
-            );
-        }
-
-        if let Some(id) = self.id {
-            row.id(id).test_support().into_any_element()
-        } else {
-            row.into_any_element()
+            .when(self.close, |row| row.items_start())
+            .child(words)
+            .when(!actions.is_empty(), |row| row.child(slots.actions.apply(div(), a).children(actions)));
+        match self.id {
+            Some(id) => row.id(id).test_support().into_any_element(),
+            None => row.into_any_element(),
         }
     }
 }
@@ -566,7 +665,11 @@ mod tests {
         let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
         app.update(|cx| {
             let a = Appearance::initialize(cx, crate::Scheme::Light);
-            for direction in [crate::ThemeDirection::Application, crate::ThemeDirection::Marketing] {
+            for direction in [
+                crate::ThemeDirection::Application,
+                crate::ThemeDirection::Marketing,
+                crate::ThemeDirection::Article,
+            ] {
                 a.set_theme(direction, cx).unwrap();
                 for scheme in [crate::Scheme::Light, crate::Scheme::Dark] {
                     a.set_scheme(scheme, cx);

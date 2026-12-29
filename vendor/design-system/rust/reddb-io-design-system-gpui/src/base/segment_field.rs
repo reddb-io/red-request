@@ -5,12 +5,12 @@
 //! reported once every segment makes a possible one, and as empty while none does.
 
 use super::{Button, ButtonVariant, Field, Input, InputVariant};
-use crate::{Appearance, ControlSize};
+use crate::Appearance;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, Window,
     component::input::{InputEvent, InputState, MoveDown, MoveLeft, MoveRight, MoveUp},
-    div,
+    div, relative,
 };
 use std::rc::Rc;
 
@@ -111,7 +111,9 @@ impl SegmentKind {
     /// The web's `possibleDate` and `possibleTime`: the canonical value the segments
     /// make, or `None` while they make no possible one.
     pub(crate) fn possible(self, draft: &[String]) -> Option<String> {
-        let full = draft.iter().zip(self.segments()).all(|(text, segment)| text.len() == segment.len());
+        let segments = self.segments();
+        let full = draft.len() == segments.len()
+            && draft.iter().zip(segments).all(|(text, segment)| text.len() == segment.len());
         if !full {
             return None;
         }
@@ -303,11 +305,15 @@ impl SegmentField {
             (state.inputs.clone(), state.pm())
         };
         let segments = kind.segments();
-        let cell = s.control_height_md();
+        // Under `sm` the text no longer shrinks with the height, so the widths stay the `sm`
+        // ones, with room for four digits.
+        let (cell, height) = (s.control_height_sm(), a.control_height(None));
+        let (cell, year) = if height > cell { (height, height * 1.5) } else { (cell, cell * 1.75) };
         let mut row = div().flex().flex_row().items_center().gap(s.gap_sm());
         for (index, (segment, input)) in segments.iter().copied().zip(&inputs).enumerate() {
             if index > 0 {
-                row = row.child(div().text_color(a.palette().ink.gpui()).child(kind.separator()));
+                // Its own line never raises the row over the segments.
+                row = row.child(div().line_height(relative(1.)).text_color(a.palette().ink.gpui()).child(kind.separator()));
             }
             let name = match &self.label {
                 Some(label) => format!("{label}, {}", segment.name()),
@@ -351,7 +357,7 @@ impl SegmentField {
                             .variant(InputVariant::Outline)
                             .invalid(self.error.is_some())
                             .disabled(self.disabled)
-                            .segment(if segment == Segment::Year { cell * 1.5 } else { cell }),
+                            .segment(if segment == Segment::Year { year } else { cell }),
                     ),
             );
         }
@@ -365,7 +371,6 @@ impl SegmentField {
                         None => word.to_string(),
                     })
                     .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
                     .disabled(self.disabled)
                     .on_click(move |_, window, cx| toggle.update(cx, |state, cx| state.toggle_period(window, cx))),
             );
@@ -425,6 +430,9 @@ mod tests {
         assert_eq!(SegmentKind::Date.possible(&draft(&["2023", "02", "29"])), None);
         assert_eq!(SegmentKind::Date.possible(&draft(&["0000", "01", "01"])), None);
         assert_eq!(SegmentKind::Date.possible(&draft(&["2024", "2", "01"])), None);
+        // A value the caller clears has no segments at all.
+        assert_eq!(SegmentKind::Date.draft(""), draft(&["", "", ""]));
+        assert_eq!(SegmentKind::Time { twelve: false }.draft(""), draft(&["", ""]));
         let time = SegmentKind::Time { twelve: false };
         assert_eq!(time.possible(&draft(&["09", "30"])).as_deref(), Some("09:30"));
         assert_eq!(time.possible(&draft(&["9", "30"])), None);

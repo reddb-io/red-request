@@ -4,7 +4,7 @@ use gpui::{
     App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
-    transparent_black,
+    px, transparent_black,
 };
 use gpui_kit as gpui;
 
@@ -46,7 +46,7 @@ pub(crate) fn colors(appearance: &Appearance, tone: Tone) -> FeedbackColors {
     }
 }
 
-/// An Alert's size, relative to Density: `Xs`, `Sm`, `Md` (default) or `Lg`.
+/// An Alert's size, relative to Density: `Xs`, `Sm`, `Md` (default), `Lg` or `Xl`.
 /// The shared Spec owns each size's inset and type role.
 pub type AlertSize = alert_spec::Size;
 
@@ -59,6 +59,8 @@ pub struct Alert {
     title: Option<SharedString>,
     tone: Tone,
     size: AlertSize,
+    action: Option<gpui::AnyElement>,
+    inline: bool,
 }
 
 impl Alert {
@@ -75,7 +77,21 @@ impl Alert {
             title: None,
             tone: Tone::Neutral,
             size: AlertSize::Md,
+            action: None,
+            inline: false,
         }
+    }
+
+    /// A control under the message, such as a retry.
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.action = Some(action.into_any_element());
+        self
+    }
+
+    /// Sets the control after the message, on its line while both fit.
+    pub(crate) fn inline(mut self) -> Self {
+        self.inline = true;
+        self
     }
 
     /// Sets the size: the inset and type role, each relative to Density.
@@ -139,7 +155,16 @@ impl Alert {
                 root.aria_description(self.message.clone())
                     .child(div().font_weight(FontWeight::MEDIUM).child(title))
             })
-            .child(self.message)
+            .map(|root| {
+                let action = self.action.map(|action| div().flex().flex_none().child(action));
+                if self.inline {
+                    // A space apart, as text sets them.
+                    let line = div().flex().flex_wrap().items_center().gap_x(px(4.)).gap_y(appearance.spatial().gap_sm());
+                    root.child(line.child(div().min_w_0().child(self.message)).children(action))
+                } else {
+                    root.child(self.message).children(action)
+                }
+            })
     }
 }
 
@@ -174,6 +199,49 @@ pub(crate) fn readable(hue: gpui::Hsla, ink: gpui::Hsla, ground: gpui::Hsla) -> 
         .unwrap_or(ink)
 }
 
+/// The ground, the ink and the edge of a tone at one emphasis, as the web Badge and Pill draw it.
+pub(crate) fn toned(appearance: &Appearance, tone: Tone, variant: BadgeVariant) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla) {
+    let palette = appearance.palette();
+    let colors = colors(appearance, tone);
+    let (ink, clear) = (colors.foreground.gpui(), transparent_black());
+    match variant {
+        BadgeVariant::Tinted => (colors.surface.gpui(), ink, clear),
+        BadgeVariant::Filled => {
+            let on_fill = match (&palette.feedback, tone) {
+                (Some(feedback), Tone::Info | Tone::Success | Tone::Warning | Tone::Danger) => feedback.on_fill,
+                _ => palette.canvas,
+            };
+            (ink, on_fill.gpui(), clear)
+        }
+        BadgeVariant::Outline => (clear, ink, colors.border.gpui()),
+        // The quiet fill every `Neutral` badge shares, whatever its tone.
+        BadgeVariant::Neutral => (self::colors(appearance, Tone::Neutral).surface.gpui(), ink, clear),
+        BadgeVariant::Text => (clear, ink, clear),
+    }
+}
+
+/// Grows a chip's box to `scale` around its label. GPUI cannot scale a subtree, so the box takes
+/// the same outset on every side, its padding what a negative margin gives back: the label and
+/// the row around the chip stay where they are.
+pub(crate) fn swelled(chip: super::parts::Block, slot: &crate::specs::SpecSlot, appearance: &Appearance, scale: f32) -> super::parts::Block {
+    let fixed = slot.resolve_height(appearance);
+    let height = fixed.or_else(|| slot.resolve_min_height(appearance)).unwrap_or(px(20.));
+    let out = height * ((scale - 1.) / 2.);
+    chip.px((slot.resolve_padding_x(appearance) + out).max(px(0.)))
+        .py((slot.resolve_padding_y(appearance) + out).max(px(0.)))
+        .mx(-out)
+        .my(-out)
+        .when_some(fixed, |chip, height| chip.h(height + out * 2.))
+}
+
+/// What a chip says, as the key its jump answers.
+pub(crate) fn label_key(label: &SharedString) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    label.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The emphasis of a Badge, independent of its semantic tone.
 #[derive(Clone, Copy, Default)]
 pub enum BadgeVariant {
@@ -206,6 +274,8 @@ pub struct Badge {
     size: BadgeSize,
     series: Option<SeriesRole>,
     mono: bool,
+    round: Option<gpui_kit::Pixels>,
+    said: Option<SharedString>,
 }
 
 impl Badge {
@@ -224,7 +294,21 @@ impl Badge {
             size: BadgeSize::TwoXs,
             series: None,
             mono: false,
+            round: None,
+            said: None,
         }
+    }
+
+    /// What assistive technology hears in place of the label, such as a count in full.
+    pub(crate) fn announced(mut self, said: impl Into<SharedString>) -> Self {
+        self.said = Some(said.into());
+        self
+    }
+
+    /// A count beside a glyph: a disc `side` across that widens only for longer text.
+    pub(crate) fn round(mut self, side: gpui_kit::Pixels) -> Self {
+        self.round = Some(side);
+        self
     }
 
     /// Sets the size, `ThreeXs` to `TwoXl`, each the matching control height; `TwoXs`
@@ -261,7 +345,17 @@ impl Badge {
 }
 
 impl RenderOnce for Badge {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Flourish: a label that changed after the Badge was drawn pops its
+        // box at expressive and playful, as the web's `jump`; the label itself
+        // stays put. Under reduced motion the level is calm and nothing jumps.
+        let jump = super::motion::jump(
+            &self.appearance.for_app(cx),
+            ElementId::from((self.id.clone(), "badge")),
+            label_key(&self.label),
+            window,
+            cx,
+        );
         let appearance = &self.appearance;
         let palette = appearance.palette();
         // Quiet by default at Tiny in the Application Theme: a toned or series
@@ -280,8 +374,6 @@ impl RenderOnce for Badge {
             && matches!(self.size, BadgeSize::ThreeXs | BadgeSize::TwoXs | BadgeSize::Xs);
         // The quiet fill every `Neutral` badge shares, whatever its tone.
         let muted = colors(appearance, Tone::Neutral).surface.gpui();
-        let colors = colors(appearance, self.tone);
-        let foreground = colors.foreground.gpui();
         let transparent = transparent_black();
         let (surface, ink, border) = match (self.series, variant) {
             (Some(series), variant) => {
@@ -310,21 +402,7 @@ impl RenderOnce for Badge {
                     BadgeVariant::Text => (transparent, series_text(canvas), transparent),
                 }
             }
-            (None, BadgeVariant::Tinted) => (colors.surface.gpui(), foreground, transparent),
-            (None, BadgeVariant::Filled) => {
-                let on_fill = if matches!(self.tone, Tone::Neutral) {
-                    palette.canvas
-                } else {
-                    palette
-                        .feedback
-                        .as_ref()
-                        .map_or(palette.canvas, |feedback| feedback.on_fill)
-                };
-                (foreground, on_fill.gpui(), transparent)
-            }
-            (None, BadgeVariant::Outline) => (transparent, foreground, colors.border.gpui()),
-            (None, BadgeVariant::Neutral) => (muted, foreground, transparent),
-            (None, BadgeVariant::Text) => (transparent, foreground, transparent),
+            (None, variant) => toned(appearance, self.tone, variant),
         };
         // The Spec owns the row, the edge, the radius, the type role and every
         // size's height and inline padding, the same as the web recipe.
@@ -348,7 +426,7 @@ impl RenderOnce for Badge {
             .id(self.id)
             .test_support()
             .role(Role::Label)
-            .aria_label(self.label.clone())
+            .aria_label(self.said.unwrap_or_else(|| self.label.clone()))
             .flex_none()
             // A tag is a pill, as the web's `tag`.
             .when(tag, |badge| badge.rounded_full())
@@ -360,6 +438,10 @@ impl RenderOnce for Badge {
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap();
         let badge = if tag { badge.type_role_tight(appearance, TextRole::Tag) } else { badge };
+        let badge = badge.when_some(jump, |badge, scale| swelled(badge, &slots.root, appearance, scale));
+        let badge = badge.when_some(self.round, |badge, side| {
+            badge.h(side).min_h(side).min_w(side).p_0().justify_center().rounded_full().font_features(crate::tabular_figures())
+        });
         badge.child(self.label)
     }
 }

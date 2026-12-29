@@ -6,7 +6,10 @@ mod response_view;
 use red_request_native::model::{BodyKind, HttpField, path_parameters};
 use reddb_design_system_gpui::{
     Appearance, ButtonStyle, ControlSize, IconName as DsIcon, TextRole,
-    app::{ListRow, ListRowVariant, SidebarPanel, SidebarRailItem, SplitView},
+    app::{
+        ListRow, ListRowVariant, SidebarPanel, SidebarRail, SidebarRailIndicator, SidebarRailItem,
+        SplitView,
+    },
     base::{
         Badge, Button as DsButton, ButtonVariant, EmptyState, EmptyStateSize, Eyebrow, IconButton,
         Input as DsInput, InputGroup, Navbar, SelectEmphasis, TabItem, Tabs, TabsSize, TabsVariant,
@@ -31,7 +34,7 @@ const ADD_ICON: &str = "reddb/icons/plus.svg";
 const DELETE_ICON: &str = "reddb/icons/trash.svg";
 
 use super::{
-    Desktop, Environment, Page, Request, SaveRequest, SendRequest,
+    Desktop, Page, Request, SaveRequest, SendRequest,
     editor::{AuthMode, FieldList, RequestEditor, RequestTab},
 };
 use crate::tones::{Tones, method_series};
@@ -156,55 +159,51 @@ impl Desktop {
     }
 
     fn primary_rail(&self, cx: &mut Context<Self>) -> AnyElement {
-        const HOME: usize = 0;
-        const REQUESTS: usize = 1;
-        const SETTINGS: usize = 2;
-        const ACCOUNT: usize = 3;
-        const PROJECT: usize = 4;
         let selected = match self.page {
-            Page::Home => HOME,
-            Page::Requests => REQUESTS,
-            Page::Variables => SETTINGS,
-            Page::Cloud => ACCOUNT,
+            Page::Home => "home",
+            Page::Requests => "requests",
+            Page::Variables => "settings",
+            Page::Cloud => "account",
         };
         let account = if self.cloud_connection.is_some() {
             "Cloud sync"
         } else {
             "Sign in to RedDB Cloud"
         };
-        let owner = cx.entity().downgrade();
-        self.rail.render_between(
+        let owner = cx.weak_entity();
+        SidebarRail::new(
             &self.skin,
-            None,
-            vec![
-                SidebarRailItem::new(HOME, "Home", Icon::from(IconName::LayoutDashboard)),
-                SidebarRailItem::new(REQUESTS, "Requests", Icon::from(DsIcon::Send)),
+            "areas",
+            "Red Request areas",
+            [
+                SidebarRailItem::new("home", "Home").icon(IconName::LayoutDashboard),
+                SidebarRailItem::new("requests", "Requests").icon(DsIcon::Send),
             ],
-            vec![
-                SidebarRailItem::new(PROJECT, "Switch project", Icon::from(IconName::FolderOpen))
-                    .disabled(self.cloud_task.is_some()),
-                SidebarRailItem::new(SETTINGS, "Project settings", Icon::from(IconName::Settings)),
-                SidebarRailItem::new(
-                    ACCOUNT,
-                    account,
-                    Icon::default().path("icons/circle-user.svg"),
-                ),
-            ],
-            Some(selected),
-            move |id, window, cx| {
-                let _ = owner.update(cx, |app, cx| {
-                    app.page = match id {
-                        HOME => Page::Home,
-                        REQUESTS => Page::Requests,
-                        SETTINGS => Page::Variables,
-                        ACCOUNT => Page::Cloud,
-                        _ => return app.choose_project(window, cx),
-                    };
-                    cx.notify();
-                });
-            },
-            cx,
         )
+        .indicator(SidebarRailIndicator::Tint)
+        .footer_items([
+            SidebarRailItem::new("project", "Switch project")
+                .icon(IconName::FolderOpen)
+                .disabled(self.cloud_task.is_some()),
+            SidebarRailItem::new("settings", "Project settings").icon(IconName::Settings),
+            SidebarRailItem::new("account", account)
+                .icon(Icon::default().path("icons/circle-user.svg")),
+        ])
+        .current_id(selected)
+        .on_select(move |id, window, cx| {
+            let _ = owner.update(cx, |app, cx| {
+                app.page = match id.as_ref() {
+                    "home" => Page::Home,
+                    "requests" => Page::Requests,
+                    "settings" => Page::Variables,
+                    "account" => Page::Cloud,
+                    "project" => return app.choose_project(window, cx),
+                    _ => return,
+                };
+                cx.notify();
+            });
+        })
+        .into_any_element()
     }
 
     /// An HTTP method tag: the DS xs Badge in the method's series colour.
@@ -392,14 +391,15 @@ impl Desktop {
         }
         // The DS heading: the project title over the Collections eyebrow, with
         // the commands as its trailing actions.
-        let panel = SidebarPanel::new("request-list", self.project_name(), list)
+        let panel = SidebarPanel::new(a, "request-list", self.project_name())
+            .child(list)
             .eyebrow("Collections")
             .actions(actions);
         match create {
             Some(create) => panel.controls(create),
             None => panel,
         }
-        .render(a)
+        .into_any_element()
     }
 
     fn request_row(
@@ -1221,94 +1221,44 @@ impl Desktop {
                     .child(format!("{label} sync")),
             )
             .child(self.hint("Keep this workspace in sync with a RedDB database you choose."));
-        if let Some(connection) = &self.cloud_connection {
-            if let Some(target) = &connection.target {
-                panel = panel.child(self.skin.text(TextRole::Heading).child(format!("{} / {}", target.organization, target.name)))
-                    .child(self.skin.text(TextRole::Caption).child("Use the same passphrase on your other devices. RedDB Cloud stores an encrypted copy of this workspace."))
-                    .child(self.product_field("sync-passphrase", &self.passphrase, "Sync passphrase").disabled(busy))
-                    .child(div().flex().gap(px(t.sp.gap_lg))
-                        .child(DsButton::new(&self.skin, "sync", "Sync now").variant(ButtonVariant::Primary).disabled(busy)
-                            .on_click(cx.listener(|app, _, window, cx| app.sync_cloud(window, cx))))
-                        .child(DsButton::new(&self.skin, "change-database", "Change database").variant(ButtonVariant::Secondary).disabled(busy)
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                if let Some(connection) = &mut app.cloud_connection {
-                                    connection.target = None;
-                                    connection.key = None;
-                                }
-                                app.passphrase.update(cx, |field, cx| field.set_value("", window, cx));
-                                app.cloud_status = "Choose a database for this workspace.".into();
-                                cx.notify();
-                            }))));
-            } else {
-                let mut databases = div()
-                    .id("sync-databases")
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.sp.gap_lg))
-                    .min_h_0()
-                    .overflow_y_scroll();
-                for database in &connection.databases {
-                    let database = database.clone();
-                    databases = databases.child(
-                        self.dense_row(SharedString::from(format!("db-{}", database.id)), false)
-                            .child(
-                                DsIcon::Database
-                                    .render(px(t.sp.icon_size_md))
-                                    .text_color(t.muted),
-                            )
-                            .child(
-                                div().flex_1().min_w_0().truncate().child(format!(
-                                    "{} / {}",
-                                    database.organization, database.name
-                                )),
-                            )
-                            .when(!busy, |row| {
-                                row.on_click(cx.listener(move |app, _, _, cx| {
-                                    if let Some(connection) = &mut app.cloud_connection {
-                                        connection.target = Some(database.clone());
-                                    }
-                                    app.cloud_status.clear();
-                                    cx.notify();
-                                }))
-                            }),
-                    );
-                }
-                panel = panel.child(databases);
-            }
+        if let Some(target) = self.cloud_target() {
+            let sync = DsButton::new(&self.skin, "sync", "Sync now")
+                .variant(ButtonVariant::Primary)
+                .disabled(busy)
+                .on_click(cx.listener(|app, _, window, cx| app.sync_cloud(window, cx)));
+            let change = DsButton::new(&self.skin, "change-database", "Change database")
+                .variant(ButtonVariant::Secondary)
+                .disabled(busy)
+                .on_click(cx.listener(|app, _, window, cx| app.change_database(window, cx)));
+            let title = format!("{} / {}", target.organization, target.name);
+            let prompt = "Use the same passphrase on your other devices. RedDB Cloud stores an encrypted copy of this workspace.";
+            panel = panel
+                .child(self.skin.text(TextRole::Heading).child(title))
+                .child(self.skin.text(TextRole::Caption).child(prompt))
+                .child(
+                    self.product_field("sync-passphrase", &self.passphrase, "Sync passphrase")
+                        .disabled(busy),
+                )
+                .child(div().flex().gap(px(t.sp.gap_lg)).child(sync).child(change));
+        } else {
+            panel = panel.child(self.cloud_picker.clone());
+        }
+        if self.cloud_connection.is_some() {
             panel = panel.child(
                 DsButton::new(&self.skin, "sign-out", "Disconnect")
                     .variant(ButtonVariant::Secondary)
-                    .disabled(busy)
+                    .disabled(self.workspace_is_syncing())
+                    .on_click(cx.listener(|app, _, window, cx| app.disconnect_cloud(window, cx))),
+            );
+        } else if busy {
+            panel = panel.child(
+                DsButton::new(&self.skin, "cancel-sign-in", "Cancel sign-in")
+                    .variant(ButtonVariant::Secondary)
                     .on_click(cx.listener(|app, _, window, cx| {
-                        app.cloud_connection = None;
-                        app.passphrase
-                            .update(cx, |field, cx| field.set_value("", window, cx));
-                        app.cloud_status = "Disconnected".into();
-                        cx.notify();
+                        app.disconnect_cloud(window, cx);
+                        app.cloud_status = "Sign-in canceled".into();
                     })),
             );
-        } else {
-            panel = panel.child(
-                div().flex().child(
-                    DsButton::new(&self.skin, "sign-in", "Sign in to RedDB Cloud")
-                        .variant(ButtonVariant::Primary)
-                        .disabled(busy)
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.launch_login(Environment::Production, window, cx)
-                        })),
-                ),
-            );
-            if busy {
-                panel = panel.child(
-                    DsButton::new(&self.skin, "cancel-sign-in", "Cancel sign-in")
-                        .variant(ButtonVariant::Secondary)
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.cloud_task = None;
-                            app.cloud_status = "Sign-in canceled".into();
-                            cx.notify();
-                        })),
-                );
-            }
         }
         if !self.cloud_status.is_empty() {
             panel = panel.child(self.quiet(self.cloud_status.clone()));
@@ -1336,7 +1286,7 @@ impl Render for Desktop {
         let syncing = self.workspace_is_syncing();
         let content = match self.page {
             Page::Home => self.home_page(cx).into_any_element(),
-            Page::Requests if self.store.is_none() => {
+            Page::Requests | Page::Cloud if self.store.is_none() => {
                 self.local_database_error(cx).into_any_element()
             }
             Page::Requests => self.requests_page(window, cx, syncing).into_any_element(),
@@ -1344,7 +1294,7 @@ impl Render for Desktop {
                 .variables_page(cx, syncing || self.store.is_none())
                 .into_any_element(),
             Page::Cloud => self
-                .cloud_page(cx, self.cloud_task.is_some() || self.store.is_none())
+                .cloud_page(cx, self.cloud_task.is_some())
                 .into_any_element(),
         };
         self.skin

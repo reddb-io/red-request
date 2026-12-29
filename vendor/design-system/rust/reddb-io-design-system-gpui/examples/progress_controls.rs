@@ -43,7 +43,7 @@ impl Render for Transfer {
                     ),
             )
             .child(
-                Progress::new(&appearance, "pending", "Aguardando conexão", Some(f32::NAN))
+                Progress::new(&appearance, "pending", "Aguardando conexão", Some(f64::NAN))
                     .summary(true),
             )
     }

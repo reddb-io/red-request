@@ -1,4 +1,4 @@
-use super::{IconSize, Tone, content::icon_box, feedback};
+use super::{IconSize, Tone, a11y_state::A11yStateExt as _, content::icon_box, feedback};
 use crate::{Appearance, ControlSize, IconName, TextRole, TypeRole as _};
 use gpui_kit::{
     App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -131,6 +131,12 @@ pub(crate) fn resolve_button_colors(
     }
 }
 
+/// A dimmed fill shows its edge twice, once in the fill and once over it: an edge of the fill's
+/// own colour goes, so the whole face dims as one, as the web's `opacity` does.
+fn plain_edge(edge: Hsla, fill: Hsla, dimmed: bool) -> Hsla {
+    if dimmed && edge == fill { transparent_black() } else { edge }
+}
+
 /// First-class canonical Base Button matching Web `kits/base/src/button.variants.ts` 1:1.
 /// Rendered natively on GPUI `div()` with zero `KitButton` wrapper overhead, inheriting
 /// `ControlSize` from `Appearance` and Density spatial roles directly.
@@ -150,6 +156,12 @@ pub struct Button {
     accessible_label: Option<SharedString>,
     icon: Option<Icon>,
     expanded: Option<bool>,
+    pressed: Option<bool>,
+    holding: bool,
+    still: bool,
+    strong: bool,
+    word: Option<super::motion::ArrivalFrame>,
+    contents: Vec<gpui_kit::AnyElement>,
     focus: Option<gpui_kit::FocusHandle>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     style: StyleRefinement,
@@ -184,6 +196,12 @@ impl Button {
             accessible_label: None,
             icon: None,
             expanded: None,
+            pressed: None,
+            holding: false,
+            still: false,
+            strong: false,
+            word: None,
+            contents: Vec::new(),
             focus: None,
             on_click: None,
             style: StyleRefinement::default(),
@@ -208,7 +226,7 @@ impl Button {
     }
 
     /// Finished state, matching Web `<Button done>`: the spinner or icon becomes
-    /// a check that pops in on the motion level's settle spring. Change the
+    /// a check that pops in on the motion level's pop spring. Change the
     /// label too (`Copied`, `Saved`) and clear it after a moment. Ignored while loading.
     pub fn done(mut self, done: bool) -> Self {
         self.done = done;
@@ -256,7 +274,21 @@ impl Button {
         self
     }
 
-    /// Focuses through `handle`, so the owner can return focus to the Button.
+    /// As [`Self::expanded`], for a Button that opens a menu: a quiet one keeps a fill while
+    /// its menu is open.
+    pub(crate) fn holds_menu(mut self, open: bool) -> Self {
+        self.holding = open;
+        self.expanded(open)
+    }
+
+    /// Keeps the fill of an open or active control when it is quiet, without announcing it.
+    pub(crate) fn held(mut self, held: bool) -> Self {
+        self.holding = held;
+        self
+    }
+
+    /// Focuses through `handle`, so the owner can return focus to the Button. The handle itself
+    /// says whether Tab stops here.
     pub(crate) fn managed_focus(mut self, handle: &gpui_kit::FocusHandle) -> Self {
         self.focus = Some(handle.clone());
         self
@@ -275,6 +307,50 @@ impl Button {
         self.on_click = Some(Rc::new(handler));
         self
     }
+}
+
+impl Button {
+    /// `aria-pressed`: a command that also shows whether what it names is selected.
+    pub(crate) fn pressed(mut self, pressed: bool) -> Self {
+        self.pressed = Some(pressed);
+        self
+    }
+
+    /// A name in a bar gives under the press but does not rise under the pointer.
+    pub(crate) fn still(mut self) -> Self {
+        self.still = true;
+        self
+    }
+
+    /// Its words rest in the ink they take under the pointer, where they are what is read: a
+    /// quiet Button in a list of actions.
+    pub(crate) fn strong(mut self) -> Self {
+        self.strong = true;
+        self
+    }
+
+    /// The visible word on its way in, for an action that has just become another in the same
+    /// place (Send, then Stop). The button keeps still.
+    pub(crate) fn word_arrival(mut self, word: Option<super::motion::ArrivalFrame>) -> Self {
+        self.word = word;
+        self
+    }
+
+    /// What it draws in place of its label, which stays its accessible name.
+    pub(crate) fn contents(mut self, parts: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.contents = parts.into_iter().map(IntoElement::into_any_element).collect();
+        self
+    }
+}
+
+/// A button's own focus. Automation reads it, and it stays while the action is busy or
+/// disabled, so Tab can still leave from there. `None` for a button that does nothing.
+fn held_focus(id: &ElementId, acts: bool, window: &mut Window, cx: &mut App) -> Option<gpui_kit::FocusHandle> {
+    let own = window
+        .use_keyed_state((id.clone(), "button-focus"), cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone();
+    (acts || own.is_focused(window)).then(|| own.tab_index(0).tab_stop(acts))
 }
 
 impl RenderOnce for Button {
@@ -304,9 +380,22 @@ impl RenderOnce for Button {
         let focus_color = a.workspace_colors().focus.gpui();
         let (bg, fg, border, hover_bg, hover_fg, hover_border) =
             resolve_button_colors(a, variant, self.tone, false);
+        let fg = if self.strong { hover_fg } else { fg };
+        let (bg, hover_bg) = if self.holding && matches!(variant, ButtonVariant::Soft | ButtonVariant::Ghost) {
+            let open = a.palette().selected.gpui();
+            (open, open)
+        } else {
+            (bg, hover_bg)
+        };
+        let border = plain_edge(border, bg, inactive);
+        let acts = !inactive && self.on_click.is_some();
+        let focus = self.focus.or_else(|| held_focus(&self.id, acts, window, cx));
 
+        // Disabled and busy reach assistive technology as the web's `disabled`
+        // and `aria-busy`: a loading Button is as inert as a disabled one.
         let mut el = div()
             .id(self.id.clone())
+            .a11y_state(inactive, self.loading)
             .test_support()
             .role(Role::Button)
             .aria_label(self.accessible_label.clone().unwrap_or_else(|| self.label.clone()))
@@ -341,12 +430,23 @@ impl RenderOnce for Button {
                 el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
             .when_some(self.expanded, |el, open| el.aria_expanded(open))
-            .when_some(self.focus, |el, focus| el.track_focus(&focus));
+            .when_some(self.pressed, |el, pressed| el.aria_toggled(if pressed { Toggled::True } else { Toggled::False }))
+            .when_some(focus, |el, focus| el.track_focus(&focus));
 
-        // The check settles in from 60% size, overshooting at expressive and
-        // playful; it starts at rest when the Button is first drawn done.
+        // The check pops in place from 60% size on the level's pop spring,
+        // overshooting at expressive and playful; it starts at rest when the
+        // Button is first drawn done.
         let done = self.done && !self.loading;
-        let settled = super::motion::settle_progress(self.id.clone(), done, false, a, window, cx);
+        let settled = super::motion::pop_progress(self.id.clone(), done, false, a, window, cx);
+        // Flourish: turned done after it was drawn, a Button (and so a copy
+        // confirmation) fires the spark burst at expressive and playful.
+        let burst = super::celebration::success_burst(
+            a,
+            ElementId::from((self.id.clone(), "burst")),
+            done,
+            window,
+            cx,
+        );
         let (target, motion) = super::motion::control_motion(el, self.id, a, inactive, window, cx);
         let hot = motion.hovered || motion.pressed;
         let face = div()
@@ -363,7 +463,7 @@ impl RenderOnce for Button {
         }
 
         // A text action changes only its ink: the label does not lift.
-        let lift = if quiet { px(0.) } else { motion.lift };
+        let lift = if quiet || self.still { px(0.) } else { motion.lift };
         let mut content = div().relative().top(-lift).flex().items_center().gap(px(glyph.gap));
         if self.loading {
             content = content.child(super::loading_indicator::spinner(a, px(glyph.size), fg));
@@ -383,7 +483,12 @@ impl RenderOnce for Button {
         }
 
         el.style().refine(&self.style);
-        el.child(content.child(self.label))
+        let content = match self.word {
+            _ if !self.contents.is_empty() => content.min_w_0().children(self.contents),
+            Some(word) => content.child(div().relative().top(word.offset).opacity(word.opacity).child(self.label)),
+            None => content.child(self.label),
+        };
+        el.child(content).children(burst)
     }
 }
 
@@ -399,10 +504,12 @@ pub struct IconButton {
     tooltip: Option<SharedString>,
     icon: Icon,
     glyph: Option<IconSize>,
+    glyph_arrival: Option<super::motion::ArrivalFrame>,
     variant: ButtonVariant,
     tone: Tone,
     size: Option<ControlSize>,
-    selected: bool,
+    selected: Option<bool>,
+    holding: bool,
     disabled: bool,
     loading: bool,
     badge: Option<usize>,
@@ -433,10 +540,12 @@ impl IconButton {
             tooltip: None,
             icon: icon.into(),
             glyph: None,
+            glyph_arrival: None,
             variant: ButtonVariant::Ghost,
             tone: Tone::Neutral,
             size: None,
-            selected: false,
+            selected: None,
+            holding: false,
             disabled: false,
             loading: false,
             badge: None,
@@ -463,8 +572,15 @@ impl IconButton {
         self
     }
 
+    /// Makes it a toggle that is on or off. Unset, it is announced as a plain action.
     pub fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
+        self.selected = Some(selected);
+        self
+    }
+
+    /// Keeps the fill of an open or active control, without announcing a toggle.
+    pub(crate) fn held(mut self, held: bool) -> Self {
+        self.holding = held;
         self
     }
 
@@ -472,6 +588,12 @@ impl IconButton {
     /// as the web's `<Icon size>` inside an icon-only Button.
     pub fn glyph_size(mut self, size: IconSize) -> Self {
         self.glyph = Some(size);
+        self
+    }
+
+    /// The glyph on its way in, for a control that has just become another in the same place.
+    pub(super) fn glyph_arrival(mut self, frame: Option<super::motion::ArrivalFrame>) -> Self {
+        self.glyph_arrival = frame;
         self
     }
 
@@ -522,6 +644,19 @@ impl IconButton {
     }
 }
 
+/// The glyph a button that shows only a glyph draws at each size, as the web's `TOOLBAR_GLYPHS`.
+pub(super) fn glyph_extent(a: &Appearance, size: ControlSize) -> gpui_kit::Pixels {
+    let s = a.spatial();
+    match size {
+        // Below `xs` the glyph is the caption's, so it fits the shorter face.
+        ControlSize::ThreeXs | ControlSize::TwoXs => px(a.caption_glyph().size),
+        ControlSize::Xs | ControlSize::Sm => s.icon_size_sm(),
+        ControlSize::Md => s.icon_size_md(),
+        ControlSize::Lg | ControlSize::Xl => s.icon_size_lg(),
+        ControlSize::TwoXl => s.icon_size_xl(),
+    }
+}
+
 impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance.for_app(cx);
@@ -531,31 +666,22 @@ impl RenderOnce for IconButton {
         let (left, right) = self.joined_radii.unwrap_or_else(|| (a.radius(), a.radius()));
         let glyph_size = match self.glyph {
             Some(size) => icon_box(a, size),
-            None => match self.size.unwrap_or(a.control_size()) {
-                // Below `xs` the glyph is the caption's, so it fits the shorter face.
-                ControlSize::ThreeXs | ControlSize::TwoXs => px(a.caption_glyph().size),
-                ControlSize::Xs | ControlSize::Sm => s.icon_size_sm(),
-                ControlSize::Md => s.icon_size_md(),
-                ControlSize::Lg | ControlSize::Xl => s.icon_size_lg(),
-                ControlSize::TwoXl => s.icon_size_xl(),
-            },
+            None => glyph_extent(a, self.size.unwrap_or(a.control_size())),
         };
         let inactive = self.disabled || self.loading;
         let focus_color = a.workspace_colors().focus.gpui();
         let tip = self.tooltip.unwrap_or_else(|| self.label.clone());
         let (bg, fg, border, hover_bg, hover_fg, hover_border) =
-            resolve_button_colors(a, self.variant, self.tone, self.selected);
+            resolve_button_colors(a, self.variant, self.tone, self.holding || self.selected == Some(true));
+        let border = plain_edge(border, bg, inactive);
 
         let mut el = div()
             .id(self.id.clone())
+            .a11y_state(inactive, self.loading)
             .test_support()
             .role(Role::Button)
             .aria_label(self.label)
-            .aria_toggled(if self.selected {
-                Toggled::True
-            } else {
-                Toggled::False
-            })
+            .when_some(self.selected, |el, on| el.aria_toggled(if on { Toggled::True } else { Toggled::False }))
             .relative()
             .flex()
             .flex_none()
@@ -576,6 +702,8 @@ impl RenderOnce for IconButton {
             })
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
 
+        let acts = !inactive && self.on_click.is_some();
+        let focus = self.managed_focus.or_else(|| held_focus(&self.id, acts, window, cx).map(|own| (own, acts)));
         let (target, motion) = super::motion::control_motion(el, self.id, a, inactive, window, cx);
         let hot = motion.hovered || motion.pressed;
         let face = div()
@@ -597,14 +725,22 @@ impl RenderOnce for IconButton {
         if let Some(open) = self.expanded {
             el = el.aria_expanded(open);
         }
-        if let Some((handle, stop)) = self.managed_focus {
-            el = el.track_focus(&handle).tab_stop(stop);
+        if let Some((handle, stop)) = focus {
+            // GPUI reads both from the handle, never from the element that tracks it.
+            el = el.track_focus(&handle.tab_index(0).tab_stop(stop));
         }
 
         if self.loading {
             el = el.child(super::loading_indicator::spinner(a, glyph_size, fg));
         } else {
-            el = el.child(div().relative().top(-motion.lift).child(self.icon.with_size(glyph_size * motion.scale)));
+            let arriving = self.glyph_arrival;
+            el = el.child(
+                div()
+                    .relative()
+                    .top(arriving.map_or(px(0.), |frame| frame.offset) - motion.lift)
+                    .when_some(arriving, |glyph, frame| glyph.opacity(frame.opacity))
+                    .child(self.icon.with_size(glyph_size * motion.scale)),
+            );
         }
 
         if let Some(count) = self.badge {
@@ -651,6 +787,48 @@ mod tests {
     struct Actions {
         appearance: Appearance,
         activations: Vec<&'static str>,
+    }
+
+    /// A Button and an IconButton that `busy` makes wait, before one that stays available.
+    struct Waiting(Appearance, std::rc::Rc<std::cell::Cell<bool>>);
+
+    impl Render for Waiting {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (a, busy) = (&self.0, self.1.get());
+            let glyph = || IconName::Play.render(a.spatial().icon_size_lg());
+            div()
+                .flex()
+                .child(Button::new(a, "save", "Save").loading(busy).on_click(|_, _, _| {}))
+                .child(IconButton::new(a, "play", "Play", glyph()).disabled(busy).on_click(|_, _, _| {}))
+                .child(Button::new(a, "next", "Next").on_click(|_, _, _| {}))
+        }
+    }
+
+    #[test]
+    fn an_action_that_waits_keeps_the_focus_and_tab_leaves_from_there() {
+        use super::super::status_size_tests::{headless, window};
+        for first in ["save", "play"] {
+            let mut app = headless();
+            let busy = std::rc::Rc::new(std::cell::Cell::new(false));
+            let shared = busy.clone();
+            let (handle, _) = window(&mut app, |a| Waiting(a, shared), Density::Compact, crate::MotionLevel::Tactile);
+            app.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.focus_next(cx);
+                if first == "play" {
+                    window.focus_next(cx);
+                }
+                busy.set(true);
+                window.refresh();
+                window.render_frame(cx);
+                assert_eq!(window.find(first).focused(), Some(true), "{first}");
+                window.focus_next(cx);
+                window.refresh();
+                window.render_frame(cx);
+                assert_eq!(window.find("next").focused(), Some(true), "from {first}");
+            })
+            .unwrap();
+        }
     }
 
     impl Render for Actions {
@@ -740,10 +918,16 @@ mod tests {
         });
         app.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
+            // A disabled or loading control reads as unavailable, as the web's
+            // `disabled`; an available one carries no flag.
+            assert_eq!(window.find("locked").disabled(), Some(true));
+            assert_eq!(window.find("busy").disabled(), Some(true));
+            assert_eq!(window.find("save").disabled(), None);
+            assert_eq!(window.find("play").disabled(), None);
             window.focus_next(cx);
             window.render_frame(cx);
-            // Tab stops use GPUI's implicit focus handles. Verify the actual key
-            // target by its callback, including the disabled and pending peers.
+            // Verify the actual key target by its callback, including the disabled
+            // and pending peers.
             let save = window.focused(cx).expect("Save must be focusable");
             window.press("enter", cx);
             assert_eq!(view.read(cx).activations, ["save"]);
@@ -751,6 +935,7 @@ mod tests {
             window.render_frame(cx);
             let play = window.focused(cx).expect("Play must be focusable");
             assert_ne!(save, play);
+            assert_eq!(window.find("play").focused(), Some(true));
             window.press("space", cx);
             assert_eq!(view.read(cx).activations, ["save", "play"]);
         })

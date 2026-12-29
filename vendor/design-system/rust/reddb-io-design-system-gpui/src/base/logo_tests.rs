@@ -1,6 +1,5 @@
 use crate::base::Logo;
 use crate::{Appearance, Density, Scheme};
-use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::{
     AppContext as _, Bounds, Context, HeadlessAppContext, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, TestSupportExt as _, Window, WindowBounds,

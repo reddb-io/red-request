@@ -54,7 +54,7 @@ impl Remote {
                     }
                     let rows = match result {
                         Ok(rows) => {
-                            *source.status.borrow_mut() = "No results".into();
+                            *source.status.borrow_mut() = super::EMPTY_TEXT.into();
                             rows
                         }
                         Err(message) => {
@@ -117,7 +117,7 @@ impl SearchSelect {
         cx: &mut App,
     ) -> Self {
         let appearance = Rc::new(RefCell::new(a.clone()));
-        let status = Rc::new(RefCell::new("No results".into()));
+        let status = Rc::new(RefCell::new(super::EMPTY_TEXT.into()));
         let native = cx.new(|cx| {
             let mut options = if let Some(provider) = provider {
                 Remote {
@@ -192,6 +192,7 @@ impl SearchSelect {
         let id = field.id.clone();
         let owner = self.native.downgrade();
         let status = self.status.clone();
+        let list = a.clone();
         let open_label = field.control_label();
         let focus = a.workspace_colors().focus.gpui();
         // As the web's: at least 20rem or the field, whichever is wider.
@@ -204,8 +205,8 @@ impl SearchSelect {
             .placeholder(placeholder)
             .search_placeholder(super::SEARCH_PLACEHOLDER)
             .menu_width(menu_width)
-            .menu_max_h(a.spatial().control_height_md() * 8.)
-            .with_size(super::popup_size(a.density()))
+            .menu_max_h(super::popup_max_height(&a))
+            .with_size(super::popup_size(&a))
             .h(height)
             .px(a.inset_for(None))
             .py_0()
@@ -215,7 +216,7 @@ impl SearchSelect {
             .font_family(a.sans_family())
             .type_role(&a, TextRole::Body)
             .text_color(a.palette().ink.gpui())
-            .empty(move |_, _| div().child(status.borrow().clone()))
+            .empty(move |_, _| super::empty_list(&list, status.borrow().clone()))
             .render_trigger(move |trigger, _, _| {
                 let chips = div()
                     .id("choices")

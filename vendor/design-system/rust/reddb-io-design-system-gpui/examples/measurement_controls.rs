@@ -228,6 +228,7 @@ mod tests {
                     assert_eq!(window.find("inline-meter").value(), Some("75%"));
                     let appearance = &view.read(cx).appearance;
                     let fill = appearance.palette().success.gpui();
+                    // The bar follows Density, as the web's.
                     let thickness = appearance.spatial().gap_md().as_f32() * window.scale_factor();
                     assert!(window.painted_quads().iter().any(|quad| {
                         quad.background.as_solid() == Some(fill)

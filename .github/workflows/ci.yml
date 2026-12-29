@@ -89,6 +89,7 @@ jobs:
           (Join-Path $destination 'bin') | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - run: cargo fmt --package red-request-native --check
       - run: cargo test --locked --no-default-features --lib --jobs 2
+      - run: cargo test --locked --features ui-tests --bin red-request --jobs 2
       - run: cargo build --locked --release --bin red-request --jobs 2
       - uses: actions/upload-artifact@v4
         with:

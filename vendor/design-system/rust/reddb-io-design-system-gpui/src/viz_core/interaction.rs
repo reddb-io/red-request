@@ -280,6 +280,9 @@ impl VizScaleMode {
 pub struct VizSyncState {
     #[serde(alias = "hover_x")]
     pub hover_x: Option<f64>,
+    /// The hovered sample's position, from a chart that knows no times. Set only while `hover_x` is not.
+    #[serde(default, alias = "hover_index")]
+    pub hover_index: Option<usize>,
     #[serde(alias = "brush_range")]
     pub brush_range: Option<(f64, f64)>,
     #[serde(alias = "focused_series")]
@@ -427,7 +430,9 @@ pub fn format_compact_number(value: f64, unit: CompactUnit) -> String {
         CompactUnit::Percent => format!("{}%", fixed(value, 1)),
         CompactUnit::DurationMs => {
             let abs = value.abs();
-            if abs < 1.0 {
+            if abs == 0.0 {
+                "0ms".to_owned()
+            } else if abs < 1.0 {
                 format!("{:.0}µs", whole(value * 1000.0))
             } else if abs < 1000.0 {
                 format!("{}ms", fixed(value, 1))
@@ -546,6 +551,7 @@ mod tests {
             (0.125, Number, "0.13"),
             (-0.125, Number, "-0.13"),
             (2.675, Number, "2.67"),
+            (0.0, DurationMs, "0ms"),
             (0.0005, DurationMs, "1µs"),
             (-0.0005, DurationMs, "0µs"),
             (1.25, DurationMs, "1.3ms"),

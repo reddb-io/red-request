@@ -248,12 +248,12 @@ impl RenderOnce for KeyValueTable {
         let slots = spec::resolve(props);
         // A field sits on the next control step under its row's own height, the
         // largest that stays under it at every Density, as the web's KEY_VALUE_FIELD_SIZES:
-        // row-xs holds an xs field, a table row md, control-xl lg and control-2xl xl.
+        // row-xs holds an xs field, a table row md, control-xl lg, and control-2xl and row-lg xl.
         let field_size = match size {
             KeyValueTableSize::Xs => InputSize::Xs,
             KeyValueTableSize::Sm => InputSize::Md,
             KeyValueTableSize::Md => InputSize::Lg,
-            KeyValueTableSize::Lg => InputSize::Xl,
+            KeyValueTableSize::Lg | KeyValueTableSize::Xl => InputSize::Xl,
         };
         // The headings keep the caption role whatever role the columns take.
         let heading = spec::resolve(spec::Props { mono: spec::Mono::False, mono_keys: spec::MonoKeys::False, ..props });

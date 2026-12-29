@@ -1,13 +1,14 @@
-use super::{Button, ButtonVariant, Date, DateRange, Field, Fieldset, ToggleGroup, ToggleOption, Tone, feedback, typography::Text};
+use super::{Button, ButtonVariant, Date, DateRange, FieldSize, Fieldset, typography::Text};
 use super::input_group::Join;
-use crate::{Appearance, ContainerStep, ControlSize, Density, IconName, Scheme, TextRole, TypeRole as _, specs::SpecSlot, specs::input as input_spec, specs::textarea as textarea_spec};
+use super::motion::{arriving, message_frames, text_arrival};
+use super::spec_sizes::field_step as size_step;
+use crate::{Appearance, ContainerStep, ControlSize, TextRole, TypeRole as _, specs::SpecSlot, specs::input as input_spec, specs::secret_value as secret_spec, specs::textarea as textarea_spec};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, InteractiveElement as _,
+    AnyElement, App, ClickEvent, ElementId, Entity, InteractiveElement as _,
     IntoElement, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled, TestSupportExt as _, Window, base::ElementExt as _,
+    Styled, TestSupportExt as _, Window, base::{ElementExt as _, NumberInput},
     component::{
-        Disableable as _, Icon, Sizable as _, Size,
-        button::{Button as ActionButton, ButtonVariants as _},
+        Icon, Sizable as _, Size,
         input::{Input as KitInput, InputEvent, InputState, Textarea as KitTextarea, TextareaState},
     },
     div, prelude::FluentBuilder as _, px, transparent_black,
@@ -40,6 +41,22 @@ impl From<ControlSize> for InputSize {
 }
 
 /// The control height a field size resolves to at the appearance's Density.
+/// The group step of a field that names its own size.
+impl From<InputSize> for ControlSize {
+    fn from(size: InputSize) -> Self {
+        match size {
+            InputSize::ThreeXs => Self::ThreeXs,
+            InputSize::TwoXs => Self::TwoXs,
+            InputSize::Xs => Self::Xs,
+            InputSize::Sm => Self::Sm,
+            InputSize::Md => Self::Md,
+            InputSize::Lg => Self::Lg,
+            InputSize::Xl => Self::Xl,
+            InputSize::TwoXl => Self::TwoXl,
+        }
+    }
+}
+
 pub(crate) fn field_height(a: &Appearance, size: InputSize) -> gpui_kit::Pixels {
     let s = a.spatial();
     match size {
@@ -54,6 +71,43 @@ pub(crate) fn field_height(a: &Appearance, size: InputSize) -> gpui_kit::Pixels 
     }
 }
 
+/// The text inside a field of a size, as the web's `text-editable-*`: the field's role, a step
+/// larger from `lg` (16px where the role is 14px).
+pub(crate) fn field_type<E: Styled>(el: E, a: &Appearance, size: InputSize) -> E {
+    let el = el.type_role(a, a.field_role());
+    match field_step(a, size) {
+        Some(text) => el.text_size(text).line_height(field_line(a, size)),
+        None => el,
+    }
+}
+
+/// The line height [`field_type`] sets.
+pub(crate) fn field_line(a: &Appearance, size: InputSize) -> gpui_kit::Pixels {
+    match field_step(a, size) {
+        Some(text) => Appearance::whole_line(text, 1.5),
+        None => a.text_line_height(a.field_role()),
+    }
+}
+
+/// How tall a field's text is once wrapped to `width`, in the type [`field_type`] sets.
+pub(crate) fn field_text_height(
+    a: &Appearance,
+    size: InputSize,
+    text: &SharedString,
+    width: gpui_kit::Pixels,
+    window: &Window,
+) -> gpui_kit::Pixels {
+    let role = a.field_role();
+    let letters = field_step(a, size).unwrap_or_else(|| a.text_size(role));
+    super::parts::lines_height(a, role, None, (letters, field_line(a, size)), text, width, window)
+}
+
+/// The larger text of an `lg`, `xl` or `2xl` field, one step up the Brand's scale.
+pub(crate) fn field_step(a: &Appearance, size: InputSize) -> Option<gpui_kit::Pixels> {
+    matches!(size, InputSize::Lg | InputSize::Xl | InputSize::TwoXl)
+        .then(|| px((a.text_size(a.field_role()).as_f32() * 8. / 7.).round()))
+}
+
 /// Canonical single-line text input inheriting ControlSize and Density tokens.
 #[derive(IntoElement)]
 pub struct Input {
@@ -66,6 +120,7 @@ pub struct Input {
     disabled: bool,
     readonly: bool,
     leading: Option<Icon>,
+    trailing: Option<gpui_kit::AnyElement>,
     quiet: bool,
     group: Option<(SpecSlot, Join)>,
     variant: Option<InputVariant>,
@@ -73,7 +128,10 @@ pub struct Input {
     flush: bool,
     cell: Option<(SpecSlot, bool)>,
     segment: Option<gpui_kit::Pixels>,
+    pop: Option<f32>,
     numeric: bool,
+    concealed: bool,
+    stepped: bool,
 }
 
 impl Input {
@@ -93,6 +151,7 @@ impl Input {
             disabled: false,
             readonly: false,
             leading: None,
+            trailing: None,
             quiet: false,
             group: None,
             variant: None,
@@ -100,7 +159,10 @@ impl Input {
             flush: false,
             cell: None,
             segment: None,
+            pop: None,
             numeric: false,
+            concealed: false,
+            stepped: false,
         }
     }
 
@@ -119,6 +181,12 @@ impl Input {
     /// Draws a muted glyph before the text.
     pub fn leading(mut self, icon: Icon) -> Self {
         self.leading = Some(icon);
+        self
+    }
+
+    /// Draws `note` after the text, such as its unit.
+    pub(crate) fn trailing(mut self, note: impl IntoElement) -> Self {
+        self.trailing = Some(note.into_any_element());
         self
     }
 
@@ -173,10 +241,28 @@ impl Input {
         self
     }
 
+    /// Draws a segment's box at `scale` of its size around the same place, its character still.
+    pub(crate) fn pop(mut self, scale: Option<f32>) -> Self {
+        self.pop = scale;
+        self
+    }
+
     /// Sets digits in tabular figures, as the web's `numeric` utility, for a
     /// number that is read column by column, such as a phone number.
     pub(crate) fn numeric(mut self, numeric: bool) -> Self {
         self.numeric = numeric;
+        self
+    }
+
+    /// Leaves the letters to a caller that paints them over the field, such as a CodeField.
+    pub(crate) fn concealed(mut self) -> Self {
+        self.concealed = true;
+        self
+    }
+
+    /// Takes numbers only, and steps with Up and Down, as the web's `type="number"`.
+    pub(crate) fn stepped(mut self) -> Self {
+        self.stepped = true;
         self
     }
 
@@ -223,7 +309,7 @@ impl RenderOnce for Input {
         };
         let input = KitInput::new(&self.state)
             .id(self.id)
-            .aria_label(self.label)
+            .aria_label(self.label.clone())
             .with_size(Size::Size(height))
             .disabled(self.disabled)
             .readonly(self.readonly);
@@ -233,18 +319,18 @@ impl RenderOnce for Input {
             .py_0()
             // The web's pixel for the line when the field and the line differ by
             // an odd number of pixels, as Select's value (`centred_line_inset`).
-            .pt(a.centred_line_inset(height, a.field_role()))
-            .type_role(a, a.field_role())
+            .pt(a.centred_inset(height, field_line(a, size)));
+        let input = field_type(input, a, size)
             // The Code role's family, at the field's own size, as the web's `font-code`.
             .font_family(if self.mono == Some(true) { a.mono_family() } else { a.sans_family() })
-            .bg(if self.quiet || self.flush {
+            .bg(dimmed(self.disabled, if self.quiet || self.flush {
                 transparent_black()
             } else if filled {
                 super::feedback::colors(a, super::Tone::Neutral).surface.gpui()
             } else {
                 a.palette().canvas.gpui()
-            })
-            .border_color(if (self.quiet || self.flush) && !self.invalid { transparent_black() } else { border.gpui() })
+            }))
+            .border_color(dimmed(self.disabled, if (self.quiet || self.flush) && !self.invalid { transparent_black() } else { border.gpui() }))
             // The kit's focus style draws a 1px edge, so a flush field keeps a transparent
             // one at rest (focus moves nothing) and pulls it outside the column.
             .when(self.flush, |input| input.mx(px(-1.)))
@@ -260,25 +346,67 @@ impl RenderOnce for Input {
                     .when(hovered, |input| input.border_color(a.workspace_colors().edge_subtle().gpui()))
             })
             .when(self.numeric, |input| input.font_features(crate::tabular_figures()))
-            .when(self.disabled, |input| input.opacity(0.5))
+            .when(self.concealed, |input| input.text_color(transparent_black()))
             .when_some(self.leading, |input, icon| {
                 input.prefix(
                     div()
                         .flex_none()
-                        .text_color(a.palette().muted.gpui())
+                        .text_color(dimmed(self.disabled, a.palette().muted.gpui()))
                         .child(icon.with_size(a.spatial().icon_size_sm())),
                 )
-            });
+            })
+            .when_some(self.trailing, |input, note| input.suffix(note));
         let input = match self.group {
             Some((slot, join)) => join.apply(slot.apply_styled(input, a)),
             None => input,
         };
-        Styled::h(input, height)
+        // GPUI cannot scale a subtree, so a popping segment grows by the same outset on
+        // every side and gives it back as a negative margin: its character and its
+        // neighbours stay where they are.
+        let input = match (self.segment, self.pop) {
+            (Some(width), Some(scale)) => {
+                let out = height * ((scale - 1.) / 2.);
+                let input = input.w(width + out * 2.).pt(a.centred_inset(height, field_line(a, size)) + out).mx(-out).my(-out);
+                Styled::h(input, height + out * 2.)
+            }
+            _ => Styled::h(input, height),
+        };
+        if !self.stepped {
+            return input.into_any_element();
+        }
+        let number = NumberInput::new(&self.state).stepper(false).disabled(self.disabled);
+        let number = number.accessibility_label(self.label).size_full().input(input);
+        div().w_full().h(height).child(number).into_any_element()
     }
 }
 
-/// Multi-line text field on the shared Textarea Spec: the edge, the radius, the
-/// inline and block insets and the lg control height floor, as on the web.
+/// A disabled field's paint. The editor halves its own text, so the frame does the same by
+/// itself: an opacity over both would leave the text at a quarter.
+fn dimmed(disabled: bool, color: gpui_kit::Hsla) -> gpui_kit::Hsla {
+    if disabled { color.opacity(0.5) } else { color }
+}
+
+/// What the kit keeps free at the end of every line of a multi-line editor.
+pub(crate) const WRAP_MARGIN: gpui_kit::Pixels = px(10.);
+
+/// Size of a Textarea, `Xs` to `Xl`: its insets and its text, level with an Input of the same
+/// size, matching Web `TEXTAREA_SIZES`.
+pub type TextareaSize = textarea_spec::Size;
+
+impl From<ControlSize> for TextareaSize {
+    fn from(size: ControlSize) -> Self {
+        match size {
+            ControlSize::ThreeXs | ControlSize::TwoXs | ControlSize::Xs => Self::Xs,
+            ControlSize::Sm => Self::Sm,
+            ControlSize::Md => Self::Md,
+            ControlSize::Lg => Self::Lg,
+            ControlSize::Xl | ControlSize::TwoXl => Self::Xl,
+        }
+    }
+}
+
+/// Multi-line text field on the shared Textarea Spec: the edge, the radius, and
+/// each size's inline and block insets and height floor, as on the web.
 ///
 /// The caller owns the multi-line `TextareaState`, which holds what was typed. `value` writes a
 /// caller's value into it when the two differ, and `on_change` hears every edit,
@@ -289,6 +417,7 @@ pub struct Textarea {
     id: ElementId,
     state: Entity<TextareaState>,
     label: SharedString,
+    size: Option<TextareaSize>,
     rows: usize,
     invalid: bool,
     disabled: bool,
@@ -320,6 +449,7 @@ impl Textarea {
             id: id.into(),
             state: state.clone(),
             label: label.into(),
+            size: None,
             // A native <textarea> without `rows` shows two, which is the web's.
             rows: 2,
             invalid: false,
@@ -327,6 +457,13 @@ impl Textarea {
             value: None,
             on_change: None,
         }
+    }
+
+    /// Sets the size, `Xs` to `Xl`. A `ControlSize` converts; unset follows the
+    /// region's control size.
+    pub fn size(mut self, size: impl Into<TextareaSize>) -> Self {
+        self.size = Some(size.into());
+        self
     }
 
     pub fn rows(mut self, rows: usize) -> Self {
@@ -402,12 +539,20 @@ impl RenderOnce for Textarea {
                 });
             });
         }
-        let slots = textarea_spec::resolve(textarea_spec::Props {});
-        let line_h = a.text_line_height(a.field_role());
-        // Border-box, as the web's: the rows, the Spec's block inset (sm) each side
+        let size = self.size.unwrap_or_else(|| a.control_size().into());
+        let slots = textarea_spec::resolve(textarea_spec::Props { size });
+        // An Input's own text at the same size.
+        let text = match size {
+            TextareaSize::Xs => InputSize::Xs,
+            TextareaSize::Sm => InputSize::Sm,
+            TextareaSize::Md => InputSize::Md,
+            TextareaSize::Lg => InputSize::Lg,
+            TextareaSize::Xl => InputSize::Xl,
+        };
+        // Border-box, as the web's: the rows, the Spec's block inset each side
         // and the field's 1px edge each side, so the last row is not clipped by the
-        // edge. The Spec's lg control floor (`min_h`) holds it when that is less.
-        let height = line_h * (self.rows as f32) + a.spatial().inset_sm() * 2. + px(2.);
+        // edge. The Spec's height floor (`min_h`) holds it when that is less.
+        let height = field_line(a, text) * (self.rows as f32) + slots.root.resolve_padding_y(a) * 2. + px(2.);
         let border = if self.invalid {
             a.palette().danger
         } else {
@@ -422,616 +567,17 @@ impl RenderOnce for Textarea {
             .with_size(editor)
             .aria_label(self.label)
             .disabled(self.disabled);
+        let side = slots.root.resolve_padding_x(a) - editor.input_px();
         let input = slots
             .root
             .apply_styled(input, a)
-            .px(slots.root.resolve_padding_x(a) - editor.input_px())
-            .font_family(a.sans_family())
-            .type_role(a, a.field_role())
-            .bg(a.palette().canvas.gpui())
-            .border_color(border.gpui())
-            .when(self.disabled, |input| input.opacity(0.5));
+            .pl(side)
+            .pr((side - WRAP_MARGIN).max(px(0.)))
+            .font_family(a.sans_family());
+        let input = field_type(input, a, text)
+            .bg(dimmed(self.disabled, a.palette().canvas.gpui()))
+            .border_color(dimmed(self.disabled, border.gpui()));
         input.h(height)
-    }
-}
-
-/// Editing scope for `Form` (`Field` per-field inline edit or `Form` batch edit).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum FormEditMode {
-    #[default]
-    Field,
-    Form,
-}
-
-/// Alignment for the built-in `Form` batch-editing action bar.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum FormActionsAlign {
-    Start,
-    #[default]
-    End,
-}
-
-/// Maximum readable width for fields inside a `Form` while keeping the action bar full-width.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum FormMeasure {
-    #[default]
-    Full,
-    Prose,
-    Content,
-}
-
-/// Vertical form container spacing rows at `layout_gap_md`.
-#[derive(IntoElement)]
-pub struct Form {
-    appearance: Appearance,
-    id: Option<ElementId>,
-    edit_mode: Option<FormEditMode>,
-    editing: bool,
-    show_actions: bool,
-    actions_align: FormActionsAlign,
-    measure: FormMeasure,
-    dividers: bool,
-    on_edit: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
-    on_save: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
-    on_cancel: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
-    children: crate::Children,
-}
-
-impl Form {
-    /// Build fields under the form context even when the parent is a sidebar.
-    pub fn fields<E: IntoElement>(self, build: impl FnOnce(&Appearance) -> E) -> Self {
-        let fields = build(&self.appearance);
-        self.child(fields)
-    }
-
-    pub fn new(appearance: &Appearance) -> Self {
-        Self {
-            appearance: appearance.form_controls(),
-            id: None,
-            edit_mode: None,
-            editing: false,
-            show_actions: true,
-            actions_align: FormActionsAlign::End,
-            measure: FormMeasure::Full,
-            dividers: false,
-            on_edit: None,
-            on_save: None,
-            on_cancel: None,
-            children: crate::Children::new(),
-        }
-    }
-
-    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
-        self.id = Some(id.into());
-        self
-    }
-
-    pub fn edit_mode(mut self, mode: FormEditMode) -> Self {
-        self.edit_mode = Some(mode);
-        self
-    }
-
-    pub fn editing(mut self, editing: bool) -> Self {
-        self.editing = editing;
-        self
-    }
-
-    pub fn show_actions(mut self, show: bool) -> Self {
-        self.show_actions = show;
-        self
-    }
-
-    pub fn actions_align(mut self, align: FormActionsAlign) -> Self {
-        self.actions_align = align;
-        self
-    }
-
-    pub fn measure(mut self, measure: FormMeasure) -> Self {
-        self.measure = measure;
-        self
-    }
-
-    pub fn dividers(mut self, dividers: bool) -> Self {
-        self.dividers = dividers;
-        self
-    }
-
-    pub fn on_edit(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_edit = Some(Rc::new(handler));
-        self
-    }
-
-    pub fn on_save(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_save = Some(Rc::new(handler));
-        self
-    }
-
-    pub fn on_cancel(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_cancel = Some(Rc::new(handler));
-        self
-    }
-}
-
-impl ParentElement for Form {
-    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.children.extend(elements);
-    }
-}
-
-impl RenderOnce for Form {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let dividers = self.dividers;
-        // The web divides the rows with the muted rule.
-        let border_color = a.palette().border_muted().gpui();
-        let row_pad = s.inset_md();
-        let total = self.children.len();
-        let rendered_children: crate::Children = if dividers {
-            self.children
-                .into_iter()
-                .enumerate()
-                .map(|(idx, child)| {
-                    let mut row = div().w_full().min_w_0().child(child);
-                    if idx > 0 {
-                        row = row.border_t_1().border_color(border_color).pt(row_pad);
-                    }
-                    if idx + 1 < total {
-                        row = row.pb(row_pad);
-                    }
-                    row.into_any_element()
-                })
-                .collect()
-        } else {
-            self.children
-        };
-
-        let field_gap = if dividers { px(0.0) } else { s.layout_gap_md() };
-        let mut form = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(s.layout_gap_md());
-
-        form = match self.measure {
-            FormMeasure::Full => form.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(field_gap)
-                    .children(rendered_children),
-            ),
-            FormMeasure::Prose => form.child(
-                div()
-                    .w_full()
-                    .max_w(px(624.0))
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(field_gap)
-                    .children(rendered_children),
-            ),
-            FormMeasure::Content => form.child(
-                div()
-                    .w_full()
-                    .max_w(px(768.0))
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(field_gap)
-                    .children(rendered_children),
-            ),
-        };
-
-        if self.edit_mode == Some(FormEditMode::Form) && self.show_actions {
-            let base_id = self.id.clone().unwrap_or_else(|| ElementId::Name("form".into()));
-            let mut bar = div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(s.gap_sm())
-                .px(s.inset_md())
-                .py(s.inset_sm())
-                .rounded(a.radius())
-                .bg(a.palette().sunken.gpui())
-                .border_1()
-                .border_color(a.palette().border_muted().gpui());
-            bar = match self.actions_align {
-                FormActionsAlign::Start => bar.justify_start(),
-                FormActionsAlign::End => bar.justify_end(),
-            };
-            if self.editing {
-                let mut cancel = Button::new(a, (base_id.clone(), "cancel"), "Cancel")
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Md);
-                if let Some(handler) = self.on_cancel {
-                    cancel = cancel.on_click(move |ev, win, cx| handler(ev, win, cx));
-                }
-                let mut save = Button::new(a, (base_id, "save"), "Save changes")
-                    .variant(ButtonVariant::Primary)
-                    .size(ControlSize::Md);
-                if let Some(handler) = self.on_save {
-                    save = save.on_click(move |ev, win, cx| handler(ev, win, cx));
-                }
-                bar = bar.child(cancel).child(save);
-            } else {
-                let mut edit = Button::new(a, (base_id, "edit"), "Edit")
-                    .icon(Icon::default().path("reddb/icons/pencil.svg"))
-                    .variant(ButtonVariant::Secondary)
-                    .size(ControlSize::Md);
-                if let Some(handler) = self.on_edit {
-                    edit = edit.on_click(move |ev, win, cx| handler(ev, win, cx));
-                }
-                bar = bar.child(edit);
-            }
-            form = form.child(bar);
-        }
-
-        if let Some(id) = self.id {
-            form.id(id).test_support().role(Role::Form).into_any_element()
-        } else {
-            form.into_any_element()
-        }
-    }
-}
-
-/// Presentation style for `InlineEdit` (compact `Text`, `Input`, or click-to-edit closed `Field`).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum InlineEditPresentation {
-    #[default]
-    Text,
-    Input,
-    Field,
-}
-
-/// Arrangement of label/description vs value for `InlineEdit`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum InlineEditLayout {
-    #[default]
-    Stacked,
-    Row,
-}
-
-type EditHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-
-/// Confirmation button style while editing (`Text` Save/Cancel or compact `Icons` ✓/×/🗑).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum InlineEditActionStyle {
-    #[default]
-    Text,
-    Icons,
-}
-
-/// Read-only committed value with explicit Edit mode toggle or click-to-edit closed field (DESIGN.md "Saved and editable values").
-#[derive(IntoElement)]
-pub struct InlineEdit {
-    appearance: Appearance,
-    id: ElementId,
-    label: SharedString,
-    description: Option<SharedString>,
-    value: SharedString,
-    empty_label: Option<SharedString>,
-    suffix: Option<SharedString>,
-    presentation: InlineEditPresentation,
-    layout: InlineEditLayout,
-    action_style: InlineEditActionStyle,
-    clearable: bool,
-    editing: bool,
-    on_edit: Option<EditHandler>,
-    on_save: Option<EditHandler>,
-    on_cancel: Option<EditHandler>,
-    on_clear: Option<EditHandler>,
-    editor: Option<AnyElement>,
-}
-
-impl InlineEdit {
-    pub fn new(
-        appearance: &Appearance,
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        value: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            label: label.into(),
-            description: None,
-            value: value.into(),
-            empty_label: None,
-            suffix: None,
-            presentation: InlineEditPresentation::Text,
-            layout: InlineEditLayout::Stacked,
-            action_style: InlineEditActionStyle::Text,
-            clearable: false,
-            editing: false,
-            on_edit: None,
-            on_save: None,
-            on_cancel: None,
-            on_clear: None,
-            editor: None,
-        }
-    }
-
-    pub fn action_style(mut self, style: InlineEditActionStyle) -> Self {
-        self.action_style = style;
-        self
-    }
-
-    pub fn clearable(mut self, clearable: bool) -> Self {
-        self.clearable = clearable;
-        self
-    }
-
-    pub fn on_clear(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_clear = Some(Rc::new(handler));
-        self
-    }
-
-    pub fn presentation(mut self, presentation: InlineEditPresentation) -> Self {
-        self.presentation = presentation;
-        self
-    }
-
-    pub fn layout(mut self, layout: InlineEditLayout) -> Self {
-        self.layout = layout;
-        self
-    }
-
-    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
-        self.description = Some(description.into());
-        self
-    }
-
-    pub fn suffix(mut self, suffix: impl Into<SharedString>) -> Self {
-        self.suffix = Some(suffix.into());
-        self
-    }
-
-    pub fn empty_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.empty_label = Some(label.into());
-        self
-    }
-
-    pub fn editing(mut self, editing: bool) -> Self {
-        self.editing = editing;
-        self
-    }
-
-    pub fn editor(mut self, editor: impl IntoElement) -> Self {
-        self.editor = Some(editor.into_any_element());
-        self
-    }
-
-    pub fn on_edit(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_edit = Some(Rc::new(handler));
-        self
-    }
-
-    pub fn on_save(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_save = Some(Rc::new(handler));
-        self
-    }
-
-    pub fn on_cancel(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_cancel = Some(Rc::new(handler));
-        self
-    }
-}
-
-impl RenderOnce for InlineEdit {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let palette = a.palette();
-        // The field trigger's edge, empty or hovered, is the web's muted rule.
-        let border_color = palette.border_muted().gpui();
-        let hover_bg = palette.hover.gpui();
-        let muted_fg = palette.muted.gpui();
-        let control = if self.editing {
-            let mut row = div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(s.gap_sm());
-            if let Some(editor) = self.editor {
-                row = row.child(div().flex_1().min_w_0().child(editor));
-            }
-            let action = |part: &'static str, label: &'static str, glyph: &'static str, handler: Option<EditHandler>| {
-                let primary = part == "save";
-                let extent = s.control_height_sm().max(s.target_min());
-                let mut button = ActionButton::new((self.id.clone(), part))
-                    .accessibility_label(format!("{} {}", label, self.label))
-                    .with_size(Size::Size(extent))
-                    .h(extent)
-                    .rounded(a.radius())
-                    .disabled(handler.is_none());
-                button = if primary {
-                    button.primary().bg(palette.primary.gpui()).text_color(palette.on_primary.gpui())
-                } else {
-                    button.ghost().text_color(palette.ink.gpui())
-                };
-                button = if self.action_style == InlineEditActionStyle::Icons {
-                    button.w(extent).px_0().child(
-                        Icon::default().path(glyph).with_size(s.icon_size_sm()),
-                    )
-                } else {
-                    button.px(s.inset_sm()).child(label)
-                };
-                if let Some(handler) = handler {
-                    button = button.on_click(move |ev, win, cx| handler(ev, win, cx));
-                }
-                button
-            };
-            row = row
-                .child(action("save", "Save", "reddb/icons/check.svg", self.on_save))
-                .child(action("cancel", "Cancel", "reddb/icons/x.svg", self.on_cancel));
-            if self.clearable {
-                row = row.child(action("clear", "Clear", "reddb/icons/trash.svg", self.on_clear));
-            }
-            row
-        } else if self.presentation == InlineEditPresentation::Field {
-            let has_edit = self.on_edit.is_some();
-            let is_empty = self.value.trim().is_empty();
-            let display_text = if is_empty {
-                self.empty_label.unwrap_or_else(|| "Not set".into())
-            } else {
-                self.value
-            };
-            let accessible = format!("{}\n{}", self.label, display_text);
-            let mut trigger = div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(s.gap_md())
-                .py(s.gap_sm())
-                .rounded(a.radius())
-                .border_1()
-                .border_color(if is_empty && has_edit {
-                    border_color
-                } else {
-                    gpui_kit::transparent_black()
-                });
-            if is_empty && has_edit {
-                trigger = trigger.px(s.inset_sm());
-            }
-            let mut value_row = div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(s.gap_sm())
-                .child(if is_empty {
-                    div()
-                        .type_role(a, TextRole::Caption)
-                        .text_color(muted_fg)
-                        .child(display_text)
-                        .into_any_element()
-                } else {
-                    Text::new(a, display_text).into_any_element()
-                });
-            if !is_empty {
-                if let Some(suffix) = self.suffix {
-                    value_row = value_row.child(
-                        div()
-                            .type_role(a, TextRole::Caption)
-                            .text_color(muted_fg)
-                            .child(suffix),
-                    );
-                }
-            }
-            trigger = trigger.child(value_row);
-            if has_edit {
-                trigger = trigger.child(
-                    Icon::default()
-                        .path("reddb/icons/pencil.svg")
-                        .with_size(s.icon_size_sm())
-                        .text_color(muted_fg),
-                );
-            }
-            let content = if let Some(handler) = self.on_edit {
-                let focus = a.workspace_colors().focus.gpui();
-                gpui_kit::base::Button::new((self.id.clone(), "trigger"))
-                    .accessibility_label(accessible)
-                    .w_full()
-                    .min_w_0()
-                    .min_h(a.control_height(None))
-                    .rounded(a.radius())
-                    .border_1()
-                    .border_color(gpui_kit::transparent_black())
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover_bg).border_color(border_color))
-                    .focus_visible(move |style| style.border_color(focus))
-                    .on_click(move |ev, win, cx| handler(ev, win, cx))
-                    .child(trigger)
-                    .into_any_element()
-            } else {
-                trigger.into_any_element()
-            };
-            div().w_full().min_w_0().child(content)
-        } else {
-            let mut edit = Button::new(a, (self.id.clone(), "edit"), "Edit")
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm);
-            if let Some(handler) = self.on_edit {
-                edit = edit.on_click(move |ev, win, cx| handler(ev, win, cx));
-            }
-            div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(s.gap_sm())
-                .child(div().flex_1().min_w_0().child(Text::new(a, self.value)))
-                .child(edit)
-        };
-
-        let mut root = div()
-            .id(self.id)
-            .test_support()
-            .role(Role::Group)
-            .aria_label(self.label.clone())
-            .w_full()
-            .min_w_0()
-            .flex();
-
-        if self.layout == InlineEditLayout::Row {
-            let mut meta = div()
-                .w(px(220.0))
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .gap(s.gap_sm())
-                .child(
-                    div()
-                        .type_role(a, TextRole::Body)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.ink.gpui())
-                        .child(self.label),
-                );
-            if let Some(desc) = self.description {
-                meta = meta.child(
-                    div()
-                        .type_role(a, TextRole::Caption)
-                        .text_color(muted_fg)
-                        .child(desc),
-                );
-            }
-            root = root
-                .flex_row()
-                .items_start()
-                .gap(s.gap_lg())
-                .child(meta)
-                .child(div().flex_1().min_w_0().child(control));
-        } else {
-            let mut stacked = root.flex_col().gap(s.gap_sm()).child(
-                div()
-                    .type_role(a, TextRole::Caption)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(muted_fg)
-                    .child(self.label),
-            );
-            if let Some(desc) = self.description {
-                stacked = stacked.child(
-                    div()
-                        .type_role(a, TextRole::Caption)
-                        .text_color(muted_fg)
-                        .child(desc),
-                );
-            }
-            root = stacked.child(control);
-        }
-        root
     }
 }
 
@@ -1072,6 +618,7 @@ pub struct SecretValue {
     hidden_label: SharedString,
     reveal_label: SharedString,
     hide_label: SharedString,
+    size: FieldSize,
     on_revealed_change: Option<RevealedChange>,
 }
 
@@ -1091,8 +638,16 @@ impl SecretValue {
             hidden_label: "Hidden value".into(),
             reveal_label: "Reveal".into(),
             hide_label: "Hide".into(),
+            size: FieldSize::default(),
             on_revealed_change: None,
         }
+    }
+
+    /// Sizes the name and the value together, relative to Density. `Md` by default; the action
+    /// beside them is a Button one step quieter.
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
+        self
     }
 
     /// The plaintext, only once the application has retrieved it; leave it unset while masked.
@@ -1214,8 +769,9 @@ impl SecretExposure {
 
 impl RenderOnce for SecretValue {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
+        let a = &self.appearance.for_app(cx);
         let s = a.spatial();
+        let slots = secret_spec::resolve(secret_spec::Props { size: size_step!(secret_spec, self.size) });
         // The web's `secretIsVisible`.
         let eligible =
             self.revealable && self.revealed && !self.pending && self.error.is_none() && self.value.is_some();
@@ -1246,20 +802,27 @@ impl RenderOnce for SecretValue {
         }
         let visible = exposure.read(cx).visible;
 
-        let code = a.text_family(TextRole::Code);
+        // A value that shows after the first frame comes in as an arriving row does; it leaves at once.
+        let arrival = text_arrival((self.id.clone(), "value").into(), if visible { "shown" } else { "" }, a, window, cx)
+            .filter(|_| visible);
+        let code = a.mono_family();
+        let role = slots.value.resolve_role(a).unwrap_or(TextRole::Code);
         let reading = if visible {
-            a.text(TextRole::Code)
-                .font_family(code.clone())
+            slots
+                .value
+                .apply_text(div(), a)
+                .when_some(arrival, |el, frame| el.relative().top(frame.offset).opacity(frame.opacity))
                 .child(self.value.clone().unwrap_or_default())
                 .into_any_element()
         } else {
             // The same mask whatever the secret's length; assistive tech reads the hidden label.
-            a.text(TextRole::Code)
+            slots
+                .value
+                .apply_text(div(), a)
                 .id((self.id.clone(), "masked"))
                 .test_support()
                 .role(Role::Label)
                 .aria_label(self.hidden_label.clone())
-                .font_family(code.clone())
                 .child("••••••••")
                 .into_any_element()
         };
@@ -1267,7 +830,7 @@ impl RenderOnce for SecretValue {
         // before the action wraps onto its own line.
         let text = window.text_system();
         let ch = text
-            .advance(text.resolve_font(&gpui_kit::font(code)), a.text_size(TextRole::Code), '0')
+            .advance(text.resolve_font(&gpui_kit::font(code)), a.text_size(role), '0')
             .map_or(px(8.), |advance| advance.width);
         let value = div().min_w_0().max_w_full().flex_grow(1.).flex_basis(ch * 16.).child(reading);
 
@@ -1277,7 +840,7 @@ impl RenderOnce for SecretValue {
             Button::new(a, (self.id.clone(), "toggle"), word.clone())
                 .accessible_label(format!("{word} {}", self.label))
                 .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm)
+                .size(self.size.header())
                 .loading(self.pending)
                 .on_click(move |_, window, cx| {
                     let Some(report) = &report else { return };
@@ -1294,24 +857,16 @@ impl RenderOnce for SecretValue {
                 })
         });
 
-        let danger = feedback::colors(a, Tone::Danger).foreground.gpui();
-        div()
+        let messages = message_frames(self.id.clone(), false, self.error.is_some(), a, window, cx);
+        slots
+            .root
+            .apply(div(), a)
+            .flex_col()
             .id(self.id.clone())
             .test_support()
             .role(Role::Group)
             .aria_label(self.label.clone())
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(s.gap_sm())
-            .text_color(a.palette().ink.gpui())
-            .child(
-                a.text(TextRole::Caption)
-                    .font_family(a.text_family(TextRole::Caption))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(self.label),
-            )
+            .child(slots.label.apply_text(div(), a).child(self.label))
             .child(
                 div()
                     .min_w_0()
@@ -1324,44 +879,115 @@ impl RenderOnce for SecretValue {
                     .children(action),
             )
             .children(self.error.map(|error| {
-                a.text(TextRole::Caption)
+                let message = slots
+                    .error
+                    .apply_text(div(), a)
                     .id((self.id, "error"))
                     .test_support()
                     .role(Role::Alert)
                     .aria_label(error.clone())
-                    .font_family(a.text_family(TextRole::Caption))
-                    .text_color(danger)
                     .child(error)
+                    .into_any_element();
+                arriving(message, messages.error)
             }))
     }
 }
 
-/// Accessible file selection control listing chosen files.
+/// A file control under its label, as the web's FileInput: one Input-height box with a
+/// choose segment at its start and the chosen filenames after it. GPUI opens no dialog of
+/// its own: [`FileInput::on_pick`] asks the application to, and [`FileInput::files`] shows
+/// what it chose.
 #[derive(IntoElement)]
 pub struct FileInput {
     appearance: Appearance,
     id: ElementId,
     label: SharedString,
     files: Vec<SharedString>,
+    multiple: bool,
+    choose_label: Option<SharedString>,
+    empty_label: Option<SharedString>,
+    help: Option<SharedString>,
+    error: Option<SharedString>,
+    required: Option<SharedString>,
+    disabled: bool,
     on_pick: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
 impl FileInput {
+    /// A file control named by its visible `label`.
     pub fn new(appearance: &Appearance, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             appearance: appearance.clone(),
             id: id.into(),
             label: label.into(),
             files: Vec::new(),
+            multiple: false,
+            choose_label: None,
+            empty_label: None,
+            help: None,
+            error: None,
+            required: None,
+            disabled: false,
             on_pick: None,
         }
     }
 
+    /// Size of the control, `ThreeXs` to `TwoXl`, matching Input's; the label, the help and the error step
+    /// with it. A `ControlSize` converts; unset follows the region's control size.
+    pub fn size(mut self, size: impl Into<InputSize>) -> Self {
+        self.appearance = self.appearance.with_control_size(size.into().into());
+        self
+    }
+
+    /// The names of the chosen files.
     pub fn files(mut self, files: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
         self.files = files.into_iter().map(Into::into).collect();
         self
     }
 
+    /// Words the control for several files, as the web's `multiple`.
+    pub fn multiple(mut self, multiple: bool) -> Self {
+        self.multiple = multiple;
+        self
+    }
+
+    /// Text of the choose segment. "Choose file" by default, "Choose files" with `multiple`.
+    pub fn choose_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.choose_label = Some(label.into());
+        self
+    }
+
+    /// Text shown until a file is chosen. "No file selected" by default, "No files selected" with `multiple`.
+    pub fn empty_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.empty_label = Some(label.into());
+        self
+    }
+
+    /// Supporting text under the control, as the web's `help`.
+    pub fn help(mut self, help: impl Into<SharedString>) -> Self {
+        self.help = Some(help.into());
+        self
+    }
+
+    /// The current validation error, which also marks the box, as the web's `error`.
+    pub fn error(mut self, error: impl Into<SharedString>) -> Self {
+        self.error = Some(error.into());
+        self
+    }
+
+    /// Marks the field required, with the announcement the Field reads, as the web's `required`.
+    pub fn required(mut self, announcement: impl Into<SharedString>) -> Self {
+        self.required = Some(announcement.into());
+        self
+    }
+
+    /// Blocks choosing and dims the control, as the web's `disabled`.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Asks the application to open its file dialog.
     pub fn on_pick(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_pick = Some(Rc::new(handler));
         self
@@ -1369,116 +995,94 @@ impl FileInput {
 }
 
 impl RenderOnce for FileInput {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let mut pick = Button::new(a, (self.id.clone(), "pick"), self.label)
-            .variant(ButtonVariant::Secondary);
-        if let Some(handler) = self.on_pick {
-            pick = pick.on_click(move |ev, win, cx| handler(ev, win, cx));
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let a = &self.appearance.for_app(cx);
+        let palette = a.palette();
+        let mut field = super::Field::new(a, self.id.clone(), self.label);
+        if let Some(help) = self.help {
+            field = field.help(help);
         }
-        let summary: SharedString = if self.files.is_empty() {
-            "No file selected".into()
+        let invalid = self.error.is_some();
+        if let Some(error) = self.error {
+            field = field.error(error);
+        }
+        if let Some(required) = self.required {
+            field = field.required(required);
+        }
+        let chosen = !self.files.is_empty();
+        let names: SharedString = if chosen {
+            self.files.iter().map(SharedString::as_str).collect::<Vec<_>>().join(", ").into()
         } else {
-            self.files
-                .iter()
-                .map(SharedString::as_str)
-                .collect::<Vec<_>>()
-                .join(", ")
-                .into()
+            self.empty_label
+                .unwrap_or(if self.multiple { "No files selected".into() } else { "No file selected".into() })
         };
-        div()
-            .id(self.id)
-            .test_support()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(s.gap_sm())
+        let choose = self
+            .choose_label
+            .unwrap_or(if self.multiple { "Choose files".into() } else { "Choose file".into() });
+        // Names chosen after the first render enter as an arriving row does.
+        let entering = super::motion::text_arrival(ElementId::from((self.id.clone(), "names")), names.as_str(), a, window, cx)
+            .filter(|_| chosen);
+        let edge = if invalid { palette.danger } else { a.workspace_colors().edge }.gpui();
+        let size = InputSize::from(a.control_size());
+        let inset = a.inset_for(None);
+        let large = field_step(a, size);
+        // An Input's own text from `lg`, the label's and the body's below it.
+        let face = |role| {
+            a.text(role)
+                .when_some(large, |face, text| face.text_size(text).line_height(field_line(a, size)))
+                .flex()
+                .items_center()
+                .px(inset)
+        };
+        let slots = input_spec::resolve(input_spec::Props {
+            size,
+            variant: InputVariant::Outline,
+            flush: input_spec::Flush::False,
+        });
+        let focus = window
+            .use_keyed_state((self.id.clone(), "pick-focus"), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let ring = a.workspace_colors().focus.gpui();
+        let on_pick = self.on_pick;
+        let button = gpui_kit::base::Button::new((self.id.clone(), "pick"))
+            .accessibility_label(format!("{}\n{names}", field.control_label()))
+            .disabled(self.disabled)
+            .track_focus(&focus)
+            .focus_visible(move |style| super::motion::focus_ring(style, ring))
+            .map(|button| if self.disabled { button.opacity(0.5).cursor_not_allowed() } else { button.cursor_pointer() })
+            .when_some(on_pick, |button, pick| button.on_click(move |event, window, cx| pick(event, window, cx)));
+        let button = slots
+            .root
+            .apply_styled(button, a)
+            .p_0()
+            .justify_start()
+            .items_stretch()
+            .overflow_hidden()
+            .border_color(edge)
+            .bg(palette.canvas.gpui())
             .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .p(s.inset_sm())
-                    .rounded(a.radius())
-                    .border_1()
+                face(a.label_role())
+                    .flex_none()
+                    .border_r_1()
                     .border_color(a.workspace_colors().edge.gpui())
-                    .flex()
-                    .child(pick),
+                    .text_color(palette.ink.gpui())
+                    .child(choose),
             )
-            // The chosen files read on their own line, as on the web.
-            .child(Text::new(a, summary).muted(true))
-    }
-}
-
-/// Segmented N-character one-time verification code input display.
-#[derive(IntoElement)]
-pub struct OneTimeCodeInput {
-    appearance: Appearance,
-    id: ElementId,
-    length: usize,
-    value: SharedString,
-    label: Option<SharedString>,
-}
-
-impl OneTimeCodeInput {
-    pub fn new(appearance: &Appearance, id: impl Into<ElementId>, length: usize) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            length: length.clamp(4, 12),
-            value: SharedString::default(),
-            label: None,
-        }
-    }
-
-    /// The visible name of the code's cells, a legend over them as the web's `label`.
-    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
-
-    pub fn value(mut self, value: impl Into<SharedString>) -> Self {
-        self.value = value.into();
-        self
-    }
-}
-
-impl RenderOnce for OneTimeCodeInput {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let chars: Vec<char> = self.value.chars().collect();
-        let mut row = div()
-            .id(self.id.clone())
-            .test_support()
-            .when(self.label.is_none(), |row| row.role(Role::Group))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(s.gap_sm());
-        for i in 0..self.length {
-            let ch = chars.get(i).map(|c| c.to_string()).unwrap_or_default();
-            row = row.child(
-                div()
-                    .w(s.control_height_md())
-                    .h(s.control_height_md())
-                    .rounded(a.radius())
-                    .border_1()
-                    .border_color(a.workspace_colors().edge.gpui())
-                    .bg(a.palette().canvas.gpui())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Text::new(a, ch).role(TextRole::Code).medium(true)),
+            .child(
+                face(TextRole::Body)
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(if chosen { palette.ink } else { palette.muted }.gpui())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .when_some(entering, |names, frame| names.relative().top(frame.offset).opacity(frame.opacity))
+                            .child(names),
+                    ),
             );
-        }
-        match self.label {
-            Some(label) => Fieldset::new(a, (self.id, "fieldset"), label)
-                .controls(move |_| [row])
-                .into_any_element(),
-            None => row.into_any_element(),
-        }
+        field.control(focus, Styled::h(button, field_height(a, size)))
     }
 }
 
@@ -1514,6 +1118,13 @@ impl DateField {
             disabled: false,
             on_change: None,
         }
+    }
+
+    /// Size of the segments, `ThreeXs` to `TwoXl`, matching Input's; the label, the help and the error step
+    /// with it. A `ControlSize` converts; unset follows the region's control size.
+    pub fn size(mut self, size: impl Into<InputSize>) -> Self {
+        self.appearance = self.appearance.with_control_size(size.into().into());
+        self
     }
 
     /// The visible label over the segments, as the web's `label`; each segment is
@@ -1581,13 +1192,16 @@ impl RenderOnce for DateField {
     }
 }
 
-/// Paired start and end `DateField` for civil date ranges.
+/// Two `DateField`s for the start and the end of a civil date range, as the web's
+/// DateRangeField. An end before the start is an error of the pair.
 #[derive(IntoElement)]
 pub struct DateRangeField {
     appearance: Appearance,
     id: ElementId,
     range: DateRange,
     labels: Option<RangeLabels>,
+    feedback: RangeFeedback,
+    on_change: Option<Rc<dyn Fn(&DateRange, &mut Window, &mut App)>>,
 }
 
 impl DateRangeField {
@@ -1597,7 +1211,16 @@ impl DateRangeField {
             id: id.into(),
             range,
             labels: None,
+            feedback: RangeFeedback::new("End date cannot be before start date."),
+            on_change: None,
         }
+    }
+
+    /// Size of the segments, `ThreeXs` to `TwoXl`, matching Input's; the legend, the labels, the help and the error step
+    /// with it. A `ControlSize` converts; unset follows the region's control size.
+    pub fn size(mut self, size: impl Into<InputSize>) -> Self {
+        self.appearance = self.appearance.with_control_size(size.into().into());
+        self
     }
 
     /// The web's `label`, `startLabel` and `endLabel`: a legend naming the range
@@ -1611,29 +1234,67 @@ impl DateRangeField {
         self.labels = Some(RangeLabels::new(legend, start, end));
         self
     }
+
+    /// Takes a picker's help, errors, requirement and disabled state.
+    pub(super) fn feedback(mut self, feedback: RangeFeedback) -> Self {
+        self.feedback = feedback;
+        self
+    }
+
+    /// Hears both ends after each edit; an end is `None` while its segments make no date.
+    pub fn on_change(mut self, handler: impl Fn(&DateRange, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+
+    /// Supporting text under the pair, as the web's `help`. Shown under a labelled range.
+    pub fn help(mut self, help: impl Into<SharedString>) -> Self {
+        self.feedback.help = Some(help.into());
+        self
+    }
+
+    /// What is said when the end comes before the start, as the web's `rangeError`.
+    pub fn range_error(mut self, message: impl Into<SharedString>) -> Self {
+        self.feedback.range_error = message.into();
+        self
+    }
+
+    /// Marks both fields required, with the announcement each reads, as the web's `required`.
+    pub fn required(mut self, announcement: impl Into<SharedString>) -> Self {
+        self.feedback.required = Some(announcement.into());
+        self
+    }
+
+    /// Disables both fields, as the web's `disabled`.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.feedback.disabled = disabled;
+        self
+    }
 }
 
 impl RenderOnce for DateRangeField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let s = a.spatial();
-        if let Some(labels) = self.labels {
-            let start = DateField::new(a, (self.id.clone(), "start"), self.range.start).label(labels.start.clone());
-            let end = DateField::new(a, (self.id.clone(), "end"), self.range.end).label(labels.end.clone());
-            return labels.render(a, self.id, start, end, window, cx);
-        }
-        div()
-            .id(self.id.clone())
-            .test_support()
-            .role(Role::Group)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(s.gap_sm())
-            .child(DateField::new(a, (self.id.clone(), "start"), self.range.start))
-            .child(Text::new(a, "–").muted(true))
-            .child(DateField::new(a, (self.id, "end"), self.range.end))
-            .into_any_element()
+        let draft = RangeDraft::keep(&self.id, (self.range.start, self.range.end), window, cx);
+        let handler = self.on_change.map(|handler| -> Ends<Date> {
+            Rc::new(move |(start, end), window, cx| handler(&DateRange { start, end }, window, cx))
+        });
+        let field = |part: &'static str, end: bool, label: Option<SharedString>| {
+            let value = if end { draft.shown.1 } else { draft.shown.0 };
+            let mut field = DateField::new(a, (self.id.clone(), part), value)
+                .disabled(self.feedback.disabled)
+                .on_change(draft.edit(end, handler.clone()));
+            if let Some(label) = label {
+                field = field.label(label);
+            }
+            if let Some(required) = self.feedback.required.clone() {
+                field = field.required(required);
+            }
+            field
+        };
+        let names = self.labels.as_ref().map(|labels| (labels.start.clone(), labels.end.clone())).unzip();
+        let (start, end) = (field("start", false, names.0), field("end", true, names.1));
+        self.feedback.render(a, self.id, self.labels, draft.inverted(), start, end, window, cx)
     }
 }
 
@@ -1671,6 +1332,13 @@ impl TimeField {
             hour_cycle: gpui_kit::component::time_field::HourCycle::H23,
             on_change: None,
         }
+    }
+
+    /// Size of the segments, `ThreeXs` to `TwoXl`, matching Input's; the label, the help and the error step
+    /// with it. A `ControlSize` converts; unset follows the region's control size.
+    pub fn size(mut self, size: impl Into<InputSize>) -> Self {
+        self.appearance = self.appearance.with_control_size(size.into().into());
+        self
     }
 
     /// The visible label over the segments, as the web's `label`; each segment is
@@ -1745,7 +1413,8 @@ impl RenderOnce for TimeField {
     }
 }
 
-/// Paired start and end `TimeField` for time windows.
+/// Two `TimeField`s for the start and the end of a time window, as the web's
+/// TimeRangeField. An end before the start is an error of the pair.
 #[derive(IntoElement)]
 pub struct TimeRangeField {
     appearance: Appearance,
@@ -1753,6 +1422,8 @@ pub struct TimeRangeField {
     start: (u8, u8),
     end: (u8, u8),
     labels: Option<RangeLabels>,
+    feedback: RangeFeedback,
+    on_change: Option<Ends<(u8, u8)>>,
 }
 
 impl TimeRangeField {
@@ -1768,7 +1439,16 @@ impl TimeRangeField {
             start,
             end,
             labels: None,
+            feedback: RangeFeedback::new("End time cannot be before start time."),
+            on_change: None,
         }
+    }
+
+    /// Size of the segments, `ThreeXs` to `TwoXl`, matching Input's; the legend, the labels, the help and the error step
+    /// with it. A `ControlSize` converts; unset follows the region's control size.
+    pub fn size(mut self, size: impl Into<InputSize>) -> Self {
+        self.appearance = self.appearance.with_control_size(size.into().into());
+        self
     }
 
     /// The web's `label`, `startLabel` and `endLabel`: a legend naming the window
@@ -1782,43 +1462,166 @@ impl TimeRangeField {
         self.labels = Some(RangeLabels::new(legend, start, end));
         self
     }
+
+    /// Hears the start and the end as `(hour, minute)` after each edit; one is `None`
+    /// while its segments make no time.
+    pub fn on_change(
+        mut self,
+        handler: impl Fn(Option<(u8, u8)>, Option<(u8, u8)>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_change = Some(Rc::new(move |(start, end), window, cx| handler(start, end, window, cx)));
+        self
+    }
+
+    /// Supporting text under the pair, as the web's `help`. Shown under a labelled range.
+    pub fn help(mut self, help: impl Into<SharedString>) -> Self {
+        self.feedback.help = Some(help.into());
+        self
+    }
+
+    /// What is said when the end comes before the start, as the web's `rangeError`.
+    pub fn range_error(mut self, message: impl Into<SharedString>) -> Self {
+        self.feedback.range_error = message.into();
+        self
+    }
+
+    /// Marks both fields required, with the announcement each reads, as the web's `required`.
+    pub fn required(mut self, announcement: impl Into<SharedString>) -> Self {
+        self.feedback.required = Some(announcement.into());
+        self
+    }
+
+    /// Disables both fields, as the web's `disabled`.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.feedback.disabled = disabled;
+        self
+    }
 }
 
 impl RenderOnce for TimeRangeField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let s = a.spatial();
-        if let Some(labels) = self.labels {
-            let start = TimeField::new(a, (self.id.clone(), "start"), self.start.0, self.start.1).label(labels.start.clone());
-            let end = TimeField::new(a, (self.id.clone(), "end"), self.end.0, self.end.1).label(labels.end.clone());
-            return labels.render(a, self.id, start, end, window, cx);
-        }
-        div()
-            .id(self.id.clone())
-            .test_support()
-            .role(Role::Group)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(s.gap_sm())
-            .child(TimeField::new(a, (self.id.clone(), "start"), self.start.0, self.start.1))
-            .child(Text::new(a, "–").muted(true))
-            .child(TimeField::new(a, (self.id, "end"), self.end.0, self.end.1))
-            .into_any_element()
+        let draft = RangeDraft::keep(&self.id, (Some(self.start), Some(self.end)), window, cx);
+        let field = |part: &'static str, end: bool, label: Option<SharedString>| {
+            let (hour, minute) = if end { draft.shown.1 } else { draft.shown.0 }.unwrap_or_default();
+            let mut field = TimeField::new(a, (self.id.clone(), part), hour, minute)
+                .disabled(self.feedback.disabled)
+                .on_change(draft.edit(end, self.on_change.clone()));
+            if let Some(label) = label {
+                field = field.label(label);
+            }
+            if let Some(required) = self.feedback.required.clone() {
+                field = field.required(required);
+            }
+            field
+        };
+        let names = self.labels.as_ref().map(|labels| (labels.start.clone(), labels.end.clone())).unzip();
+        let (start, end) = (field("start", false, names.0), field("end", true, names.1));
+        self.feedback.render(a, self.id, self.labels, draft.inverted(), start, end, window, cx)
     }
 }
 
-/// Wraps a field's control in `Field`'s stacked label when it has one, as the
-/// web's labelled date, time and phone fields.
-fn labelled(
-    a: &Appearance,
-    id: ElementId,
-    label: Option<SharedString>,
-    control: impl IntoElement,
-) -> AnyElement {
-    match label {
-        Some(label) => Field::new(a, id, label).control(None, control),
-        None => control.into_any_element(),
+/// Hears a range's two ends.
+type Ends<T> = Rc<dyn Fn((Option<T>, Option<T>), &mut Window, &mut App)>;
+
+/// A range field's two ends as the caller last passed them and as the user left them.
+#[derive(Clone, Copy, PartialEq)]
+struct RangeEnds<T> {
+    seen: (Option<T>, Option<T>),
+    now: (Option<T>, Option<T>),
+    /// The last complete value of each end: what its field keeps being passed while the
+    /// user types an incomplete one, so the typing is not undone.
+    shown: (Option<T>, Option<T>),
+}
+
+/// [`RangeEnds`] for one frame, with the state its two fields report to.
+struct RangeDraft<T: 'static> {
+    state: Entity<RangeEnds<T>>,
+    now: (Option<T>, Option<T>),
+    shown: (Option<T>, Option<T>),
+}
+
+impl<T: Copy + PartialOrd + 'static> RangeDraft<T> {
+    fn keep(id: &ElementId, passed: (Option<T>, Option<T>), window: &mut Window, cx: &mut App) -> Self {
+        let state = window.use_keyed_state((id.clone(), "range-ends"), cx, |_, _| RangeEnds {
+            seen: passed,
+            now: passed,
+            shown: passed,
+        });
+        if state.read(cx).seen != passed {
+            state.update(cx, |ends, _| *ends = RangeEnds { seen: passed, now: passed, shown: passed });
+        }
+        let RangeEnds { now, shown, .. } = *state.read(cx);
+        Self { state, now, shown }
+    }
+
+    fn inverted(&self) -> bool {
+        matches!(self.now, (Some(start), Some(end)) if end < start)
+    }
+
+    /// Keeps one end's edit and reports the pair.
+    fn edit(&self, end: bool, report: Option<Ends<T>>) -> impl Fn(Option<T>, &mut Window, &mut App) + 'static {
+        let state = self.state.clone();
+        move |value, window, cx| {
+            state.update(cx, |ends, cx| {
+                let (now, shown) =
+                    if end { (&mut ends.now.1, &mut ends.shown.1) } else { (&mut ends.now.0, &mut ends.shown.0) };
+                *now = value;
+                if value.is_some() {
+                    *shown = value;
+                }
+                cx.notify();
+            });
+            if let Some(report) = &report {
+                let now = state.read(cx).now;
+                report(now, window, cx);
+            }
+        }
+    }
+}
+
+/// What a range field says around its two fields.
+pub(super) struct RangeFeedback {
+    pub(super) help: Option<SharedString>,
+    pub(super) range_error: SharedString,
+    pub(super) required: Option<SharedString>,
+    pub(super) disabled: bool,
+}
+
+impl RangeFeedback {
+    pub(super) fn new(range_error: &'static str) -> Self {
+        Self { help: None, range_error: range_error.into(), required: None, disabled: false }
+    }
+
+    /// The labelled pair under its legend, or the two bare fields around a dash.
+    #[allow(clippy::too_many_arguments)]
+    fn render(
+        self,
+        a: &Appearance,
+        id: ElementId,
+        labels: Option<RangeLabels>,
+        inverted: bool,
+        start: impl IntoElement,
+        end: impl IntoElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        if let Some(labels) = labels {
+            return labels.render(a, id, self, inverted, start, end, window, cx);
+        }
+        div()
+            .id(id)
+            .test_support()
+            .role(Role::Group)
+            .when(inverted, |row| row.aria_description(self.range_error))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(a.spatial().gap_sm())
+            .child(start)
+            .child(Text::new(a, "–").muted(true))
+            .child(end)
+            .into_any_element()
     }
 }
 
@@ -1841,10 +1644,13 @@ impl RangeLabels {
     /// The web's range field: a Fieldset whose two fields sit side by side, a
     /// `layout-gap-sm` apart, once the group is at least the `md` container
     /// wide, and stack below it.
+    #[allow(clippy::too_many_arguments)]
     fn render(
         self,
         a: &Appearance,
         id: ElementId,
+        feedback: RangeFeedback,
+        inverted: bool,
         start: impl IntoElement,
         end: impl IntoElement,
         window: &mut Window,
@@ -1873,467 +1679,13 @@ impl RangeLabels {
             })
             .child(div().flex_1().min_w_0().child(start))
             .child(div().flex_1().min_w_0().child(end));
-        Fieldset::new(a, id, self.legend)
-            .controls(move |_| [fields])
-            .into_any_element()
-    }
-}
-
-/// A 1..=max star rating, as the web's: a Fieldset whose visible legend names the
-/// group, the stars, and the "n of max" readout under them.
-#[derive(IntoElement)]
-pub struct Rating {
-    appearance: Appearance,
-    id: ElementId,
-    legend: SharedString,
-    value: u8,
-    max: u8,
-    disabled: bool,
-}
-
-impl Rating {
-    /// A rating named by its visible `legend`, which is also the group's accessible name.
-    pub fn new(
-        appearance: &Appearance,
-        id: impl Into<ElementId>,
-        legend: impl Into<SharedString>,
-        value: u8,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            legend: legend.into(),
-            value,
-            max: 5,
-            disabled: false,
+        let mut group = Fieldset::new(a, id, self.legend).disabled(feedback.disabled);
+        if let Some(help) = feedback.help {
+            group = group.help(help);
         }
-    }
-
-    /// The number of stops, from one to ten. Defaults to five.
-    pub fn max(mut self, max: u8) -> Self {
-        self.max = max.clamp(1, 10);
-        self
-    }
-
-    /// Dims the legend and the stars, as a read-only score such as a Review's.
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-}
-
-impl RenderOnce for Rating {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = self.appearance.clone();
-        let value = self.value.min(self.max);
-        let max = self.max;
-        let reading: SharedString = format!("{value} of {max}").into();
-        let mut row = div()
-            .id((self.id.clone(), "stars"))
-            .test_support()
-            .aria_label(reading.clone())
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(a.spatial().gap_sm());
-        for i in 1..=self.max {
-            // The web's mark: a control-height-sm square holding the star at the md
-            // icon size, open or filled, both in the ink.
-            let star = if i <= value { IconName::StarFilled } else { IconName::Star };
-            row = row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(a.spatial().control_height_sm())
-                    .text_color(a.palette().ink.gpui())
-                    .when(self.disabled, |mark| mark.opacity(0.5))
-                    .child(star.render(a.spatial().icon_size_md())),
-            );
+        if inverted {
+            group = group.error(feedback.range_error);
         }
-        // The web's live `<output>`: the label's size in the regular weight, tabular,
-        // in the muted ink.
-        let readout = a
-            .text(a.label_role())
-            .id((self.id.clone(), "readout"))
-            .test_support()
-            .font_weight(FontWeight::NORMAL)
-            .font_features(crate::tabular_figures())
-            .text_color(a.palette().muted.gpui())
-            .child(reading);
-        super::Fieldset::new(&a, self.id, self.legend)
-            .disabled(self.disabled)
-            .controls(move |_| [row.into_any_element(), readout.into_any_element()])
-    }
-}
-
-/// Dual-list source/target item transfer control.
-#[derive(IntoElement)]
-pub struct Transfer {
-    appearance: Appearance,
-    id: ElementId,
-    source_title: SharedString,
-    target_title: SharedString,
-    source: Vec<SharedString>,
-    target: Vec<SharedString>,
-}
-
-impl Transfer {
-    pub fn new(
-        appearance: &Appearance,
-        id: impl Into<ElementId>,
-        source: Vec<SharedString>,
-        target: Vec<SharedString>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            source_title: "Available".into(),
-            target_title: "Selected".into(),
-            source,
-            target,
-        }
-    }
-
-    pub fn titles(
-        mut self,
-        source: impl Into<SharedString>,
-        target: impl Into<SharedString>,
-    ) -> Self {
-        self.source_title = source.into();
-        self.target_title = target.into();
-        self
-    }
-}
-
-impl RenderOnce for Transfer {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let p = a.palette();
-        let pane = |title: SharedString, items: Vec<SharedString>| {
-            let mut list = div()
-                .flex_1()
-                .min_w_0()
-                .rounded(a.panel_radius())
-                .border_1()
-                .border_color(p.border.gpui())
-                .bg(p.raised.gpui())
-                .p(s.inset_sm())
-                .flex()
-                .flex_col()
-                .gap(s.gap_sm())
-                .child(
-                    a.text(a.label_role())
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title),
-                );
-            for item in items {
-                list = list.child(Text::new(a, item).role(TextRole::Caption));
-            }
-            list
-        };
-        div()
-            .id(self.id)
-            .test_support()
-            .role(Role::Group)
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_row()
-            .gap(s.gap_md())
-            .child(pane(self.source_title, self.source))
-            .child(pane(self.target_title, self.target))
-    }
-}
-
-/// A live input level, as the web's: a sunken card with the label and the level
-/// over a track of segments that light in success, then warning, then danger.
-/// `compact` keeps only a short track of six thinner segments, for inline use
-/// such as `VoiceInput`'s button.
-#[derive(IntoElement)]
-pub struct AudioMeter {
-    appearance: Appearance,
-    id: ElementId,
-    level: f32,
-    label: SharedString,
-    compact: bool,
-}
-
-impl AudioMeter {
-    pub fn new(appearance: &Appearance, id: impl Into<ElementId>, level: f32) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            level: if level.is_finite() { level.clamp(0., 1.) } else { 0. },
-            label: "Input level".into(),
-            compact: false,
-        }
-    }
-
-    /// The accessible name and visible label; "Input level" by default, as the web's.
-    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
-        self.label = label.into();
-        self
-    }
-
-    /// The short inline track without the card or the summary.
-    pub fn compact(mut self, compact: bool) -> Self {
-        self.compact = compact;
-        self
-    }
-}
-
-/// How many segments the web's track has, and from which segment each tone lights.
-fn audio_segments(compact: bool) -> (usize, usize, usize) {
-    if compact { (6, 4, 5) } else { (20, 15, 18) }
-}
-
-impl RenderOnce for AudioMeter {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let p = a.palette();
-        let percent = (self.level * 100.).round() as i64;
-        let (count, warning, danger) = audio_segments(self.compact);
-        let lit = |i: usize| self.level * count as f32 > i as f32;
-        let segment_height = if self.compact { s.gap_sm() } else { s.gap_md() };
-        let track = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(s.gap_sm())
-            .when(self.compact, |track| track.w(s.control_height_lg()))
-            .when(!self.compact, |track| track.w_full())
-            .children((0..count).map(|i| {
-                let fill = if !lit(i) {
-                    p.border_muted().gpui()
-                } else {
-                    let tone = if i >= danger {
-                        Tone::Danger
-                    } else if i >= warning {
-                        Tone::Warning
-                    } else {
-                        Tone::Success
-                    };
-                    feedback::colors(a, tone).foreground.gpui()
-                };
-                div().flex_1().min_w_0().h(segment_height).rounded(px(2.)).bg(fill)
-            }));
-        let root = div()
-            .id(self.id)
-            .test_support()
-            .role(Role::Meter)
-            .aria_label(self.label.clone())
-            .aria_min_numeric_value(0.)
-            .aria_max_numeric_value(100.)
-            .aria_numeric_value(percent as f64)
-            .aria_value(SharedString::from(format!("{percent}%")))
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(s.gap_sm())
-            .text_color(p.ink.gpui());
-        if self.compact {
-            return root.child(track);
-        }
-        root.w_full()
-            .rounded(a.radius())
-            .border_1()
-            .border_color(a.workspace_colors().edge.gpui())
-            .bg(p.sunken.gpui())
-            .p(s.inset_md())
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_baseline()
-                    .justify_between()
-                    .gap(s.gap_md())
-                    .font_family(a.sans_family())
-                    .type_role(a, TextRole::Body)
-                    .child(self.label)
-                    .child(
-                        div()
-                            .font_family(a.mono_family())
-                            .font_features(crate::tabular_figures())
-                            .text_color(p.muted.gpui())
-                            .child(format!("{percent}%")),
-                    ),
-            )
-            .child(track)
-    }
-}
-
-/// Microphone capture toggle paired with live `AudioMeter` and status text.
-#[derive(IntoElement)]
-pub struct VoiceInput {
-    appearance: Appearance,
-    id: ElementId,
-    recording: bool,
-    level: f32,
-    on_toggle: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
-}
-
-impl VoiceInput {
-    pub fn new(appearance: &Appearance, id: impl Into<ElementId>, recording: bool) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            recording,
-            level: 0.,
-            on_toggle: None,
-        }
-    }
-
-    pub fn level(mut self, level: f32) -> Self {
-        self.level = level;
-        self
-    }
-
-    pub fn on_toggle(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_toggle = Some(Rc::new(handler));
-        self
-    }
-}
-
-impl RenderOnce for VoiceInput {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let mut toggle = Button::new(
-            a,
-            (self.id.clone(), "mic"),
-            if self.recording { "Stop recording" } else { "Start recording" },
-        )
-        .variant(if self.recording {
-            ButtonVariant::Primary
-        } else {
-            ButtonVariant::Secondary
-        })
-        .tone(if self.recording { Tone::Danger } else { Tone::Neutral })
-        // The web toggle is a Button at `sm`.
-        .size(ControlSize::Sm);
-        if let Some(handler) = self.on_toggle {
-            toggle = toggle.on_click(move |ev, win, cx| handler(ev, win, cx));
-        }
-        div()
-            .id(self.id.clone())
-            .test_support()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(s.gap_md())
-            .child(toggle)
-            // The web shows the level only while recording, as the compact meter.
-            .when(self.recording, |row| {
-                row.child(AudioMeter::new(a, (self.id, "meter"), self.level).compact(true))
-            })
-    }
-}
-
-/// Inline Color Scheme and Density switcher bound directly to `Appearance`.
-#[derive(IntoElement)]
-pub struct AppearanceSwitch {
-    appearance: Appearance,
-    id: ElementId,
-    on_scheme: Option<Rc<dyn Fn(Scheme, &mut Window, &mut App)>>,
-    on_density: Option<Rc<dyn Fn(Density, &mut Window, &mut App)>>,
-}
-
-impl AppearanceSwitch {
-    pub fn new(appearance: &Appearance, id: impl Into<ElementId>) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            on_scheme: None,
-            on_density: None,
-        }
-    }
-
-    pub fn on_scheme(mut self, handler: impl Fn(Scheme, &mut Window, &mut App) + 'static) -> Self {
-        self.on_scheme = Some(Rc::new(handler));
-        self
-    }
-
-    pub fn on_density(mut self, handler: impl Fn(Density, &mut Window, &mut App) + 'static) -> Self {
-        self.on_density = Some(Rc::new(handler));
-        self
-    }
-}
-
-impl RenderOnce for AppearanceSwitch {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let active_scheme = a.scheme();
-        let active_density = a.density();
-
-        let mut row = div()
-            .id(self.id.clone())
-            .test_support()
-            .role(Role::Group)
-            .aria_label("Appearance")
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(s.gap_sm());
-
-        let mut schemes = ToggleGroup::new(
-            a,
-            (self.id.clone(), "scheme"),
-            "Esquema de cores",
-            Scheme::ALL.map(|scheme| ToggleOption::new(scheme.key(), scheme.label())),
-        )
-        .option_parent(self.id.clone())
-        .size(ControlSize::Sm)
-        .label_hidden(true)
-        .value(active_scheme.key())
-        .disabled(self.on_scheme.is_none());
-        if let Some(change) = self.on_scheme {
-            schemes = schemes.on_change(move |key, window, cx| {
-                if let Some(scheme) = Scheme::ALL.into_iter().find(|s| s.key() == key.as_ref()) {
-                    change(scheme, window, cx);
-                }
-            });
-        }
-        row = row.child(schemes);
-
-        if let Some(change) = self.on_density {
-            row = row.child(
-                ToggleGroup::new(
-                    a,
-                    (self.id.clone(), "density"),
-                    "Densidade",
-                    Density::ALL.map(|density| ToggleOption::new(density.key(), density.label())),
-                )
-                .option_parent(self.id)
-                .size(ControlSize::Sm)
-                .label_hidden(true)
-                .value(active_density.key())
-                .on_change(move |key, window, cx| {
-                    if let Some(density) = Density::ALL.into_iter().find(|d| d.key() == key.as_ref()) {
-                        change(density, window, cx);
-                    }
-                }),
-            );
-        }
-        row
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::audio_segments;
-
-    /// The web's track: twenty segments, warning from the sixteenth and danger from
-    /// the nineteenth; compact keeps six, warning from the fifth and danger the sixth.
-    #[test]
-    fn an_audio_meter_lights_the_web_s_segments() {
-        assert_eq!(audio_segments(false), (20, 15, 18));
-        assert_eq!(audio_segments(true), (6, 4, 5));
+        group.controls(move |_| [fields]).into_any_element()
     }
 }

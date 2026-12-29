@@ -1,6 +1,6 @@
 use crate::{Appearance, specs::stack as spec};
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
     TestSupportExt, Window, div,
 };
 
@@ -24,6 +24,27 @@ pub enum StackGap {
     LayoutMd,
     LayoutLg,
     Section,
+}
+
+impl StackGap {
+    fn step(self) -> spec::Gap {
+        match self {
+            Self::None => spec::Gap::None,
+            Self::Sm => spec::Gap::Sm,
+            Self::Md => spec::Gap::Md,
+            Self::Lg => spec::Gap::Lg,
+            Self::LayoutSm => spec::Gap::LayoutSm,
+            Self::LayoutMd => spec::Gap::LayoutMd,
+            Self::LayoutLg => spec::Gap::LayoutLg,
+            Self::Section => spec::Gap::Section,
+        }
+    }
+
+    /// The room it is at this Density, for a component that lays its own children out.
+    #[allow(dead_code)] // The Application Kit's.
+    pub(crate) fn room(self, a: &Appearance) -> Pixels {
+        spec::resolve(spec::Props { gap: self.step(), ..Default::default() }).root.resolve_gap(a).unwrap_or_default()
+    }
 }
 
 /// Cross-axis alignment of Stack children, matching Web `StackAlign`.
@@ -129,16 +150,7 @@ impl RenderOnce for Stack {
                 StackDirection::Column => spec::Direction::Column,
                 StackDirection::Row => spec::Direction::Row,
             },
-            gap: match self.gap {
-                StackGap::None => spec::Gap::None,
-                StackGap::Sm => spec::Gap::Sm,
-                StackGap::Md => spec::Gap::Md,
-                StackGap::Lg => spec::Gap::Lg,
-                StackGap::LayoutSm => spec::Gap::LayoutSm,
-                StackGap::LayoutMd => spec::Gap::LayoutMd,
-                StackGap::LayoutLg => spec::Gap::LayoutLg,
-                StackGap::Section => spec::Gap::Section,
-            },
+            gap: self.gap.step(),
             justify: match self.justify {
                 StackJustify::Start => spec::Justify::Start,
                 StackJustify::Center => spec::Justify::Center,

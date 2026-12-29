@@ -29,7 +29,6 @@ fn table_rows(results: &Results) -> Vec<Vec<SharedString>> {
 struct Worktrees {
     appearance: Appearance,
     project: Entity<InputState>,
-    actions: Toolbar,
     inventory: Inventory,
     filters: DashboardFilters<Query>,
     results: Results,
@@ -67,8 +66,6 @@ impl Worktrees {
         Self {
             appearance,
             project,
-            // In the filter row beside the fields: no box of its own.
-            actions: Toolbar::new("actions", "Filter actions").plain(),
             inventory,
             filters,
             results,
@@ -133,11 +130,16 @@ impl Render for Worktrees {
                     .child(Field::new(a, "project", "Project").text_input(&self.project, cx)),
             )
             .child(period)
-            .child(self.actions.render(
-                a,
-                vec![ToolbarItem::new(0, apply), ToolbarItem::new(1, clear)],
-                cx,
-            ));
+            // In the filter row beside the fields: no box of its own.
+            .child(
+                Toolbar::new(
+                    a,
+                    "actions",
+                    "Filter actions",
+                    [ToolbarItem::button("apply", apply), ToolbarItem::button("clear", clear)],
+                )
+                .plain(),
+            );
         let mut measured = KpiCard::new(
             a,
             "measured",

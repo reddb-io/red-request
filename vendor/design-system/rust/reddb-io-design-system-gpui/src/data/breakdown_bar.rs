@@ -89,6 +89,21 @@ impl BreakdownBar {
         self
     }
 }
+/// The web's `breakdownItems` paint: an item without a Series Role takes
+/// `--reddb-color-chart-<n>` by its sorted ID, so reordering items never repaints one.
+fn item_colors(a: &Appearance, items: &[BreakdownItem]) -> Vec<gpui_kit::Hsla> {
+    let ids: Vec<&str> = items.iter().map(|item| item.id.as_ref()).collect();
+    let (positions, count) = super::charts::automatic_chart_positions(&ids);
+    items
+        .iter()
+        .zip(positions)
+        .map(|(item, position)| {
+            item.series
+                .map_or_else(|| a.chart_color(position, count), |role| a.series_color(role))
+                .gpui()
+        })
+        .collect()
+}
 impl RenderOnce for BreakdownBar {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let a = &self.a;
@@ -99,10 +114,8 @@ impl RenderOnce for BreakdownBar {
         let active = self.selected.filter(|id| self.items.iter().any(|item| &item.id == id));
         let mut track = slots.track.apply(div(), a).w_full();
         let mut legend = slots.legend.apply(div(), a).gap_y(s.gap_sm());
-        for (i, item) in self.items.into_iter().enumerate() {
-            let color = a
-                .series_color(item.series.unwrap_or(SeriesRole::CATEGORICAL[i % SeriesRole::CATEGORICAL.len()]))
-                .gpui();
+        let colors = item_colors(a, &self.items);
+        for (i, (item, color)) in self.items.into_iter().zip(colors).enumerate() {
             let dimmed = active.as_ref().is_some_and(|id| id != &item.id);
             if item.value > 0. {
                 track = track.child(
@@ -170,5 +183,36 @@ impl RenderOnce for BreakdownBar {
             .flex_col()
             .child(track)
             .child(legend)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Scheme;
+    use gpui_kit::{HeadlessAppContext, platform};
+    use std::sync::Arc;
+
+    /// The web paints `wait` with chart-2 and `download` with chart-1 (sorted IDs), whatever their order.
+    #[test]
+    fn items_without_a_role_take_the_webs_chart_palette_by_sorted_id() {
+        let mut app = HeadlessAppContext::with_asset_source(
+            platform::current_platform(true).text_system(),
+            Arc::new(crate::Assets),
+        );
+        app.update(|cx| {
+            for scheme in [Scheme::Light, Scheme::Dark] {
+                let a = Appearance::initialize(cx, scheme);
+                let items = [
+                    BreakdownItem::new("wait", "Wait", 2.),
+                    BreakdownItem::new("download", "Download", 1.),
+                    BreakdownItem::new("dns", "DNS", 1.).series(SeriesRole::Three),
+                ];
+                let colors = item_colors(&a, &items);
+                assert_eq!(colors[0], a.chart_color(2, 3).gpui());
+                assert_eq!(colors[1], a.chart_color(1, 3).gpui());
+                assert_eq!(colors[2], a.series_color(SeriesRole::Three).gpui());
+            }
+        });
     }
 }

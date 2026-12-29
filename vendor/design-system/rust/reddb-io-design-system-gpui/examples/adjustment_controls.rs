@@ -1,7 +1,7 @@
 use reddb_design_system_gpui::{
     automation::Runner,
     base::{
-        Appearance, AppearanceSwitch, Density, Scheme, Slider, SliderState, ToggleButton, ToggleGroup, ToggleOption,
+        Appearance, AppearanceAxis, AppearanceSwitch, Density, Scheme, SelectOption, Slider, SliderState, ToggleButton, ToggleGroup, ToggleOption,
     },
     gpui::{
         AppContext as _, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
@@ -88,25 +88,42 @@ impl Render for Controls {
                     ),
                 )
                 .child(
-                    AppearanceSwitch::new(&self.appearance, "appearance")
-                        .on_scheme({
-                            let owner = cx.weak_entity();
-                            move |scheme, _, cx| {
-                                let _ = owner.update(cx, |view, cx| {
-                                    view.appearance.set_scheme(scheme, cx);
-                                    cx.notify();
-                                });
-                            }
-                        })
-                        .on_density({
-                            let owner = cx.weak_entity();
-                            move |density, _, cx| {
-                                let _ = owner.update(cx, |view, cx| {
-                                    view.appearance = view.appearance.region(Some(density));
-                                    cx.notify();
-                                });
-                            }
-                        }),
+                    AppearanceSwitch::new(
+                        &self.appearance,
+                        "scheme",
+                        AppearanceAxis::ColorScheme,
+                        "Esquema de cores",
+                        Scheme::ALL.map(|scheme| SelectOption::new(scheme.key(), scheme.label())),
+                    )
+                    .on_change({
+                        let owner = cx.weak_entity();
+                        move |_, chosen, _, cx| {
+                            let Some(scheme) = Scheme::ALL.into_iter().find(|scheme| scheme.key() == chosen.as_ref()) else { return };
+                            let _ = owner.update(cx, |view, cx| {
+                                view.appearance.set_scheme(scheme, cx);
+                                cx.notify();
+                            });
+                        }
+                    }),
+                )
+                .child(
+                    AppearanceSwitch::new(
+                        &self.appearance,
+                        "density",
+                        AppearanceAxis::Density,
+                        "Densidade",
+                        Density::ALL.map(|density| SelectOption::new(density.key(), density.label())),
+                    )
+                    .on_change({
+                        let owner = cx.weak_entity();
+                        move |_, chosen, _, cx| {
+                            let Some(density) = Density::ALL.into_iter().find(|density| density.key() == chosen.as_ref()) else { return };
+                            let _ = owner.update(cx, |view, cx| {
+                                view.appearance = view.appearance.region(Some(density));
+                                cx.notify();
+                            });
+                        }
+                    }),
                 ),
         )
     }
@@ -183,7 +200,7 @@ mod tests {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: point(px(0.), px(0.)),
-                        size: size(px(520.), px(620.)),
+                        size: size(px(520.), px(760.)),
                     })),
                     focus: false,
                     show: false,
@@ -211,6 +228,7 @@ mod tests {
                     let pressed_fill = appearance.palette().selected.gpui();
                     let accent = appearance.palette().primary.gpui();
                     let ink = appearance.palette().ink.gpui();
+                    let quiet = appearance.quiet_defaults();
                     let mut agent = Automation::new(window, "controls")
                         .allow_slider_adjustments(["zoom".into(), "locked".into()]);
                     let snapshot = agent.observe(window, cx).unwrap();
@@ -258,12 +276,8 @@ mod tests {
                         Err(Error::StaleObservation)
                     );
                     assert_eq!(window.find("pin").checked(), Some(true));
-                    let option = |key: &'static str| (ElementId::from("appearance"), key);
-                    for choice in Scheme::ALL {
-                        assert_eq!(window.find(option(choice.key())).checked(), Some(choice == scheme));
-                    }
-                    for choice in Density::ALL {
-                        assert_eq!(window.find(option(choice.key())).checked(), Some(choice == density));
+                    for axis in ["scheme", "density"] {
+                        assert_eq!(window.within(axis).find("select-trigger").bounds().size.height, row);
                     }
                     let quads = window.painted_quads();
                     let has_fill = |color: Hsla| {
@@ -273,13 +287,29 @@ mod tests {
                     };
                     assert!(has_fill(pressed_fill));
                     assert!(has_fill(accent));
+                    // The chosen segment's ink edge, 2px at its foot, clipped to the group's corners.
+                    // Its corners make GPUI paint it in strips, each the whole quad behind its own
+                    // mask, so what shows is from the first strip's top to the last one's bottom.
+                    // At the quiet defaults the group is filled, and the fill alone marks it.
+                    let edges: Vec<f32> = quads
+                        .iter()
+                        .filter(|quad| quad.background.as_solid() == Some(ink))
+                        .map(|quad| {
+                            let strips = quads
+                                .iter()
+                                .filter(|strip| strip.background.as_solid() == Some(ink) && strip.bounds == quad.bounds)
+                                .map(|strip| strip.bounds.intersect(&strip.content_mask.bounds))
+                                .filter(|strip| strip.size.width.as_f32() > 0. && strip.size.height.as_f32() > 0.);
+                            let (top, bottom) = strips.fold((f32::MAX, f32::MIN), |(top, bottom), strip| {
+                                let y = strip.origin.y.as_f32();
+                                (top.min(y), bottom.max(y + strip.size.height.as_f32()))
+                            });
+                            (bottom - top) / window.scale_factor()
+                        })
+                        .collect();
                     assert!(
-                        quads
-                            .iter()
-                            .any(|quad| quad.background.as_solid() == Some(ink)
-                                && (quad.bounds.size.height.as_f32() / window.scale_factor() - 2.)
-                                    .abs()
-                                    < 0.5)
+                        quiet || edges.iter().any(|edge| (edge - 2.).abs() < 0.5),
+                        "{scheme:?} {density:?}: {edges:?}"
                     );
                     window.click((ElementId::from("layout"), "list"), cx);
                     window.press("right", cx);
@@ -334,24 +364,31 @@ mod tests {
                     assert_eq!(window.find("range").value(), Some("50"));
                 }
             }
-
-            // Each axis has its own keyboard group and retains the other's selection.
-            let option = |key: &'static str| (ElementId::from("appearance"), key);
-            window.click(option("light"), cx);
-            window.render_frame(cx);
-            assert_eq!(view.read(cx).appearance.scheme(), Scheme::Light);
-            assert_eq!(view.read(cx).appearance.density(), Density::Spacious);
-            window.press("right", cx);
-            window.render_frame(cx);
-            assert_eq!(window.find(option("dark")).checked(), Some(true));
-            window.click(option("compact"), cx);
-            window.render_frame(cx);
-            assert_eq!(view.read(cx).appearance.density(), Density::Compact);
-            window.press("end", cx);
-            window.render_frame(cx);
-            assert_eq!(window.find(option("spacious")).checked(), Some(true));
-            assert_eq!(view.read(cx).appearance.scheme(), Scheme::Dark);
         })
         .unwrap();
+
+        // Each switch changes its own axis and leaves the other. Each step has its own update, so
+        // the list opens before a choice and closes after it.
+        let mut choose = |axis: &'static str, option: &'static str| {
+            app.update_window(handle, |_, window, cx| window.within(axis).click("select-trigger", cx)).unwrap();
+            app.run_until_parked();
+            app.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.click(option, cx);
+            })
+            .unwrap();
+            app.run_until_parked();
+            app.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+            app.update(|cx| {
+                let appearance = &view.read(cx).appearance;
+                (appearance.scheme(), appearance.density())
+            })
+        };
+        let last = Scheme::ALL[Scheme::ALL.len() - 1];
+        let other = if last == Scheme::Light { Scheme::Dark } else { Scheme::Light };
+        assert_eq!(choose("scheme", other.key()), (other, Density::Spacious));
+        assert_eq!(choose("scheme", last.key()), (last, Density::Spacious));
+        assert_eq!(choose("density", Density::Compact.key()), (last, Density::Compact));
+        assert_eq!(choose("density", Density::Spacious.key()), (last, Density::Spacious));
     }
 }

@@ -265,10 +265,9 @@ mod tests {
                     };
                     assert_eq!(sync.bounds().size, size(px(expected), px(expected)));
                     assert_eq!(window.find("loading-block").bounds().size.height, large);
-                    assert_eq!(
-                        window.find("loading-circle").bounds().size,
-                        size(px(48.), px(48.))
-                    );
+                    // A loading circle holds the place of the Avatar it becomes.
+                    let avatar = window.find("avatar").bounds().size;
+                    assert_eq!(window.find("loading-circle").bounds().size, avatar);
                     let surface = cx.theme().muted;
                     assert!(window.painted_quads().iter().any(|quad| {
                         quad.background.as_solid() == Some(surface)

@@ -1,7 +1,7 @@
-use super::overlays::overlay;
-use crate::{Appearance, TextRole, TypeRole as _};
+use super::{FieldSize, overlays::{overlay, surface_width}, spec_sizes::field_step};
+use crate::{Appearance, TextRole, TypeRole as _, specs::popover as popover_spec};
 use gpui_kit::{
-    Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle,
+    Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, KeyboardButton, ParentElement as _, RenderOnce, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
     UnderlineStyle, Window,
@@ -15,6 +15,41 @@ use std::{rc::Rc, time::Duration};
 type Open = Box<dyn Fn(&str, &ClickEvent, &mut Window, &mut App)>;
 pub(super) type Navigate = Rc<dyn Fn(&str, &ClickEvent, &mut Window, &mut App)>;
 
+/// A link's name, state and destination, for a part that draws it its own way.
+pub(super) struct Destination {
+    pub(super) id: ElementId,
+    pub(super) label: SharedString,
+    pub(super) disabled: bool,
+    pub(super) current: bool,
+    visit: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
+}
+
+impl Destination {
+    /// The link as a control without a look. `then` runs after a visit: a menu that closes.
+    pub(super) fn control(&self, then: Option<Rc<dyn Fn(&mut Window, &mut App)>>) -> Button {
+        let visit = self.visit.clone();
+        Button::new(self.id.clone())
+            .role(Role::Link)
+            .accessibility_label(self.label.clone())
+            .disabled(self.disabled)
+            .aria_selected(self.current)
+            .on_click(move |event, window, cx| {
+                if spacebar(event) {
+                    return;
+                }
+                visit(event, window, cx);
+                if let Some(then) = &then {
+                    then(window, cx);
+                }
+            })
+    }
+}
+
+/// A link answers to Enter, not to Space.
+fn spacebar(event: &ClickEvent) -> bool {
+    matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Space)
+}
+
 /// A named RedDB link with a product-owned navigation strategy.
 #[derive(IntoElement)]
 pub struct Link {
@@ -24,8 +59,11 @@ pub struct Link {
     href: SharedString,
     open: Open,
     disabled: bool,
+    current: bool,
     content: Option<AnyElement>,
     caption: bool,
+    role: Option<TextRole>,
+    weight: Option<FontWeight>,
 }
 
 impl Link {
@@ -44,8 +82,11 @@ impl Link {
             href: href.into(),
             open: Box::new(open),
             disabled: false,
+            current: false,
             content: None,
             caption: false,
+            role: None,
+            weight: None,
         }
     }
 
@@ -55,38 +96,83 @@ impl Link {
         self
     }
 
-    pub(super) fn content(mut self, content: impl IntoElement) -> Self {
+    /// Marks the place the person is at, as the web's `aria-current`. A [`super::Navbar`] draws it
+    /// selected, over an underline that slides there from the one it left.
+    pub fn current(mut self, current: bool) -> Self {
+        self.current = current;
+        self
+    }
+
+    pub(super) fn destination(self) -> Destination {
+        let (href, open) = (self.href, self.open);
+        Destination {
+            id: self.id,
+            label: self.label,
+            disabled: self.disabled,
+            current: self.current,
+            visit: Rc::new(move |event, window, cx| open(&href, event, window, cx)),
+        }
+    }
+
+    /// Shows this in place of the label, which keeps naming the link.
+    pub(crate) fn content(mut self, content: impl IntoElement) -> Self {
         self.content = Some(content.into_any_element());
         self
     }
 
-    pub(super) fn caption(mut self) -> Self {
+    /// Reads as the text it stands for, such as a card's heading, where the web's link inherits it.
+    pub(crate) fn role(mut self, role: TextRole) -> Self {
+        self.role = Some(role);
+        self
+    }
+
+    /// The weight of the text it stands for, over its role's own.
+    pub(crate) fn weight(mut self, weight: FontWeight) -> Self {
+        self.weight = Some(weight);
+        self
+    }
+
+    /// In muted ink until it is pointed at, at the caption's size unless it has a role.
+    pub(crate) fn caption(mut self) -> Self {
         self.caption = true;
         self
     }
 
-    fn native(self) -> Button {
+    fn native(self, scale: f32) -> Button {
         let appearance = &self.appearance;
         let palette = appearance.palette();
         let focus = appearance.workspace_colors().focus.gpui();
         let caption = self.caption;
-        let ink = palette.ink.gpui();
-        let role = if caption { TextRole::Caption } else { TextRole::Body };
+        // The Spec's ink: the foreground copy colour, not the accent.
+        let ink = crate::specs::link::resolve(crate::specs::link::Props {})
+            .root
+            .text
+            .map_or(palette.ink.gpui(), |text| text.color(appearance));
+        let role = self.role.unwrap_or(if caption { TextRole::Caption } else { TextRole::Body });
+        let family = self.role.map_or_else(|| appearance.sans_family(), |role| appearance.text_family(role));
         // As on the web, the link keeps its line box and its pointer target reaches the
         // target floor around it: padding grows the hit area, an equal negative margin
         // keeps the layout on the line.
         let target = appearance.spatial().target_min();
-        let bleed = ((target - appearance.text_line_height(role)) / 2.).max(px(0.));
+        let extra = ((target - appearance.text_line_height(role)).max(px(0.)) * scale).ceil();
+        let above = (extra / 2.).ceil() / scale;
+        let below = (extra / 2.).floor() / scale;
         Button::new(self.id)
             .role(Role::Link)
             .accessibility_label(self.label.clone())
             .disabled(self.disabled)
-            .py(bleed)
-            .my(-bleed)
+            .when(self.current, |link| link.aria_selected(true))
+            .pt(above)
+            .pb(below)
+            .mt(-above)
+            .mb(-below)
             .min_w(target)
+            // A web link's words start at the line's start, even where its box stretches.
+            .justify_start()
             .rounded(appearance.radius())
-            .font_family(appearance.sans_family())
+            .font_family(family)
             .type_role(appearance, role)
+            .when_some(self.weight, |link, weight| link.font_weight(weight))
             .text_color(if caption { palette.muted.gpui() } else { ink })
             .when(caption, |link| link.max_w_full())
             .underline()
@@ -111,8 +197,7 @@ impl Link {
                     })
             })
             .on_click(move |event, window, cx| {
-                if !matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Space)
-                {
+                if !spacebar(event) {
                     (self.open)(&self.href, event, window, cx);
                 }
             })
@@ -121,8 +206,8 @@ impl Link {
 }
 
 impl RenderOnce for Link {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.native()
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        self.native(window.scale_factor())
     }
 }
 
@@ -133,6 +218,7 @@ pub struct LinkPreview {
     link: Link,
     label: SharedString,
     content: AnyElement,
+    size: FieldSize,
     anchor: Anchor,
     open_delay: Duration,
     close_delay: Duration,
@@ -152,10 +238,18 @@ impl LinkPreview {
             link,
             label: label.into(),
             content: content.into_any_element(),
+            size: FieldSize::default(),
             anchor: Anchor::BottomCenter,
             open_delay: Duration::from_millis(700),
             close_delay: Duration::from_millis(300),
         }
+    }
+
+    /// The preview's size, its width and inset: from `Xs` (192px) to `Xl` (512px), `Md` (320px) by
+    /// default. The inset follows Density.
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
+        self
     }
 
     /// Sets the GPUI Kit anchor. The default attaches the bottom of the panel above the link.
@@ -214,7 +308,7 @@ impl RenderOnce for LinkPreview {
         let surface_id = (self.id.clone(), "surface");
         let preview = state.read(cx);
         let generation = preview.generation;
-        let trigger = self.link.native().track_focus(&preview.focus);
+        let trigger = self.link.native(window.scale_factor()).track_focus(&preview.focus);
         let reset = state.clone();
         // Remount the hover state after Escape so a pointer left in the
         // removed panel cannot keep the next preview open.
@@ -234,20 +328,22 @@ impl RenderOnce for LinkPreview {
                 })
                 .trigger(trigger)
                 .content(move |_, window, cx| {
-                    let inset = appearance.spatial().inset_md();
+                    // The Popover's own panel: its surface, edge, radius and each size's inset.
+                    let panel = popover_spec::resolve(popover_spec::Props { size: field_step!(popover_spec, self.size) })
+                        .root
+                        .apply_styled(overlay(&appearance, cx), &appearance)
+                        .flex_col();
                     let margin = appearance.spatial().gap_md();
                     let viewport = window.viewport_size();
                     let pop_id: ElementId = (panel_id.0.clone(), "panel-pop").into();
                     div().id(surface_id).child(super::motion::surface_pop(
-                        overlay(&appearance, cx)
+                        panel
                             .id(panel_id)
                             .test_support()
                             .role(Role::Dialog)
                             .aria_label(self.label)
-                            .w(px(320.).min((viewport.width - 2. * margin).max(px(1.))))
+                            .w(surface_width(self.size).min((viewport.width - 2. * margin).max(px(1.))))
                             .max_h((viewport.height - 2. * margin).max(px(1.)))
-                            .p(inset)
-                            .rounded(appearance.panel_radius())
                             .overflow_y_scroll()
                             .child(self.content),
                         pop_id,

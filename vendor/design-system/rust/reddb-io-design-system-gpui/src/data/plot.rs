@@ -63,9 +63,49 @@ pub(super) fn number(value: f64) -> String {
     }
 }
 
+/// The web's `formatChartNumber`: at most two decimals, trailing zeros dropped, no `-0`.
+pub(super) fn format_chart_number(value: f64) -> String {
+    let text = format!("{value:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" { "0".to_owned() } else { text.to_owned() }
+}
+
+/// The web's `number`: at most two decimals with grouped thousands, and "12.35K" from ten
+/// thousand up.
+pub(super) fn format_number(value: f64) -> String {
+    let round = |value: f64| format_chart_number((value * 100.).round() / 100.);
+    if !value.is_finite() {
+        return if value.is_nan() { "NaN".into() } else if value > 0. { "∞".into() } else { "-∞".into() };
+    }
+    if value.abs() >= 10_000. {
+        let mut step = ((value.abs().log10() / 3.) as i32).clamp(1, 4);
+        // 999,999 rounds up to the next unit.
+        if step < 4 && (value.abs() / 1000f64.powi(step) * 100.).round() >= 100_000. {
+            step += 1;
+        }
+        return format!("{}{}", round(value / 1000f64.powi(step)), ["K", "M", "B", "T"][step as usize - 1]);
+    }
+    let text = round(value);
+    let (sign, digits) = text.strip_prefix('-').map_or(("", text.as_str()), |digits| ("-", digits));
+    let (whole, rest) = digits.find('.').map_or((digits, ""), |dot| digits.split_at(dot));
+    match whole.len() {
+        4.. => format!("{sign}{},{}{rest}", &whole[..whole.len() - 3], &whole[whole.len() - 3..]),
+        _ => text,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn numbers_read_as_the_webs() {
+    let read = [0., -0.001, 0.125, 1420., -1234.567, 9999.999, 12_345., 999_999., 2_500_000.].map(format_number);
+    assert_eq!(read, ["0", "0", "0.13", "1,420", "-1,234.57", "10,000", "12.35K", "1M", "2.5M"]);
+}
+
 pub(super) struct Trace {
     pub shape: Option<ChartCurve>,
     pub dashed: bool,
+    /// The line's width.
+    pub stroke: Pixels,
     pub color: Hsla,
     pub points: Vec<Option<(f32, f32)>>,
 }
@@ -154,6 +194,7 @@ pub(super) fn drawing(
                                 area_opacity,
                                 trace.shape.unwrap_or(curve),
                                 trace.dashed,
+                                trace.stroke,
                             );
                         }
                     }
@@ -224,6 +265,7 @@ pub(super) fn paint_trace(
     area_opacity: f32,
     curve: ChartCurve,
     dashed: bool,
+    stroke: Pixels,
 ) {
     let Some(first) = points.next() else { return };
     let Some(second) = points.next() else {
@@ -236,7 +278,7 @@ pub(super) fn paint_trace(
         ));
         return;
     };
-    let mut line = PathBuilder::stroke(px(2.));
+    let mut line = PathBuilder::stroke(stroke);
     if dashed {
         line = line.dash_array(&[px(4.), px(3.)]);
     }
@@ -408,22 +450,6 @@ pub(super) fn empty(appearance: &Appearance) -> impl IntoElement + Styled + use<
             .text_color(appearance.palette().muted.gpui())
             .child("No samples"),
     )
-}
-
-pub(super) fn axis(appearance: &Appearance, range: Range) -> impl IntoElement + Styled + use<> {
-    div()
-        .flex()
-        .flex_col()
-        .justify_between()
-        .items_end()
-        .children(
-            [range.max, range.min.midpoint(range.max), range.min].map(|value| {
-                appearance
-                    .text(TextRole::Caption)
-                    .text_color(appearance.palette().muted.gpui())
-                    .child(number(value))
-            }),
-        )
 }
 
 #[cfg(test)]

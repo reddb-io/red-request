@@ -3,7 +3,7 @@ use crate::specs::description_list as spec;
 use gpui_kit::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, base::ElementExt as _, div,
+    Styled as _, TestSupportExt as _, Window, base::{ElementExt as _, LogicalStyledExt as _}, div,
     prelude::FluentBuilder as _,
 };
 
@@ -18,7 +18,7 @@ pub enum DescriptionListGap {
 
 /// Each pair's row, as the web's `size`: `Xs` exactly row-xs in the caption
 /// role and `Sm` exactly row-sm, for a dense readout; `Md` (default) the
-/// padded rows the gap tier sets; `Lg` those rows on the lg control height.
+/// padded rows the gap tier sets; `Lg` and `Xl` those rows on their control's height.
 pub type DescriptionListSize = spec::Size;
 
 /// One term and its associated definition.
@@ -61,6 +61,7 @@ pub struct DescriptionList {
     gap: DescriptionListGap,
     dividers: bool,
     size: DescriptionListSize,
+    halves: bool,
 }
 
 impl DescriptionList {
@@ -79,7 +80,14 @@ impl DescriptionList {
             gap: DescriptionListGap::Medium,
             dividers: true,
             size: DescriptionListSize::Md,
+            halves: false,
         }
+    }
+
+    /// Two equal columns with each detail at the end, as the web's PropertyPanel lays its list out.
+    pub(crate) fn halves(mut self) -> Self {
+        self.halves = true;
+        self
     }
 
     /// Sets the gap tier independently of Density.
@@ -88,7 +96,7 @@ impl DescriptionList {
         self
     }
 
-    /// Each pair's row, from the Spec: `Xs`/`Sm` exactly their row role, `Md` (default)/`Lg` padded.
+    /// Each pair's row, from the Spec: `Xs`/`Sm` exactly their row role, the others padded.
     pub fn size(mut self, size: DescriptionListSize) -> Self {
         self.size = size;
         self
@@ -109,7 +117,7 @@ impl RenderOnce for DescriptionList {
         // The Spec owns each pair's row and type roles, the same as the web recipe.
         let slots = spec::resolve(spec::Props { size: self.size });
         // `xs` and `sm` rows are exactly their row role, so the gap tier does not pad them.
-        let padded = matches!(self.size, DescriptionListSize::Md | DescriptionListSize::Lg);
+        let padded = !matches!(self.size, DescriptionListSize::Xs | DescriptionListSize::Sm);
         let row_pad = if !padded {
             gpui_kit::px(0.)
         } else {
@@ -123,9 +131,13 @@ impl RenderOnce for DescriptionList {
         let palette = appearance.palette();
         let row_gap = spatial.gap_sm();
         let breakpoint = tokens.description_list_breakpoint();
+        // The web's `minmax(10rem, 16rem) minmax(0, 1fr)`: past the breakpoint the term
+        // column always has its 16rem, and the detail takes the rest.
+        let term_width = gpui_kit::px(256.);
         let layout = window.use_keyed_state((self.id.clone(), "columns"), cx, |_, _| false);
         let columns = *layout.read(cx);
         let dividers = self.dividers;
+        let halves = self.halves;
         let total = self.items.len();
         slots
             .root
@@ -156,6 +168,8 @@ impl RenderOnce for DescriptionList {
                     .role(Role::Term)
                     .aria_label(item.term.clone())
                     .min_w_0()
+                    .when(columns && !halves, |term| term.w(term_width).flex_none())
+                    .when(columns && halves, |term| term.flex_1())
                     .child(item.term);
                 let detail = slots
                     .detail
@@ -164,7 +178,8 @@ impl RenderOnce for DescriptionList {
                     .test_support()
                     .role(Role::Definition)
                     .aria_label(item.detail.clone())
-                    .when(columns, |detail| detail.col_span(2))
+                    .when(columns, |detail| detail.flex_1())
+                    .when(halves, |detail| detail.block().text_right())
                     .child(
                         item.content
                             .unwrap_or_else(|| item.detail.into_any_element()),
@@ -174,10 +189,12 @@ impl RenderOnce for DescriptionList {
                     .apply(div(), appearance)
                     .id(item.id)
                     .role(Role::Group)
-                    .grid()
+                    .flex()
                     .gap_x(col_gap)
                     .gap_y(row_gap)
-                    .grid_cols(if columns { 3 } else { 1 })
+                    .when(columns, |row| row.flex_row_dir(cx))
+                    // Stacked, each part keeps the row's whole width at its start.
+                    .when(!columns, |row| row.flex_col().items_stretch())
                     .when(dividers && idx > 0, |row| {
                         row.border_t_1().border_color(palette.border_muted().gpui()).pt(row_pad)
                     })

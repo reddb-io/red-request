@@ -1,9 +1,9 @@
 use super::{
-    IconButton, IconSize,
-    motion::{exit_progress, exit_run, without_hits},
+    FieldSize, IconButton, IconSize, layer,
+    motion::{MorphSources, exit_progress, exit_run, morph, morph_opacity, morph_position, morph_source, text_arrival, without_hits},
     overlays::overlay,
 };
-use crate::{Appearance, ButtonStyle, ControlSize, IconName, specs::dialog as dialog_spec};
+use crate::{Appearance, ButtonStyle, ContainerStep, ControlSize, IconName, specs::dialog as dialog_spec};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
@@ -22,23 +22,59 @@ use std::{
 type OpenChange = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 type Actions = Box<dyn FnOnce(DialogPanel, &mut Window, &mut App) -> AnyElement>;
 
-/// Maximum width of a centered dialog.
-#[derive(Clone, Copy, Default)]
+/// Maximum width of a centered dialog, on the web's container steps. A side Drawer reaches as far
+/// into the window, and an AlertDialog reads on a narrower measure from `Medium` up.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DialogSize {
+    ExtraSmall,
     Small,
     #[default]
     Medium,
     Large,
+    /// The web's `xl`: the widest layout a page has.
     Wide,
 }
 
 impl DialogSize {
-    fn width(self) -> f32 {
+    fn dialog(self) -> ContainerStep {
         match self {
-            Self::Small => 384.,
-            Self::Medium => 512.,
-            Self::Large => 672.,
-            Self::Wide => 1052.,
+            Self::ExtraSmall => ContainerStep::Xs,
+            Self::Small => ContainerStep::Sm,
+            Self::Medium => ContainerStep::Lg,
+            Self::Large => ContainerStep::TwoXl,
+            Self::Wide => ContainerStep::SevenXl,
+        }
+    }
+
+    fn alert(self) -> ContainerStep {
+        match self {
+            Self::ExtraSmall => ContainerStep::Xs,
+            Self::Small => ContainerStep::Sm,
+            Self::Medium => ContainerStep::Md,
+            Self::Large => ContainerStep::Lg,
+            Self::Wide => ContainerStep::TwoXl,
+        }
+    }
+
+    fn drawer(self) -> ContainerStep {
+        match self {
+            Self::ExtraSmall => ContainerStep::Xs,
+            Self::Small => ContainerStep::Sm,
+            Self::Medium => ContainerStep::Md,
+            Self::Large => ContainerStep::TwoXl,
+            Self::Wide => ContainerStep::FourXl,
+        }
+    }
+}
+
+impl From<FieldSize> for DialogSize {
+    fn from(size: FieldSize) -> Self {
+        match size {
+            FieldSize::Xs => Self::ExtraSmall,
+            FieldSize::Sm => Self::Small,
+            FieldSize::Md => Self::Medium,
+            FieldSize::Lg => Self::Large,
+            FieldSize::Xl => Self::Wide,
         }
     }
 }
@@ -105,6 +141,8 @@ struct ModalState {
     /// When it last closed. Until its exit runs out, the closed modal still
     /// draws as it leaves, out of reach of the pointer and the keyboard.
     closed_at: Option<Instant>,
+    /// When it last opened, for a morph out of its source.
+    opened_at: Option<Instant>,
     /// Holds the leaving copy, for the keyboard guard to tell where focus is.
     /// Not a tab stop.
     leaving: FocusHandle,
@@ -119,7 +157,9 @@ impl ModalState {
         }
         self.open = open;
         self.generation = self.generation.wrapping_add(1);
-        self.closed_at = (!open).then(|| cx.background_executor().now());
+        let now = cx.background_executor().now();
+        self.closed_at = (!open).then_some(now);
+        self.opened_at = open.then_some(now);
         self.guard = None;
         if open {
             self.previous = window.focused(cx).map(|focus| focus.downgrade());
@@ -148,14 +188,18 @@ pub struct Dialog {
     id: ElementId,
     title: SharedString,
     trigger: Option<SharedString>,
+    trigger_content: Option<AnyElement>,
+    trigger_size: ControlSize,
     description: Option<SharedString>,
     content: Option<AnyElement>,
     actions: Option<Actions>,
     close_label: Option<SharedString>,
-    width: Pixels,
+    size: DialogSize,
     dismissible: bool,
     open: Option<bool>,
     on_open_change: Option<OpenChange>,
+    alert: bool,
+    morph_from: Option<SharedString>,
 }
 
 impl Dialog {
@@ -171,20 +215,47 @@ impl Dialog {
             id: id.into(),
             title: title.into(),
             trigger: None,
+            trigger_content: None,
+            // The web trigger is a secondary Button at `sm`.
+            trigger_size: ControlSize::Sm,
             description: None,
             content: None,
             actions: None,
             close_label: Some("Close".into()),
-            width: px(DialogSize::Medium.width()),
+            size: DialogSize::Medium,
             dismissible: true,
             open: None,
             on_open_change: None,
+            alert: false,
+            morph_from: None,
         }
+    }
+
+    /// The web's AlertDialog: an `alertdialog` on its own Spec at `max-w-md`,
+    /// with no close control and no dismissal from outside.
+    pub(crate) fn alert(mut self) -> Self {
+        self.alert = true;
+        self.close_label = None;
+        self.dismissible = false;
+        self
     }
 
     /// Renders a standard RedDB control to open the modal.
     pub fn trigger(mut self, label: impl Into<SharedString>) -> Self {
         self.trigger = Some(label.into());
+        self
+    }
+
+    /// What the opening control shows in place of its label, which keeps naming it.
+    pub(crate) fn trigger_content(mut self, content: AnyElement) -> Self {
+        self.trigger_content = Some(content);
+        self
+    }
+
+    /// The opening control's size, `Sm` where nothing says otherwise.
+    #[allow(dead_code)] // Only the Marketing kit asks for it.
+    pub(crate) fn trigger_size(mut self, size: ControlSize) -> Self {
+        self.trigger_size = size;
         self
     }
 
@@ -217,9 +288,10 @@ impl Dialog {
         self
     }
 
-    /// Limits the width of a centered dialog.
-    pub fn size(mut self, size: DialogSize) -> Self {
-        self.width = px(size.width());
+    /// Limits the width of a centered dialog, or how far a side Drawer reaches into the window.
+    /// A top or bottom Drawer spans the window whatever the size. `Medium` by default.
+    pub fn size(mut self, size: impl Into<DialogSize>) -> Self {
+        self.size = size.into();
         self
     }
 
@@ -244,6 +316,17 @@ impl Dialog {
         self
     }
 
+    /// Opens out of the [MorphSource] drawn under key, as the web's
+    /// morphFrom: a table row into the inspector drawer, a chart tile into
+    /// its expanded dialog. The surface is drawn growing from the source's box
+    /// to its own place on the settle spring × the Density's tempo, moved and
+    /// clipped, never scaled. At calm, under reduced motion, or with no source
+    /// drawn, it enters as it always does.
+    pub fn morph_from(mut self, key: impl Into<SharedString>) -> Self {
+        self.morph_from = Some(key.into());
+        self
+    }
+
     fn render_modal(
         self,
         side: Option<DrawerSide>,
@@ -260,6 +343,7 @@ impl Dialog {
                 close: cx.focus_handle(),
                 previous: None,
                 closed_at: None,
+                opened_at: None,
                 leaving: cx.focus_handle(),
                 guard: None,
             });
@@ -269,6 +353,7 @@ impl Dialog {
         let modal = state.read(cx);
         let open = modal.open;
         let closed_at = modal.closed_at;
+        let opened_at = modal.opened_at;
         let trigger_focus = modal.trigger.clone();
         let trap_focus = modal.trap.clone();
         let surface_focus = modal.surface.clone();
@@ -281,13 +366,13 @@ impl Dialog {
             change: self.on_open_change,
         };
         let appearance = &self.appearance.for_app(cx);
-        // The web trigger is a secondary Button at `sm`.
         let trigger = self.trigger.map(|label| {
             appearance
-                .with_control_size(ControlSize::Sm)
-                .button(
+                .with_control_size(self.trigger_size)
+                .button_showing(
                     (self.id.clone(), "trigger"),
                     label,
+                    self.trigger_content,
                     ButtonStyle::Outline,
                     None,
                 )
@@ -345,11 +430,16 @@ impl Dialog {
         let available_height = (viewport.height - margin * 2.).max(px(1.));
         let width = match side {
             Some(DrawerSide::Top | DrawerSide::Bottom) => available_width,
-            Some(_) => px(448.).min(available_width),
-            None => self.width.min(available_width),
+            Some(_) => appearance.container(self.size.drawer()).min(available_width),
+            None if self.alert => appearance.container(self.size.alert()).min(available_width),
+            None => appearance.container(self.size.dialog()).min(available_width),
         };
         let full_height = side.is_some_and(DrawerSide::vertical);
-        let slots = dialog_spec::resolve(dialog_spec::Props {});
+        let mut slots = dialog_spec::resolve(dialog_spec::Props {});
+        if self.alert {
+            // An AlertDialog's surface is its own Spec's: Dialog's, narrowed.
+            slots.root = crate::specs::alert_dialog::resolve(crate::specs::alert_dialog::Props {}).root;
+        }
         // The web's X: an icon-only ghost control pinned to the top trailing corner,
         // its glyph the Icon's `lg`, outside the column the Spec's gaps space.
         let close = self.close_label.map(|label| {
@@ -368,10 +458,18 @@ impl Dialog {
                     control
                 })
         });
+        // A title that changes while the modal is open (the next step, a record that loaded) comes
+        // in as an arriving row does, as the web's.
+        let arrival = live
+            .then(|| text_arrival((self.id.clone(), "title-text").into(), &self.title, appearance, window, cx))
+            .flatten();
         let title = slots
             .title
             .apply_text(div(), appearance)
+            .id((self.id.clone(), "title"))
+            .test_support()
             .min_w_0()
+            .when_some(arrival, |title, frame| title.relative().top(frame.offset).opacity(frame.opacity))
             .when(close.is_some(), |title| title.pr(spacing.control_height_md()))
             .child(self.title.clone());
         let description = self
@@ -382,10 +480,17 @@ impl Dialog {
             slots.actions.apply(div(), appearance).child(actions(handle.clone(), window, cx))
         });
         let content = self.content.map(|content| slots.body.apply(div(), appearance).flex_col().child(content));
-        let panel = slots
-            .root
+        // A drawer's surface is its own Spec's: Dialog's, meeting its edge square.
+        let surface = match side {
+            Some(_) => crate::specs::drawer::resolve(crate::specs::drawer::Props {}).root,
+            None => slots.root,
+        };
+        let panel = surface
             .apply_styled(overlay(appearance, cx).id((self.id.clone(), "panel")), appearance)
             .test_support()
+            // The kit's modal node carries the title as its name; the panel says
+            // it is an alert, as the web's `role="alertdialog"`.
+            .when(self.alert, |panel| panel.role(gpui_kit::Role::AlertDialog))
             .when(live, |panel| {
                 panel.track_focus(&surface_focus).tab_group().on_key_down({
                     let handle = handle.clone();
@@ -403,8 +508,6 @@ impl Dialog {
             .when(full_height, |panel| panel.h(available_height))
             .max_h(available_height)
             .flex_col()
-            // A drawer meets its edge square.
-            .when(side.is_some(), |panel| panel.rounded(px(0.)))
             .overflow_y_scroll()
             // The web's order: heading, close, body, actions.
             .child(head)
@@ -451,15 +554,25 @@ impl Dialog {
                         .child(div().size_full().bg(scrim.opacity(0.6 * (1. - gone)))),
                 )
                 .child(div().child(panel));
-            // Under any modal still open, which draws at 10 or above.
             return root.child(
                 deferred(anchored().position(point(px(0.), px(0.))).child(without_hits(host)))
-                    .with_priority(9),
+                    .with_priority(layer::above(layer::LEAVING)),
             );
         }
         let scrim = scrim.opacity(0.6);
         let slide_ms = appearance.motion_spec().slide_duration_ms;
-        let animated_panel: AnyElement = if slide_ms == 0 {
+        // Opening out of a morph source: drawn from its box on the settle
+        // spring, and as it is once it lands, never the slide as well.
+        let morphing = self.morph_from.as_ref().zip(appearance.settle()).zip(opened_at).map(|((key, (spring, run)), at)| {
+            let elapsed = cx.background_executor().now().saturating_duration_since(at);
+            morph_position(spring, run, elapsed).map(|p| (morph_source(key, window, cx), p))
+        });
+        let animated_panel: AnyElement = if let Some(Some((Some(from), p))) = morphing {
+            window.request_animation_frame();
+            morph(panel.opacity(morph_opacity(p)), from, p)
+        } else if matches!(morphing, Some(None)) {
+            panel.into_any_element()
+        } else if slide_ms == 0 {
             panel.into_any_element()
         } else {
             let panel_width = width;
@@ -491,6 +604,8 @@ impl Dialog {
                 )
                 .into_any_element()
         };
+        // Over the layer it opens in, which GPUI Kit adds its own number to.
+        let under = layer::above(0);
         let native = KitDialog::new(cx)
             .accessibility_label(self.title)
             .focus_handle(trap_focus)
@@ -503,7 +618,8 @@ impl Dialog {
                 }
             })
             .backdrop(DialogBackdrop::new().size_full().bg(scrim))
-            .popup(DialogPopup::new().child(animated_panel));
+            .layer(under, true)
+            .popup(DialogPopup::new().child(layer::within(under + layer::DIALOG, animated_panel)));
         root = root.child(match side {
             Some(DrawerSide::Top) => native.items_start(),
             Some(DrawerSide::Right) => native.justify_end(),
@@ -545,6 +661,72 @@ fn keyboard_guard(leaving: FocusHandle, window: &mut Window, cx: &mut App) -> Su
             advance(window, cx);
         }
     })
+}
+
+/// Marks an element a [Dialog::morph_from] or [Drawer] can open out of,
+/// as the web's morphFrom names an element ID: a table row, a chart tile.
+/// It draws child as it is and keeps where it was last drawn under key,
+/// per window.
+pub struct MorphSource {
+    key: SharedString,
+    child: AnyElement,
+}
+
+impl MorphSource {
+    /// Marks child as the morph source key.
+    pub fn new(key: impl Into<SharedString>, child: impl IntoElement) -> Self {
+        Self { key: key.into(), child: child.into_any_element() }
+    }
+}
+
+impl gpui_kit::Element for MorphSource {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui_kit::LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        bounds: gpui_kit::Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let at = (window.window_handle().window_id(), self.key.clone());
+        cx.default_global::<MorphSources>().0.insert(at, bounds);
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        _: gpui_kit::Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
 }
 
 /// Presents a Dialog as a window-edge panel with the same modal controls and lifecycle.
@@ -733,6 +915,123 @@ mod tests {
             window.press("escape", cx);
             window.render_frame(cx);
             assert!(window.try_find((ElementId::from("report"), "panel")).is_none());
+        })
+        .unwrap();
+    }
+
+    struct MorphPage {
+        appearance: Appearance,
+    }
+
+    impl Render for MorphPage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let a = &self.appearance;
+            a.canvas()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                .p(px(8.))
+                .gap(px(8.))
+                .child(MorphSource::new("row-3", div().id("row-3").test_support().w(px(600.)).h(px(36.))))
+                .child(Dialog::new(a, "inspect", "Row 3").trigger("Inspect").morph_from("row-3"))
+        }
+    }
+
+    fn morph_page(app: &mut HeadlessAppContext, motion: MotionLevel) -> (gpui_kit::AnyWindowHandle, Option<(crate::SpringSpec, Duration)>) {
+        app.update(|cx| {
+            let appearance = Appearance::initialize(cx, Scheme::Light);
+            cx.set_reduce_motion(false);
+            let appearance = appearance.for_app(cx).with_motion(motion);
+            let settle = appearance.settle();
+            let (handle, _) = open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(640.), px(480.)),
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| MorphPage { appearance }),
+            )
+            .unwrap();
+            (handle, settle)
+        })
+    }
+
+    #[test]
+    fn a_morph_frame_is_the_webs() {
+        // The web suite's row and drawer: `kits/base/test/morph.test.ts`.
+        let row = Bounds { origin: point(px(24.), px(300.)), size: size(px(600.), px(36.)) };
+        let drawer = Bounds { origin: point(px(576.), px(0.)), size: size(px(448.), px(768.)) };
+        let start = super::super::motion::morph_frame(row, drawer, 0.);
+        assert_eq!(start.offset, point(px(-552.), px(300.)));
+        assert_eq!(start.visible, Bounds { origin: point(px(24.), px(300.)), size: size(px(448.), px(36.)) });
+        assert_eq!(start.opacity, 0.);
+        let end = super::super::motion::morph_frame(row, drawer, 1.);
+        assert_eq!(end.offset, point(px(0.), px(0.)));
+        assert_eq!(end.visible, Bounds { origin: point(px(512.), px(-64.)), size: size(px(576.), px(896.)) });
+        assert_eq!(end.opacity, 1.);
+        assert_eq!(super::super::motion::morph_opacity(0.125), 0.5);
+    }
+
+    #[test]
+    fn a_dialog_opens_out_of_its_morph_source_on_the_settle_spring() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let (handle, settle) = morph_page(&mut app, MotionLevel::Tactile);
+        let (spring, run) = settle.expect("tactile settles");
+        let panel = (ElementId::from("inspect"), "panel");
+        let (row, first) = app
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.click((ElementId::from("inspect"), "trigger"), cx);
+                window.render_frame(cx);
+                (window.find("row-3").bounds(), window.find(panel.clone()).bounds())
+            })
+            .unwrap();
+        // It starts on the row's top-left.
+        assert_eq!(first.origin, row.origin);
+        let half = run / 2;
+        app.advance_clock(half);
+        let middle = app
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.find(panel.clone()).bounds()
+            })
+            .unwrap();
+        app.advance_clock(run);
+        let rest = app
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                window.find(panel.clone()).bounds()
+            })
+            .unwrap();
+        // Landed in its own place, centred in the window.
+        assert_eq!(rest.size, first.size);
+        assert!((rest.center().x - px(320.)).abs() < px(1.), "{rest:?}");
+        // Halfway through the run it is where the spring has carried it.
+        let p = spring.position(0.5 * spring.settle_ms as f32 / 1000.);
+        let expected = row.origin.x + (rest.origin.x - row.origin.x) * p;
+        assert!((middle.origin.x - expected).abs() < px(1.), "{middle:?} vs {expected:?} at {p}");
+    }
+
+    #[test]
+    fn a_calm_dialog_with_a_morph_source_enters_as_it_always_does() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let (handle, settle) = morph_page(&mut app, MotionLevel::Calm);
+        assert!(settle.is_none());
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click((ElementId::from("inspect"), "trigger"), cx);
+            window.render_frame(cx);
+            let panel = window.find((ElementId::from("inspect"), "panel")).bounds();
+            assert!((panel.center().x - px(320.)).abs() < px(1.), "{panel:?}");
         })
         .unwrap();
     }

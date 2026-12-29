@@ -1,10 +1,12 @@
 use crate::base::{
-    Button, ButtonVariant, Card, Meter, NumberTicker, NumberTickerFormat, Text, Tone, feedback,
-    format_ticker_value, status_dot,
+    BadgeVariant, FieldSize, Heading, Meter, NumberTicker, NumberTickerFormat, SectionHeading, SectionHeadingSize,
+    Tone, feedback,
+    format_statistic_value, format_ticker_value, motion, parts::{Chevron, Turn}, spec_sizes::field_step, status_dot,
+    status_mark,
 };
 use crate::{
     Appearance, ControlSize, IconName, TextRole, TypeRole as _, specs::list_row as list_row_spec,
-    specs::page_heading as page_heading_spec,
+    specs::node_badge as node_badge_spec, specs::page_heading as page_heading_spec, specs::pill as pill_spec, specs::usage_meter as usage_meter_spec,
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
@@ -25,17 +27,35 @@ pub struct PageHeading {
     title: SharedString,
     description: Option<SharedString>,
     actions: crate::Children,
+    id: Option<ElementId>,
+    size: FieldSize,
 }
 
 impl PageHeading {
     pub fn new(appearance: &Appearance, title: impl Into<SharedString>) -> Self {
         Self {
             appearance: appearance.clone(),
+            id: None,
+            size: FieldSize::default(),
             context: None,
             title: title.into(),
             description: None,
             actions: crate::Children::new(),
         }
+    }
+
+    /// Names the heading: its title is announced as the page's level-1 heading, at `(id, "title")`,
+    /// and one that changes while its page is open comes in, as the web's does.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// The size of the title, the lines around it and the page's own controls, relative to
+    /// Density. Defaults to `Md`. Set it before [`Self::action_with`], which builds at once.
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
+        self
     }
 
     /// Caller-owned context above the title, such as Breadcrumbs or the
@@ -56,9 +76,9 @@ impl PageHeading {
         self
     }
 
-    /// Build commands at the standard page size even inside a compact shell.
+    /// Build commands at the heading's own size even inside a compact shell.
     pub fn action_with<E: IntoElement>(self, build: impl FnOnce(&Appearance) -> E) -> Self {
-        let controls = self.appearance.form_controls();
+        let controls = self.appearance.form_controls().with_control_size(self.size.controls());
         self.action(build(&controls))
     }
 
@@ -77,12 +97,18 @@ impl PageHeading {
 }
 
 impl RenderOnce for PageHeading {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let a = &self.appearance.for_app(cx);
         let p = a.palette();
         // The layout, the rule and the slots' roles and inks are the Spec's
         // (page-heading.spec.json), as the web's recipe extends it.
-        let slots = page_heading_spec::resolve(page_heading_spec::Props {});
+        let slots = page_heading_spec::resolve(page_heading_spec::Props {
+            size: field_step!(page_heading_spec, self.size),
+        });
+        let title_id = self.id.map(|id| ElementId::from((id, "title")));
+        let arrival = title_id
+            .clone()
+            .and_then(|id| motion::text_arrival(id, &self.title, a, window, cx));
         // The text slots are blocks, as the web's, so a long line wraps to the
         // slot's width instead of running on (`SpecSlot::apply_text`).
         let mut identity = slots.identity.apply(div(), a);
@@ -90,7 +116,17 @@ impl RenderOnce for PageHeading {
             identity = identity.child(slots.context.apply_text(div(), a).child(context));
         }
         // The title role's own weight and tracking, as the Base Heading sets it.
-        identity = identity.child(Text::new(a, self.title).role(TextRole::Title));
+        let role = slots.title.resolve_role(a).unwrap_or(TextRole::Title);
+        let title = Heading::new(a, self.title).level(1).role(role);
+        identity = identity.child(
+            div()
+                .min_w_0()
+                .when_some(arrival, |title, frame| title.relative().top(frame.offset).opacity(frame.opacity))
+                .child(match title_id {
+                    Some(id) => title.id(id),
+                    None => title,
+                }),
+        );
         if let Some(description) = self.description {
             identity = identity.child(
                 slots
@@ -120,115 +156,189 @@ impl RenderOnce for PageHeading {
     }
 }
 
-/// Compact header strip inside cards and workspace panels.
+/// A card's title with a line about it and its controls: a [`SectionHeading`] with no rule,
+/// small by default, whose controls stand level with the title.
 #[derive(IntoElement)]
-pub struct CardHeading {
-    appearance: Appearance,
-    title: SharedString,
-    description: Option<SharedString>,
-    trailing: Option<AnyElement>,
-}
+pub struct CardHeading(SectionHeading);
 
 impl CardHeading {
     pub fn new(appearance: &Appearance, title: impl Into<SharedString>) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            title: title.into(),
-            description: None,
-            trailing: None,
-        }
+        Self(SectionHeading::new(appearance, title).rule(false).close().size(SectionHeadingSize::Sm))
     }
 
-    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
-        self.description = Some(description.into());
-        self
+    /// Names the heading, whose title is then `(id, "title")` for assistive technology.
+    pub fn id(self, id: impl Into<ElementId>) -> Self {
+        Self(self.0.id(id))
     }
 
-    pub fn trailing(mut self, element: impl IntoElement) -> Self {
-        self.trailing = Some(element.into_any_element());
-        self
+    pub fn description(self, description: impl Into<SharedString>) -> Self {
+        Self(self.0.description(description))
+    }
+
+    /// The title's level in the outline, 1 to 6; 2 by default.
+    pub fn level(self, level: u8) -> Self {
+        Self(self.0.level(level))
+    }
+
+    /// The size of the title, the line about it and the space between them, relative to Density,
+    /// or the Theme's `Display` role. Defaults to `Sm`.
+    pub fn size(self, size: impl Into<SectionHeadingSize>) -> Self {
+        Self(self.0.size(size))
+    }
+
+    pub fn trailing(self, element: impl IntoElement) -> Self {
+        Self(self.0.action(element))
+    }
+
+    /// The card's controls, at the end of the title's line.
+    pub fn actions<E: IntoElement>(self, actions: impl IntoIterator<Item = E>) -> Self {
+        Self(self.0.actions(actions))
     }
 }
 
 impl RenderOnce for CardHeading {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let mut copy = div().flex_1().min_w_0().flex().flex_col().gap(s.gap_sm());
-        copy = copy.child(Text::new(a, self.title).role(TextRole::Heading).medium(true));
-        if let Some(desc) = self.description {
-            copy = copy.child(Text::new(a, desc).role(TextRole::Caption).muted(true));
-        }
-        let mut row = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_row()
-            .items_start()
-            .justify_between()
-            .gap(s.gap_md())
-            .child(copy);
-        if let Some(trailing) = self.trailing {
-            row = row.child(div().flex_none().child(trailing));
-        }
-        row
+        self.0
     }
 }
 
-/// Compact rounded semantic pill tag for filters, statuses, and metadata.
+/// How strongly a [`Pill`]'s tone is drawn, matching Web `variant`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PillVariant {
+    /// Tone ink on a tinted surface.
+    #[default]
+    Tinted,
+    /// Inverse text on the tone's fill.
+    Filled,
+    /// Tone ink and edge on the containing surface.
+    Outline,
+}
+
+type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A round-ended token, a filter that is on or a tag, with an optional way out.
 #[derive(IntoElement)]
 pub struct Pill {
     appearance: Appearance,
+    id: ElementId,
     label: SharedString,
     tone: Tone,
+    variant: PillVariant,
+    size: FieldSize,
+    dismiss_label: SharedString,
+    on_dismiss: Option<Dismiss>,
 }
 
 impl Pill {
+    /// Its ID comes from the label. Give one with [`Pill::id`] when two pills say the same, or
+    /// when what one says changes.
     pub fn new(appearance: &Appearance, label: impl Into<SharedString>) -> Self {
+        let label = label.into();
         Self {
             appearance: appearance.clone(),
-            label: label.into(),
+            id: SharedString::from(format!("pill-{label}")).into(),
+            label,
             tone: Tone::Neutral,
+            variant: PillVariant::default(),
+            size: FieldSize::default(),
+            dismiss_label: "Remove".into(),
+            on_dismiss: None,
         }
+    }
+
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = id.into();
+        self
     }
 
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = tone;
         self
     }
+
+    /// How strongly the tone is drawn. Defaults to `Tinted`.
+    pub fn variant(mut self, variant: PillVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    /// The control height of its name, relative to Density. Defaults to `Md`.
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// The accessible name of the way out. Defaults to "Remove".
+    pub fn dismiss_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.dismiss_label = label.into();
+        self
+    }
+
+    /// Shows a way out, at `(id, "dismiss")`, and calls this. Without it there is none.
+    pub fn on_dismiss(mut self, dismiss: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(dismiss));
+        self
+    }
+
+    /// The `×` in the pill's own ink. Its target reaches past the glyph, within the pill.
+    fn way_out(&self, dismiss: Dismiss, a: &Appearance, ink: gpui_kit::Hsla, height: Pixels) -> impl IntoElement + use<> {
+        let glyph = match self.size {
+            FieldSize::Xs | FieldSize::Sm => a.caption_glyph(),
+            FieldSize::Md | FieldSize::Lg | FieldSize::Xl => a.body_glyph(),
+        };
+        let glyph = px(glyph.size);
+        let side = (height - px(4.)).min(a.spatial().target_min()).max(glyph);
+        let (hover, focus) = (ink.opacity(0.14), a.workspace_colors().focus.gpui());
+        div()
+            .id((self.id.clone(), "dismiss"))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(self.dismiss_label.clone())
+            .tab_index(0)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(side)
+            .mx((glyph - side) / 2.)
+            .rounded_full()
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .focus_visible(move |style| motion::focus_ring(style, focus))
+            .on_click(move |_, window, cx| dismiss(window, cx))
+            .child(IconName::X.render(glyph))
+    }
 }
 
 impl RenderOnce for Pill {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let c = feedback::colors(a, self.tone);
-        let bg = if matches!(self.tone, Tone::Neutral) {
-            a.palette().sunken
-        } else {
-            c.surface
-        };
-        let border = if matches!(self.tone, Tone::Neutral) {
-            a.palette().border
-        } else {
-            c.border
-        };
-        div()
-            .px(s.inset_sm())
-            .py(px(2.))
-            .rounded_full()
-            .border_1()
-            .border_color(border.gpui())
-            .bg(bg.gpui())
-            .flex()
-            .flex_row()
-            .items_center()
-            .child(
-                a.text(TextRole::Caption)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(c.foreground.gpui())
-                    .child(self.label),
-            )
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let a = &self.appearance.for_app(cx);
+        // The Spec's pill, as on the web at each size; what it says changing pops the box, as a
+        // Badge's does.
+        let slots = pill_spec::resolve(pill_spec::Props { size: field_step!(pill_spec, self.size) });
+        let jump = motion::jump(a, (self.id.clone(), "pill").into(), feedback::label_key(&self.label), window, cx);
+        let (ground, ink, edge) = feedback::toned(a, self.tone, match self.variant {
+            PillVariant::Tinted => BadgeVariant::Tinted,
+            PillVariant::Filled => BadgeVariant::Filled,
+            PillVariant::Outline => BadgeVariant::Outline,
+        });
+        let height = slots.root.resolve_min_height(a).unwrap_or(a.spatial().control_height_md());
+        let out = self.on_dismiss.clone().map(|dismiss| self.way_out(dismiss, a, ink, height));
+        slots
+            .root
+            .apply(div(), a)
+            .id(self.id)
+            .test_support()
+            .role(if out.is_some() { Role::Group } else { Role::Label })
+            .aria_label(self.label.clone())
+            .flex_none()
+            .whitespace_nowrap()
+            .border_color(edge)
+            .bg(ground)
+            .text_color(ink)
+            .when_some(jump, |pill, scale| feedback::swelled(pill, &slots.root, a, scale))
+            .child(self.label)
+            .children(out)
     }
 }
 
@@ -244,6 +354,7 @@ pub struct NodeBadge {
     name: SharedString,
     status: NodeStatus,
     show_status: bool,
+    size: FieldSize,
 }
 
 impl NodeBadge {
@@ -259,7 +370,14 @@ impl NodeBadge {
             // Until a reading arrives, the node's state is unknown: no reading is not a good one.
             status: NodeStatus::Unknown,
             show_status: true,
+            size: FieldSize::default(),
         }
+    }
+
+    /// The size of the badge, its mark and its text, relative to Density. Defaults to `Md`.
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
+        self
     }
 
     /// The node's reachability, matching Web `status`. Defaults to `Unknown`.
@@ -277,11 +395,15 @@ impl NodeBadge {
 }
 
 impl RenderOnce for NodeBadge {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        use crate::specs::node_badge::{Labelled, Props, resolve};
-        let a = &self.appearance;
-        let labelled = if self.show_status { Labelled::True } else { Labelled::False };
-        let slots = resolve(Props { status: self.status, labelled });
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use crate::specs::node_badge::Labelled;
+        let a = &self.appearance.for_app(cx);
+        // The Spec's pill, mark and text, as on the web at each size.
+        let slots = node_badge_spec::resolve(node_badge_spec::Props {
+            size: field_step!(node_badge_spec, self.size),
+            status: self.status,
+            labelled: if self.show_status { Labelled::True } else { Labelled::False },
+        });
         let (word, tone) = match self.status {
             NodeStatus::Online => ("online", Some(Tone::Success)),
             NodeStatus::Degraded => ("degraded", Some(Tone::Warning)),
@@ -289,20 +411,18 @@ impl RenderOnce for NodeBadge {
             NodeStatus::Unknown => ("unknown", None),
         };
         // A reading fills its mark from its tone; no reading is the Spec's hollow ring.
-        // The mark is 8px at every Density, as the web's `size-2`.
+        // One whose reading changes while it is watched pops, as a StatusIndicator's does.
+        let mark = slots.dot.resolve_box(a).unwrap_or(px(8.));
+        let pop = motion::changed_scale(a, ElementId::from((self.id.clone(), "mark")), self.status as u64, window, cx);
         let dot = match tone {
-            Some(tone) => status_dot(a, tone).into_any_element(),
-            None => slots.dot.apply(div(), a).size(px(8.)).into_any_element(),
+            Some(tone) => status_mark(a, tone, mark, pop),
+            None => slots.dot.apply(div(), a).size(mark * pop).m(-mark * ((pop - 1.) / 2.)),
         };
-        // The Spec's pill, on the web's fixed inset (`px-2.5 py-1`) and tight line.
         slots
             .root
             .apply(div(), a)
             .id(self.id)
             .test_support()
-            .type_role_tight(a, TextRole::Caption)
-            .px(px(10.))
-            .py(px(4.))
             .whitespace_nowrap()
             .when(!self.show_status, |root| {
                 root.role(Role::Group).aria_label(SharedString::from(format!("{} {word}", self.name)))
@@ -438,6 +558,7 @@ impl StatusBar {
             StatusBarSize::Sm => ControlSize::Xs,
             StatusBarSize::Md => ControlSize::Sm,
             StatusBarSize::Lg => ControlSize::Md,
+            StatusBarSize::Xl => ControlSize::Lg,
         }
     }
 
@@ -568,7 +689,7 @@ impl RenderOnce for StatusBar {
 
 /// A ListRow's size, relative to Density: `Xs` the row-xs role, `Sm` (default) the row-sm
 /// role, `Md` the row-md role (exactly a one-line table row at every stop), `Lg` a roomy
-/// row. The shared Spec owns their geometry.
+/// row and `Xl` a roomier one with its title in the body role. The shared Spec owns their geometry.
 pub type ListRowSize = list_row_spec::Size;
 
 /// A ListRow's chrome: `List` (default) draws a divider under each row; `Nav`, for a
@@ -646,7 +767,7 @@ impl ListRow {
         self.description(subtitle)
     }
 
-    /// Sets the size: `Xs`, `Sm` (default, a `Group` header's too), `Md` (a table row) or `Lg`.
+    /// Sets the size: `Xs`, `Sm` (default, a `Group` header's too), `Md` (a table row), `Lg` or `Xl`.
     pub fn size(mut self, size: ListRowSize) -> Self {
         self.size = size;
         self
@@ -756,6 +877,8 @@ impl RenderOnce for ListRow {
         let slots = list_row_spec::resolve(list_row_spec::Props { size: self.size, variant: self.variant });
         let disclosure = self.expanded.is_some() || self.on_toggle.is_some();
         let open = self.expanded.unwrap_or(true);
+        let chevron =
+            disclosure.then(|| Chevron::new(a, (self.id.clone(), "chevron"), open, Turn::Quarter, a.spatial().icon_size_sm()));
         // The eyebrow's case, as the web's `uppercase`; its role and muted ink are the Spec's.
         let label: SharedString = if group { self.title.to_uppercase().into() } else { self.title.clone() };
         let title = slots
@@ -789,12 +912,9 @@ impl RenderOnce for ListRow {
         if self.depth > 0 {
             row = row.child(div().flex_none().w(a.spatial().inset_md() * self.depth as f32));
         }
-        if disclosure {
-            // At the start, before the title, as a tree's twisty: down while expanded,
-            // toward the inline end when not, as the web's rotated chevron.
-            let icon = if open { IconName::ChevronDown } else { IconName::ChevronRight };
-            row = row.child(slots.indicator.apply(div(), a).flex_none().child(icon.render(a.spatial().icon_size_sm())));
-        }
+        // At the start, before the title, as a tree's twisty: down while expanded, toward the
+        // inline end when not.
+        row = row.children(chevron.map(|chevron| slots.indicator.apply(div(), a).flex_none().child(chevron)));
         if self.leading.is_some() || self.leading_width.is_some() {
             let rail = slots.leading.apply(div(), a).flex_none().when_some(self.leading_width, |rail, width| rail.w(width));
             row = row.child(rail.children(self.leading));
@@ -841,125 +961,22 @@ impl RenderOnce for ListRow {
     }
 }
 
-/// Two-column settings row pairing label/description on the left with a control on the right.
-#[derive(IntoElement)]
-pub struct SettingsRow {
-    appearance: Appearance,
-    label: SharedString,
-    description: Option<SharedString>,
-    control: Option<AnyElement>,
+/// A part of what a [`UsageMeter`] counts, such as input and output tokens.
+#[derive(Clone)]
+pub struct UsageSegment {
+    pub label: SharedString,
+    /// The amount, in the meter's unit.
+    pub value: f64,
 }
 
-impl SettingsRow {
-    pub fn new(appearance: &Appearance, label: impl Into<SharedString>) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            label: label.into(),
-            description: None,
-            control: None,
-        }
-    }
-
-    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
-        self.description = Some(description.into());
-        self
-    }
-
-    pub fn control(mut self, element: impl IntoElement) -> Self {
-        self.control = Some(element.into_any_element());
-        self
+impl UsageSegment {
+    pub fn new(label: impl Into<SharedString>, value: f64) -> Self {
+        Self { label: label.into(), value }
     }
 }
 
-impl RenderOnce for SettingsRow {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let mut copy = div().flex_1().min_w_0().flex().flex_col().gap(px(2.));
-        copy = copy.child(Text::new(a, self.label).role(TextRole::Body).medium(true));
-        if let Some(desc) = self.description {
-            copy = copy.child(Text::new(a, desc).role(TextRole::Caption).muted(true));
-        }
-        let mut row = div()
-            .w_full()
-            .min_w_0()
-            .py(s.inset_sm())
-            .border_b_1()
-            .border_color(a.palette().border.gpui())
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(s.gap_lg())
-            .child(copy);
-        if let Some(control) = self.control {
-            row = row.child(div().flex_none().child(control));
-        }
-        row
-    }
-}
-
-/// Dense tabular-nums telemetry readout row with label, value, and optional delta.
-#[derive(IntoElement)]
-pub struct TelemetryRow {
-    appearance: Appearance,
-    label: SharedString,
-    value: SharedString,
-    delta: Option<SharedString>,
-    tone: Tone,
-}
-
-impl TelemetryRow {
-    pub fn new(
-        appearance: &Appearance,
-        label: impl Into<SharedString>,
-        value: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            label: label.into(),
-            value: value.into(),
-            delta: None,
-            tone: Tone::Neutral,
-        }
-    }
-
-    pub fn delta(mut self, delta: impl Into<SharedString>, tone: Tone) -> Self {
-        self.delta = Some(delta.into());
-        self.tone = tone;
-        self
-    }
-}
-
-impl RenderOnce for TelemetryRow {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let mut right = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(s.gap_sm())
-            .child(Text::new(a, self.value).role(TextRole::Code).medium(true));
-        if let Some(delta) = self.delta {
-            right = right.child(Pill::new(a, delta).tone(self.tone));
-        }
-        div()
-            .w_full()
-            .py(s.gap_sm())
-            .border_b_1()
-            .border_color(a.palette().border.gpui())
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(s.gap_md())
-            .child(Text::new(a, self.label).role(TextRole::Caption).muted(true))
-            .child(right)
-    }
-}
-
-/// Resource quota usage meter pairing label, used/limit readout, and semantic `Meter`.
+/// How much of a limit is used, as the web's UsageMeter: a [`Meter`] with the amounts above it,
+/// toned as it passes the thresholds, and an optional breakdown under it.
 #[derive(IntoElement)]
 pub struct UsageMeter {
     appearance: Appearance,
@@ -967,7 +984,12 @@ pub struct UsageMeter {
     label: SharedString,
     used: f64,
     limit: f64,
+    unit: Option<SharedString>,
     summary: Option<SharedString>,
+    segments: Vec<UsageSegment>,
+    thresholds: (f64, f64),
+    format: Rc<dyn Fn(f64) -> SharedString>,
+    size: FieldSize,
 }
 
 impl UsageMeter {
@@ -984,12 +1006,50 @@ impl UsageMeter {
             label: label.into(),
             used,
             limit,
+            unit: None,
             summary: None,
+            segments: Vec::new(),
+            thresholds: (0.75, 0.9),
+            format: Rc::new(format_statistic_value),
+            size: FieldSize::default(),
         }
     }
 
+    /// The unit of the amounts, e.g. "tokens": the reading says both of them, "64 / 128 tokens",
+    /// instead of the share used.
+    pub fn unit(mut self, unit: impl Into<SharedString>) -> Self {
+        self.unit = Some(unit.into());
+        self
+    }
+
+    /// Says the reading in the application's own words.
     pub fn summary(mut self, summary: impl Into<SharedString>) -> Self {
         self.summary = Some(summary.into());
+        self
+    }
+
+    /// Breaks what is used down under the bar.
+    pub fn segments(mut self, segments: impl IntoIterator<Item = UsageSegment>) -> Self {
+        self.segments = segments.into_iter().collect();
+        self
+    }
+
+    /// The shares of the limit where the bar turns to the warning and the danger tones.
+    /// Defaults to 0.75 and 0.9.
+    pub fn thresholds(mut self, warning: f64, danger: f64) -> Self {
+        self.thresholds = (warning, danger);
+        self
+    }
+
+    /// Writes an amount. The default groups its digits.
+    pub fn format(mut self, format: impl Fn(f64) -> SharedString + 'static) -> Self {
+        self.format = Rc::new(format);
+        self
+    }
+
+    /// The size of the bar, its text and the breakdown together, relative to Density. Defaults to `Md`.
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
         self
     }
 }
@@ -997,25 +1057,25 @@ impl UsageMeter {
 struct UsageReading {
     /// What the bar fills, from 0 to 100.
     filled: f64,
-    /// What the readout says, which may pass 100%.
-    summary: String,
+    /// The share used, which may pass 100%.
+    share: String,
     tone: Tone,
 }
 
-fn usage_reading(used: f64, limit: f64) -> UsageReading {
+fn usage_reading(used: f64, limit: f64, (warning, danger): (f64, f64)) -> UsageReading {
     if !used.is_finite() || !limit.is_finite() || limit <= 0.0 {
-        return UsageReading { filled: 0.0, summary: "—".into(), tone: Tone::Neutral };
+        return UsageReading { filled: 0.0, share: "—".into(), tone: Tone::Neutral };
     }
-    let percent = used / limit * 100.0;
+    let share = used / limit;
     UsageReading {
-        filled: percent.clamp(0.0, 100.0),
-        summary: format!("{percent:.0}%"),
-        tone: if percent >= 90.0 {
+        filled: (share * 100.0).clamp(0.0, 100.0),
+        share: format!("{:.0}%", share * 100.0),
+        tone: if share >= danger {
             Tone::Danger
-        } else if percent >= 75.0 {
+        } else if share >= warning {
             Tone::Warning
         } else {
-            Tone::Success
+            Tone::Neutral
         },
     }
 }
@@ -1077,12 +1137,21 @@ mod usage_tests {
 
     #[test]
     fn usage_past_the_limit_is_said_and_a_missing_limit_is_not_an_alarm() {
-        let over = usage_reading(120.0, 100.0);
-        assert_eq!((over.summary.as_str(), over.filled), ("120%", 100.0));
+        let over = usage_reading(120.0, 100.0, (0.75, 0.9));
+        assert_eq!((over.share.as_str(), over.filled), ("120%", 100.0));
         assert!(matches!(over.tone, Tone::Danger));
-        let none = usage_reading(5.0, 0.0);
-        assert_eq!((none.summary.as_str(), none.filled), ("—", 0.0));
+        let none = usage_reading(5.0, 0.0, (0.75, 0.9));
+        assert_eq!((none.share.as_str(), none.filled), ("—", 0.0));
         assert!(matches!(none.tone, Tone::Neutral));
+    }
+
+    /// The tones of the web's `usageTone`.
+    #[test]
+    fn the_bar_turns_at_the_thresholds_and_is_ink_before_them() {
+        let tone = |used, thresholds| usage_reading(used, 100.0, thresholds).tone;
+        let tones = [74.0, 75.0, 90.0].map(|used| tone(used, (0.75, 0.9)));
+        assert_eq!(tones, [Tone::Neutral, Tone::Warning, Tone::Danger]);
+        assert_eq!(tone(60.0, (0.5, 0.95)), Tone::Warning);
     }
 }
 
@@ -1100,312 +1169,52 @@ mod status_value_tests {
 }
 
 impl RenderOnce for UsageMeter {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let usage = usage_reading(self.used, self.limit);
-        let summary = self.summary.unwrap_or_else(|| usage.summary.into());
-        let summary_aria = summary.clone();
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let a = &self.appearance.for_app(cx);
+        // The Spec's spacing and breakdown, as on the web at each size; the Meter draws the rest.
+        let slots = usage_meter_spec::resolve(usage_meter_spec::Props { size: field_step!(usage_meter_spec, self.size) });
+        let usage = usage_reading(self.used, self.limit, self.thresholds);
+        let amount = |value: f64| (self.format)(value);
+        let unit = self.unit.clone().unwrap_or_default();
+        let summary: SharedString = self.summary.clone().unwrap_or_else(|| match &self.unit {
+            Some(unit) => format!("{} / {} {unit}", amount(self.used), amount(self.limit)).into(),
+            None => usage.share.into(),
+        });
+        let parts = self.segments.len();
+        let breakdown = (parts > 0).then(|| {
+            div()
+                .id((self.id.clone(), "breakdown"))
+                .role(Role::List)
+                .aria_label(format!("{} breakdown", self.label))
+                .flex()
+                .flex_col()
+                .gap(slots.segments.resolve_gap(a).unwrap_or_default())
+                .children(self.segments.iter().enumerate().map(|(index, segment)| {
+                    let said = format!("{} {unit}", amount(segment.value));
+                    slots
+                        .segment
+                        .apply(div(), a)
+                        .id((self.id.clone(), format!("part-{index}")))
+                        .role(Role::ListItem)
+                        .aria_position_in_set(index + 1)
+                        .aria_size_of_set(parts)
+                        .flex_row()
+                        .child(div().min_w_0().child(segment.label.clone()))
+                        .child(slots.amount.apply_text(div(), a).flex_none().child(said.trim_end().to_owned()))
+                }))
+        });
         div()
             .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
-            .gap(s.gap_sm())
+            .gap(slots.root.resolve_gap(a).unwrap_or_default())
             .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(Text::new(a, self.label.clone()).role(TextRole::Caption).medium(true))
-                    .child(Text::new(a, summary).role(TextRole::Code).muted(true)),
-            )
-            .child(
-                Meter::new(a, self.id, self.label, usage.filled)
+                Meter::new(a, self.id.clone(), self.label.clone(), usage.filled)
                     .tone(usage.tone)
-                    .label_hidden(true)
-                    .value_hidden(true)
-                    .format_value(move |_| summary_aria.clone()),
+                    .size(self.size)
+                    .format_value(move |_| summary.clone()),
             )
-    }
-}
-
-/// Workflow phase header summarizing stage title, status, and concise metric.
-#[derive(IntoElement)]
-pub struct PhaseSummary {
-    appearance: Appearance,
-    phase: SharedString,
-    status: SharedString,
-    tone: Tone,
-    detail: Option<SharedString>,
-}
-
-impl PhaseSummary {
-    pub fn new(
-        appearance: &Appearance,
-        phase: impl Into<SharedString>,
-        status: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            phase: phase.into(),
-            status: status.into(),
-            tone: Tone::Info,
-            detail: None,
-        }
-    }
-
-    pub fn tone(mut self, tone: Tone) -> Self {
-        self.tone = tone;
-        self
-    }
-
-    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
-        self.detail = Some(detail.into());
-        self
-    }
-}
-
-impl RenderOnce for PhaseSummary {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let header = div()
-            .w_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(s.gap_sm())
-            .child(Text::new(a, self.phase).role(TextRole::Heading).medium(true))
-            .child(Pill::new(a, self.status).tone(self.tone));
-        let mut body = div().w_full().flex().flex_col().gap(s.gap_sm()).child(header);
-        if let Some(detail) = self.detail {
-            body = body.child(Text::new(a, detail).role(TextRole::Caption).muted(true));
-        }
-        Card::new(a).child(body)
-    }
-}
-
-/// Full-pane outcome screen for completion, failure, or blocked states.
-#[derive(IntoElement)]
-pub struct OutcomeScreen {
-    appearance: Appearance,
-    id: ElementId,
-    title: SharedString,
-    summary: SharedString,
-    tone: Tone,
-    actions: crate::Children,
-}
-
-impl OutcomeScreen {
-    pub fn new(
-        appearance: &Appearance,
-        id: impl Into<ElementId>,
-        title: impl Into<SharedString>,
-        summary: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            title: title.into(),
-            summary: summary.into(),
-            tone: Tone::Success,
-            actions: crate::Children::new(),
-        }
-    }
-
-    pub fn tone(mut self, tone: Tone) -> Self {
-        self.tone = tone;
-        self
-    }
-
-    pub fn action(mut self, element: impl IntoElement) -> Self {
-        self.actions.push(element.into_any_element());
-        self
-    }
-}
-
-impl RenderOnce for OutcomeScreen {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let icon = match self.tone {
-            Tone::Success => IconName::Play,
-            Tone::Danger => IconName::Plug,
-            _ => IconName::Database,
-        };
-        let mut inner = div()
-            .id(self.id)
-            .test_support()
-            .role(Role::Region)
-            .aria_label(self.title.clone())
-            .w_full()
-            .p(s.inset_lg())
-            .rounded(a.panel_radius())
-            .border_1()
-            .border_color(a.palette().border.gpui())
-            .bg(a.palette().raised.gpui())
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(s.gap_md())
-            .child(icon.render(s.icon_size_lg()))
-            .child(Text::new(a, self.title).role(TextRole::Title).medium(true))
-            .child(Text::new(a, self.summary).role(TextRole::Body).muted(true));
-
-        if !self.actions.is_empty() {
-            inner = inner.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(s.gap_sm())
-                    .children(self.actions),
-            );
-        }
-        inner
-    }
-}
-
-/// Recoverable error boundary panel with diagnostic message and retry button.
-#[derive(IntoElement)]
-pub struct ErrorBoundary {
-    appearance: Appearance,
-    id: ElementId,
-    title: SharedString,
-    message: SharedString,
-    on_retry: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
-}
-
-impl ErrorBoundary {
-    pub fn new(
-        appearance: &Appearance,
-        id: impl Into<ElementId>,
-        message: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            title: "Something went wrong".into(),
-            message: message.into(),
-            on_retry: None,
-        }
-    }
-
-    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
-        self.title = title.into();
-        self
-    }
-
-    pub fn on_retry(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_retry = Some(Rc::new(handler));
-        self
-    }
-}
-
-impl RenderOnce for ErrorBoundary {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let c = feedback::colors(a, Tone::Danger);
-        let mut box_el = div()
-            .id(self.id.clone())
-            .test_support()
-            .role(Role::Alert)
-            .aria_label(self.title.clone())
-            .w_full()
-            .p(s.inset_md())
-            .rounded(a.panel_radius())
-            .border_1()
-            .border_color(c.border.gpui())
-            .bg(c.surface.gpui())
-            .flex()
-            .flex_col()
-            .gap(s.gap_sm())
-            .child(
-                a.text(TextRole::Heading)
-                    .text_color(c.foreground.gpui())
-                    .child(self.title),
-            )
-            .child(Text::new(a, self.message).role(TextRole::Code));
-
-        if let Some(retry) = self.on_retry {
-            box_el = box_el.child(
-                Button::new(a, (self.id, "retry"), "Retry")
-                    .variant(ButtonVariant::Secondary)
-                    .size(ControlSize::Sm)
-                    .on_click(move |ev, win, cx| retry(ev, win, cx)),
-            );
-        }
-        box_el
-    }
-}
-
-/// Framed action panel pairing heading, explanatory copy, and explicit action trigger(s).
-///
-/// Like Web `ActionPanel`: a raised Card whose heading is the title and
-/// description, then the caller's content, then the actions aligned to the end.
-#[derive(IntoElement)]
-pub struct ActionPanel {
-    appearance: Appearance,
-    title: SharedString,
-    description: SharedString,
-    content: crate::Children,
-    actions: crate::Children,
-}
-
-impl ActionPanel {
-    pub fn new(
-        appearance: &Appearance,
-        title: impl Into<SharedString>,
-        description: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            title: title.into(),
-            description: description.into(),
-            content: crate::Children::new(),
-            actions: crate::Children::new(),
-        }
-    }
-
-    pub fn action(mut self, element: impl IntoElement) -> Self {
-        self.actions.push(element.into_any_element());
-        self
-    }
-
-    /// The action triggers, in order, like Web `actions`.
-    pub fn actions(mut self, elements: impl IntoIterator<Item = impl IntoElement>) -> Self {
-        self.actions.extend(elements.into_iter().map(IntoElement::into_any_element));
-        self
-    }
-}
-
-impl ParentElement for ActionPanel {
-    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.content.extend(elements);
-    }
-}
-
-impl RenderOnce for ActionPanel {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let spec = crate::specs::action_panel::resolve(crate::specs::action_panel::Props::default());
-        let mut card = Card::new(a).raised(true).title(self.title);
-        if !self.description.is_empty() {
-            card = card.description(self.description);
-        }
-        if !self.content.is_empty() {
-            card = card.child(spec.content.apply(div(), a).children(self.content));
-        }
-        if !self.actions.is_empty() {
-            card = card.footer(spec.actions.apply(div(), a).children(self.actions));
-        }
-        card
+            .children(breakdown)
     }
 }

@@ -13,7 +13,7 @@ pub struct MetricStrip {
     id: ElementId,
     label: SharedString,
     size: KpiCardSize,
-    basis: Pixels,
+    basis: Option<Pixels>,
     items: Vec<KpiCard>,
     children: crate::Children,
 }
@@ -24,7 +24,7 @@ impl MetricStrip {
             id: id.into(),
             label: label.into(),
             size: KpiCardSize::Md,
-            basis: a.spatial().control_height_md() * 7.,
+            basis: None,
             items: Vec::new(),
             children: crate::Children::new(),
         }
@@ -39,9 +39,10 @@ impl MetricStrip {
         self.size = size;
         self
     }
-    /// Preferred minimum cell width before wrapping. A single cell fits a narrower viewport.
+    /// Preferred minimum cell width before wrapping: seven md controls, or ten for the figure of
+    /// `Xl`, without one. A single cell fits a narrower viewport.
     pub fn cell_width(mut self, width: Pixels) -> Self {
-        self.basis = width.max(gpui_kit::px(1.));
+        self.basis = Some(width.max(gpui_kit::px(1.)));
         self
     }
 }
@@ -59,10 +60,13 @@ impl RenderOnce for MetricStrip {
                 KpiCardSize::Sm => spec::Size::Sm,
                 KpiCardSize::Md => spec::Size::Md,
                 KpiCardSize::Lg => spec::Size::Lg,
+                KpiCardSize::Xl => spec::Size::Xl,
             },
         });
         let size = self.size;
-        let basis = self.basis;
+        let basis = self.basis.unwrap_or_else(|| {
+            a.spatial().control_height_md() * if size == KpiCardSize::Xl { 10. } else { 7. }
+        });
         // Each web card spans two rows of the strip's subgrid, its reading and its details,
         // across the strip's own row gap. When no card has details the second row is empty,
         // and a card's reading reaches half the difference between the strip's gap and its

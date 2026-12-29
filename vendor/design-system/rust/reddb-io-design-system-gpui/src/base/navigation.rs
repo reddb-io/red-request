@@ -1,4 +1,4 @@
-use crate::{Appearance, TextRole, TypeRole as _, specs::tabs as tabs_spec};
+use crate::{Appearance, ControlSize, TextRole, TypeRole as _, specs::pagination as pagination_spec, specs::tabs as tabs_spec};
 use gpui_kit::{
     AnyElement, App, Axis, Bounds, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
@@ -19,6 +19,22 @@ type Change<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 /// `TwoXl` (`Sm` by default), level with a Button or field of the same size.
 /// The shared Spec owns each size's height, inset and type role.
 pub type TabsSize = tabs_spec::Size;
+
+/// The tabs level with a control of this size.
+impl From<ControlSize> for TabsSize {
+    fn from(size: ControlSize) -> Self {
+        match size {
+            ControlSize::ThreeXs => Self::ThreeXs,
+            ControlSize::TwoXs => Self::TwoXs,
+            ControlSize::Xs => Self::Xs,
+            ControlSize::Sm => Self::Sm,
+            ControlSize::Md => Self::Md,
+            ControlSize::Lg => Self::Lg,
+            ControlSize::Xl => Self::Xl,
+            ControlSize::TwoXl => Self::TwoXl,
+        }
+    }
+}
 
 /// How a Tabs draws its selection: `Underline` (default) or the quiet `Text`.
 pub type TabsVariant = tabs_spec::Variant;
@@ -87,9 +103,12 @@ pub struct Tabs {
     size: TabsSize,
     variant: Option<TabsVariant>,
     list_only: bool,
+    bare: bool,
+    inset: Pixels,
     fill: bool,
     leading: Option<AnyElement>,
     actions: Option<AnyElement>,
+    hover_panel: Option<crate::specs::SpecSlot>,
     on_change: Option<Change<SharedString>>,
 }
 
@@ -112,11 +131,22 @@ impl Tabs {
             size: TabsSize::Sm,
             variant: None,
             list_only: false,
+            bare: false,
+            inset: px(0.),
             fill: false,
             leading: None,
             actions: None,
+            hover_panel: None,
             on_change: None,
         }
+    }
+
+    /// Selects on hover and applies the gallery's slot to the padded tab panel,
+    /// just as the web's contentClass does.
+    #[allow(dead_code)] // Only the Marketing kit asks for it.
+    pub(crate) fn hover_panel(mut self, slot: crate::specs::SpecSlot) -> Self {
+        self.hover_panel = Some(slot);
+        self
     }
 
     /// Sets the size: `Xs`, `Sm` (default), `Md` or `Lg`, each relative to Density.
@@ -131,6 +161,19 @@ impl Tabs {
     /// Draws only the tablist; the caller renders the selected section in its own region.
     pub fn list_only(mut self, list_only: bool) -> Self {
         self.list_only = list_only;
+        self
+    }
+
+    /// Leaves the rule under the list to a caller that draws its own header around it.
+    pub(crate) fn bare(mut self, bare: bool) -> Self {
+        self.bare = bare;
+        self
+    }
+
+    /// Insets the tabs and, on every side, the panel, and not the rule between them, for a Tabs
+    /// that fills a framed pane.
+    pub(crate) fn inset(mut self, inset: Pixels) -> Self {
+        self.inset = inset;
         self
     }
 
@@ -274,19 +317,8 @@ impl RenderOnce for Tabs {
             .iter()
             .position(|item| selected.as_ref() == Some(&item.value))
             .unwrap_or(0);
-        let boxes = window
-            .use_keyed_state((self.id.clone(), "tab-boxes"), cx, |_, _| {
-                Rc::new(RefCell::new(Vec::<Option<Bounds<Pixels>>>::new()))
-            })
-            .read(cx)
-            .clone();
-        let to = boxes.borrow().get(active_index).copied().flatten();
-        let edge_box = super::motion::settle_edge(self.id.clone(), active_index, to, appearance, window, cx);
-        // The drawn box, as insets from the active tab's own: left, top, right, bottom.
-        let insets = to.zip(edge_box).map(|(to, at)| {
-            let (left, top) = (at.origin.x - to.origin.x, at.origin.y - to.origin.y);
-            (left, top, to.size.width - left - at.size.width, to.size.height - top - at.size.height)
-        });
+        let track = EdgeTrack::new(&self.id, Some(active_index), appearance, window, cx);
+        let (to, insets) = (track.to, track.insets);
         // The panel follows the edge: it enters from the side the edge moved toward
         // and settles in place, moving only its paint, never its layout box.
         let along = to.map(|to| if horizontal { f32::from(to.origin.x) } else { f32::from(to.origin.y) });
@@ -303,11 +335,14 @@ impl RenderOnce for Tabs {
             .when(horizontal, |list| {
                 list.flex_row_dir(cx)
                     .when(framed, |list| list.flex_1())
-                    .when(!framed && !quiet, |list| list.border_b_1())
+                    .when(!framed && !quiet && !self.bare, |list| list.border_b_1())
             })
             .when(pull_back, |list| list.ms(-bleed, cx))
+            .when(self.inset > px(0.), |list| list.px(self.inset))
             .when(!horizontal, |list| list.flex_col())
-            .when(!horizontal && !quiet, |list| list.border_e(px(1.), cx));
+            // A vertical nav is its own column beside the panel: it keeps the
+            // rule on its inline end even when quiet, as the web's list does.
+            .when(!horizontal, |list| list.border_e(px(1.), cx));
         let mut panel = None;
         let mut group: Option<SharedString> = None;
         for (index, item) in self.items.into_iter().enumerate() {
@@ -333,34 +368,26 @@ impl RenderOnce for Tabs {
                 .disabled(disabled)
                 .when_some(self.on_change.clone().filter(|_| !active), |tab, change| {
                     let value = item.value;
+                    let (over, under) = (change.clone(), value.clone());
                     tab.on_click(move |_, window, cx| change(&value, window, cx))
+                        .when(self.hover_panel.is_some() && !disabled, |tab| {
+                            tab.on_mouse_move(move |_, window, cx| over(&under, window, cx))
+                        })
                 });
             let (tab, motion) = super::motion::selection_motion(
                 tab, id.clone(), appearance, disabled, window, cx,
             );
+            // Flourish: selected after it was drawn, the tab blinks once.
+            let blink = super::motion::blink(appearance, id.clone(), active, window, cx);
             let tab = nav_control_surface(tab, appearance, item.label.clone(), active, disabled, Some(motion), quiet, true, accent, None);
-            let measure = {
-                let boxes = boxes.clone();
-                canvas(
-                    move |rect, _, _| {
-                        let mut boxes = boxes.borrow_mut();
-                        if boxes.len() <= index {
-                            boxes.resize(index + 1, None);
-                        }
-                        boxes[index] = Some(rect);
-                    },
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .size_full()
-            };
             list = list.child(
                 slots
                     .trigger
                     .apply_styled(tab, appearance)
                     .h(trigger_height)
+                    .when_some(blink, |tab, opacity| tab.opacity(opacity))
                     .when(horizontal && !quiet, |tab| tab.rounded_b(px(0.)).mb(px(-1.)))
-                    .child(measure)
+                    .child(track.measure(index))
                     .when(active && !quiet, |tab| {
                         let edge = if horizontal {
                             underline(appearance).when_some(insets, |edge, (left, _, right, _)| {
@@ -385,6 +412,7 @@ impl RenderOnce for Tabs {
                         slots
                             .content
                             .apply(appearance.text(TextRole::Body), appearance)
+                            .when_some(self.hover_panel, |panel, slot| slot.apply(panel, appearance))
                             .id((id.clone(), "panel"))
                             .test_support()
                             .role(Role::TabPanel)
@@ -395,6 +423,7 @@ impl RenderOnce for Tabs {
                             .when(horizontal, |panel| panel.left(panel_offset))
                             .when(!horizontal, |panel| panel.top(panel_offset))
                             .opacity(panel_opacity)
+                            .when(self.inset > px(0.), |panel| panel.p(self.inset))
                             .child(content),
                     );
                 }
@@ -430,14 +459,40 @@ pub struct Pagination {
     id: ElementId,
     label: SharedString,
     state: PaginationState,
-    previous: SharedString,
-    next: SharedString,
+    pages: Option<Vec<usize>>,
+    previous: Option<SharedString>,
+    next: Option<SharedString>,
     status: Option<SharedString>,
     page_name: Option<Rc<dyn Fn(usize) -> SharedString>>,
+    size: Option<ControlSize>,
+}
+
+/// A pager's size: its own, else its group's. It is quieter than the Buttons beside it, so an
+/// `Md` group, the default, draws it at `Sm`, as the web's `resolvePagerSize`.
+fn pager_size(own: Option<ControlSize>, group: ControlSize) -> ControlSize {
+    own.unwrap_or(if group == ControlSize::Md { ControlSize::Sm } else { group })
+}
+
+fn pager_slots(size: ControlSize) -> pagination_spec::Slots {
+    use pagination_spec::Size;
+    pagination_spec::resolve(pagination_spec::Props {
+        size: match size {
+            ControlSize::ThreeXs => Size::ThreeXs,
+            ControlSize::TwoXs => Size::TwoXs,
+            ControlSize::Xs => Size::Xs,
+            ControlSize::Sm => Size::Sm,
+            ControlSize::Md => Size::Md,
+            ControlSize::Lg => Size::Lg,
+            ControlSize::Xl => Size::Xl,
+            ControlSize::TwoXl => Size::TwoXl,
+        },
+    })
 }
 
 impl Pagination {
-    /// Creates a pager with a one-based current page. No navigation is drawn for a single page.
+    /// Creates a pager with a one-based current page out of `total` (the web's
+    /// `pageCount`). No navigation is drawn for a single page. Previous and Next
+    /// appear once labelled, as on the web.
     pub fn new(
         appearance: &Appearance,
         id: impl Into<ElementId>,
@@ -450,22 +505,48 @@ impl Pagination {
             id: id.into(),
             label: label.into(),
             state: PaginationState::new(page, total),
-            previous: "Previous".into(),
-            next: "Next".into(),
+            pages: None,
+            previous: None,
+            next: None,
             status: None,
             page_name: None,
+            size: None,
         }
     }
 
-    /// Supplies visible and accessible labels for the previous and next buttons.
+    /// The size of every page and step, relative to Density. Defaults to the group's, or `Sm`.
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    /// Lists these pages, in order, in place of GPUI Kit's bounded window: the
+    /// web's `pages`. Pages outside `1..=total` are left out.
+    pub fn pages(mut self, pages: impl IntoIterator<Item = usize>) -> Self {
+        let total = self.state.total_pages();
+        self.pages = Some(pages.into_iter().filter(|page| (1..=total).contains(page)).collect());
+        self
+    }
+
+    /// Draws a Previous control before the pages, with this visible and accessible name.
+    pub fn previous_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.previous = Some(label.into());
+        self
+    }
+
+    /// Draws a Next control after the pages, with this visible and accessible name.
+    pub fn next_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.next = Some(label.into());
+        self
+    }
+
+    /// Draws both Previous and Next, with these visible and accessible names.
     pub fn step_labels(
-        mut self,
+        self,
         previous: impl Into<SharedString>,
         next: impl Into<SharedString>,
     ) -> Self {
-        self.previous = previous.into();
-        self.next = next.into();
-        self
+        self.previous_label(previous).next_label(next)
     }
 
     /// Localizes the accessible name of a numbered page, for example "Page 3".
@@ -499,9 +580,11 @@ impl Pagination {
         name: SharedString,
         destination: Option<usize>,
         selected: bool,
+        opacity: Option<f32>,
     ) -> Button {
         let state = &self.state;
-        let spatial = self.appearance.spatial();
+        let size = pager_size(self.size, self.appearance.control_size());
+        let page = pager_slots(size).page;
         let disabled = destination.is_none() || state.is_disabled() || !state.has_on_change();
         let button = Button::new((self.id.clone(), id))
             .disabled(disabled)
@@ -514,24 +597,35 @@ impl Pagination {
                     button.on_click(move |_, window, cx| state.request_page(page, window, cx))
                 },
             );
-        nav_control(button, &self.appearance, label, selected, disabled)
-            .border_1()
-            .border_color(self.appearance.workspace_colors().edge.gpui())
+        // The Spec's page control, square at least, as on the web.
+        page.apply_styled(nav_control(button, &self.appearance, label, selected, disabled), &self.appearance)
             .when(selected, |button| button.child(underline(&self.appearance)))
-            // The web page control: the sm control height, square at least, on the sm inset.
-            .h(spatial.control_height_sm())
-            .min_w(spatial.control_height_sm())
-            .px(spatial.inset_sm())
+            .min_w(self.appearance.control_height(Some(size)))
+            .when_some(opacity, |button, opacity| button.opacity(opacity))
     }
 }
 
 impl RenderOnce for Pagination {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let items = self.state.items();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let items = match &self.pages {
+            Some(pages) => pages.iter().copied().map(PaginationItem::Page).collect(),
+            None => self.state.items(),
+        };
         if items.is_empty() {
             return gpui_kit::Empty.into_any_element();
         }
         let appearance = &self.appearance;
+        // The page moved to blinks once at expressive and playful, as a tab does.
+        let motion = appearance.for_app(cx);
+        let depth = motion.motion_spec().blink_opacity;
+        let blink = super::motion::flourish_time(
+            ElementId::from((self.id.clone(), "blink")),
+            self.state.current_page() as u64,
+            super::motion::flourish_run(&motion, depth),
+            window,
+            cx,
+        )
+        .map(|t| super::motion::blink_opacity(t, depth));
         let pages = items.into_iter().map(|item| match item {
             PaginationItem::Page(page) => {
                 let selected = page == self.state.current_page();
@@ -545,6 +639,7 @@ impl RenderOnce for Pagination {
                     name,
                     Some(page),
                     selected,
+                    blink.filter(|_| selected),
                 )
                 .into_any_element()
             }
@@ -555,31 +650,27 @@ impl RenderOnce for Pagination {
                 .child("…")
                 .into_any_element(),
         });
-        KitPagination::new(self.id.clone(), self.state.clone())
-            .accessibility_label(self.label.clone())
+        let slots = pager_slots(pager_size(self.size, appearance.control_size()));
+        let root = KitPagination::new(self.id.clone(), self.state.clone())
+            .accessibility_label(self.label.clone());
+        slots
+            .list
+            .apply_styled(slots.root.apply_styled(root, appearance), appearance)
             .flex_row_dir(cx)
             .flex_wrap()
-            .items_center()
-            .gap(appearance.spatial().gap_sm())
-            .child(self.button(
-                "previous",
-                self.previous.clone(),
-                self.previous.clone(),
-                self.state.previous_page(),
-                false,
-            ))
+            .when_some(self.previous.clone(), |root, label| {
+                root.child(self.button("previous", label.clone(), label, self.state.previous_page(), false, None))
+            })
             .children(pages)
-            .child(self.button(
-                "next",
-                self.next.clone(),
-                self.next.clone(),
-                self.state.next_page(),
-                false,
-            ))
+            .when_some(self.next.clone(), |root, label| {
+                root.child(self.button("next", label.clone(), label, self.state.next_page(), false, None))
+            })
             .when_some(self.status.clone(), |root, status| {
                 root.child(
-                    appearance
-                        .text(TextRole::Caption)
+                    slots
+                        .status
+                        .apply_text(div(), appearance)
+                        .font_family(appearance.sans_family())
                         .id((self.id, "status"))
                         .test_support()
                         .role(Role::Status)
@@ -692,7 +783,54 @@ fn label_ink(palette: &crate::Palette, selected: bool, active: gpui_kit::Hsla, m
     }
 }
 
-fn underline(appearance: &Appearance) -> gpui_kit::Div {
+/// The edge of a list's chosen entry on its way from the one it left, on the motion level's settle
+/// spring, as the web `edgeIndicator`: it is carried by translate and scale between the entries'
+/// boxes as laid out last frame. Calm lands at once.
+pub(super) struct EdgeTrack {
+    boxes: Rc<RefCell<Vec<Option<Bounds<Pixels>>>>>,
+    /// The chosen entry's own box, once it has been laid out.
+    pub(super) to: Option<Bounds<Pixels>>,
+    /// The box the edge draws, as insets from the chosen entry's own: left, top, right, bottom.
+    pub(super) insets: Option<(Pixels, Pixels, Pixels, Pixels)>,
+}
+
+impl EdgeTrack {
+    pub(super) fn new(id: &ElementId, chosen: Option<usize>, appearance: &Appearance, window: &mut Window, cx: &mut App) -> Self {
+        let boxes = window
+            .use_keyed_state((id.clone(), "tab-boxes"), cx, |_, _| {
+                Rc::new(RefCell::new(Vec::<Option<Bounds<Pixels>>>::new()))
+            })
+            .read(cx)
+            .clone();
+        let to = chosen.and_then(|chosen| boxes.borrow().get(chosen).copied().flatten());
+        let drawn = chosen.and_then(|chosen| super::motion::settle_edge(id.clone(), chosen, to, appearance, window, cx));
+        let insets = to.zip(drawn).map(|(to, at)| {
+            let (left, top) = (at.origin.x - to.origin.x, at.origin.y - to.origin.y);
+            (left, top, to.size.width - left - at.size.width, to.size.height - top - at.size.height)
+        });
+        Self { boxes, to, insets }
+    }
+
+    /// Records the box of entry `index` as it is laid out. Give it to that entry, over all of it.
+    pub(super) fn measure(&self, index: usize) -> AnyElement {
+        let boxes = self.boxes.clone();
+        canvas(
+            move |rect, _, _| {
+                let mut boxes = boxes.borrow_mut();
+                if boxes.len() <= index {
+                    boxes.resize(index + 1, None);
+                }
+                boxes[index] = Some(rect);
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+}
+
+pub(super) fn underline(appearance: &Appearance) -> gpui_kit::Div {
     div()
         .absolute()
         .left_0()

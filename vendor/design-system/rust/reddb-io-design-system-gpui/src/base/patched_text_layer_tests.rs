@@ -41,6 +41,69 @@ fn with_the_patch_a_12px_line_puts_its_baseline_where_blink_does() {
 }
 
 #[test]
+fn adjacent_half_pixel_margins_survive_until_the_row_edges_snap() {
+    use crate::base::status_size_tests::window;
+    use crate::{Density, MotionLevel};
+    use gpui_kit::{
+        Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, TestSupportExt as _, Window,
+        div, test::TestWindowExt as _,
+    };
+
+    struct Rows;
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().flex().flex_col().children(["first", "second"].map(|id| {
+                div().id(id).test_support().mt(px(0.5)).h(px(20.))
+            }))
+        }
+    }
+
+    let mut app = app();
+    let (handle, _) = window(&mut app, |_| Rows, Density::Comfortable, MotionLevel::Calm);
+    app.update_window(handle, |_, window, cx| {
+        for (scale, first) in [(1., 1.), (2., 0.5)] {
+            window.set_scale_factor(scale);
+            window.render_frame(cx);
+            assert_eq!(window.find("first").bounds().top(), px(first));
+            assert_eq!(window.find("second").bounds().bottom(), px(41.));
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_link_keeps_its_line_box_and_full_hit_target_at_each_scale() {
+    use crate::base::{Link, status_size_tests::window};
+    use crate::{Appearance, Density, MotionLevel, TextRole};
+    use gpui_kit::{
+        Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, TestSupportExt as _, Window,
+        div, test::TestWindowExt as _,
+    };
+
+    struct Line(Appearance);
+    impl Render for Line {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().flex().flex_col().p(px(24.)).child(
+                div().id("line").test_support().flex().flex_col()
+                    .child(Link::new(&self.0, "home", "Home", "/", |_, _, _, _| {})),
+            )
+        }
+    }
+
+    let mut app = app();
+    let (handle, a) = window(&mut app, Line, Density::Comfortable, MotionLevel::Calm);
+    app.update_window(handle, |_, window, cx| {
+        for scale in [1., 2.] {
+            window.set_scale_factor(scale);
+            window.render_frame(cx);
+            assert_eq!(window.find("line").bounds().size.height, a.text_line_height(TextRole::Body));
+            assert_eq!(window.find("home").bounds().size.height, a.spatial().target_min());
+        }
+    })
+    .unwrap();
+}
+
+#[test]
 fn with_the_patch_a_line_centred_on_a_half_pixel_lands_on_the_webs_pixel() {
     use gpui_kit::{
         AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Pixels, Render, Styled as _, Window,

@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod cloud_picker;
 mod developer_console;
 mod editor;
 mod tones;
@@ -13,6 +14,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
+use cloud_picker::{CloudPicker, PickerEvent, PickerState};
 use developer_console::{DeveloperConsole, Event as DeveloperEvent, Source as DeveloperSource};
 use editor::{RequestEditor, RequestTab};
 use red_request_native::{
@@ -81,7 +83,6 @@ actions!(red_request, [SendRequest, SaveRequest]);
 
 struct CloudConnection {
     session: Session,
-    databases: Vec<Database>,
     target: Option<Database>,
     key: Option<Zeroizing<String>>,
 }
@@ -116,11 +117,12 @@ struct Desktop {
     collapsed: std::collections::BTreeSet<Uuid>,
     sidebar_width: Pixels,
     request_fraction: f32,
-    rail: reddb_design_system_gpui::app::SidebarRail,
     sidebar_divider: FocusHandle,
     request_divider: FocusHandle,
     status: String,
     cloud_status: String,
+    cloud_picker: Entity<CloudPicker>,
+    _cloud_events: Subscription,
     cloud_connection: Option<CloudConnection>,
     cloud_task: Option<Task<()>>,
     sending: Option<Uuid>,
@@ -205,6 +207,32 @@ impl Desktop {
                     app.schedule_save(cx);
                     cx.notify();
                 });
+        let cloud_picker = cx.new(|cx| CloudPicker::new(&skin, window, cx));
+        let cloud_events = cx.subscribe_in(
+            &cloud_picker,
+            window,
+            |app: &mut Self, _, event, window, cx| {
+                if app.store.is_none() || app.cloud_task.is_some() || app.cloud_target().is_some() {
+                    return;
+                }
+                match event {
+                    PickerEvent::Load => app.load_cloud(window, cx),
+                    PickerEvent::Create(url) => {
+                        cx.open_url(url.as_str());
+                        app.cloud_status =
+                            "After creating the database in RedDB Cloud, choose Refresh.".into();
+                        cx.notify();
+                    }
+                    PickerEvent::Selected(database) => {
+                        if let Some(connection) = &mut app.cloud_connection {
+                            connection.target = Some(database.clone());
+                            app.cloud_status.clear();
+                            cx.notify();
+                        }
+                    }
+                }
+            },
+        );
         let save_on_quit = cx.on_app_quit(|app, cx| {
             app.flush_before_close(cx);
             std::future::ready(())
@@ -244,19 +272,12 @@ impl Desktop {
             collapsed: Default::default(),
             sidebar_width: px(256.),
             request_fraction: 0.5,
-            // The DS rail at its default md size carries the width (41 at Tiny, Tauri's
-            // rail); the width given here applies only to labelled tiles.
-            rail: reddb_design_system_gpui::app::SidebarRail::new(
-                "areas",
-                "Red Request areas",
-                px(64.),
-            )
-            // Tauri's active area: a tinted tile with the icon in primary, no bar.
-            .indicator(reddb_design_system_gpui::app::SidebarRailIndicator::Tint),
             sidebar_divider: cx.focus_handle(),
             request_divider: cx.focus_handle(),
             status,
             cloud_status: String::new(),
+            cloud_picker,
+            _cloud_events: cloud_events,
             cloud_connection: None,
             cloud_task: None,
             sending: None,
@@ -341,7 +362,7 @@ impl Desktop {
     }
 
     fn workspace_is_syncing(&self) -> bool {
-        self.cloud_task.is_some() && self.cloud_connection.is_some()
+        self.cloud_task.is_some() && self.cloud_target().is_some()
     }
 
     fn flush_before_close(&mut self, cx: &mut Context<Self>) -> bool {
@@ -459,13 +480,11 @@ impl Desktop {
         self.workspace = workspace;
         self.project = project;
         self.workspace_generation += 1;
-        self.cloud_connection = None;
+        self.disconnect_cloud(window, cx);
         self.cloud_status.clear();
         self.responses.clear();
         self.collapsed.clear();
         self.sending = None;
-        self.passphrase
-            .update(cx, |field, cx| field.set_value("", window, cx));
         self.load_editor(
             self.workspace.data.requests.keys().next().copied(),
             window,
@@ -682,10 +701,7 @@ impl Desktop {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending.is_some()
-            || self.current.is_none()
-            || (self.cloud_task.is_some() && self.cloud_connection.is_some())
-        {
+        if self.sending.is_some() || self.current.is_none() || self.workspace_is_syncing() {
             return;
         }
         let start = Instant::now();
@@ -786,59 +802,117 @@ impl Desktop {
         Some((tree, subscription))
     }
 
-    fn launch_login(
-        &mut self,
-        environment: Environment,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn cloud_target(&self) -> Option<&Database> {
+        self.cloud_connection.as_ref()?.target.as_ref()
+    }
+
+    fn change_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cloud_task.is_some() {
+            return;
+        }
+        if let Some(connection) = &mut self.cloud_connection {
+            connection.target = None;
+            connection.key = None;
+        }
+        self.cloud_picker
+            .update(cx, |picker, cx| picker.clear_selection(window, cx));
+        self.passphrase
+            .update(cx, |field, cx| field.set_value("", window, cx));
+        self.cloud_status.clear();
+        cx.notify();
+    }
+
+    fn disconnect_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace_is_syncing() {
+            return;
+        }
+        self.cloud_task = None;
+        self.cloud_connection = None;
+        self.cloud_picker.update(cx, |picker, cx| {
+            picker.set_state(PickerState::SignedOut, window, cx)
+        });
+        self.passphrase
+            .update(cx, |field, cx| field.set_value("", window, cx));
+        self.cloud_status = "Disconnected".into();
+        cx.notify();
+    }
+
+    fn load_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let start = Instant::now();
+        let existing = self
+            .cloud_connection
+            .as_ref()
+            .map(|connection| connection.session.clone());
+        let refreshing = existing.is_some();
         let (browser, browser_url) = tokio::sync::oneshot::channel();
         let task = self.runtime.spawn(async move {
-            let session = cloud::sign_in(environment, |url| {
-                browser.send(url).ok().context("Sign-in was canceled")
-            })
-            .await?;
-            let databases = session.databases().await?;
-            Ok::<_, anyhow::Error>((session, databases))
+            let session = match existing {
+                Some(session) => {
+                    drop(browser);
+                    session
+                }
+                None => {
+                    cloud::sign_in(Environment::Production, |url| {
+                        browser.send(url).ok().context("Sign-in was canceled")
+                    })
+                    .await?
+                }
+            };
+            let inventory = session.inventory().await;
+            Ok::<_, anyhow::Error>((session, inventory))
         });
         let abort = AbortOnDrop(task.abort_handle());
-        self.cloud_status = "Opening browser for RedDB Cloud sign-in…".into();
+        self.cloud_picker.update(cx, |picker, cx| {
+            picker.set_state(PickerState::Loading, window, cx)
+        });
+        self.cloud_status = if refreshing {
+            "Refreshing organizations and databases…"
+        } else {
+            "Complete sign-in in your browser."
+        }
+        .into();
         self.cloud_task = Some(cx.spawn_in(window, async move |owner, cx| {
-            // Dropping the UI task should also cancel the listener and token exchange.
             let _abort_on_drop = abort;
             if let Ok(url) = browser_url.await {
                 let _ = cx.update(|_, cx| cx.open_url(url.as_str()));
             }
             let result = task
                 .await
-                .context("Sign-in was interrupted")
+                .context("Cloud request was interrupted")
                 .and_then(|result| result);
-            let _ = owner.update_in(cx, |app, _, cx| {
+            let _ = owner.update_in(cx, |app, window, cx| {
                 app.cloud_task = None;
+                app.cloud_status.clear();
+                let inventory = result.and_then(|(session, inventory)| {
+                    app.cloud_connection = Some(CloudConnection {
+                        session,
+                        target: None,
+                        key: None,
+                    });
+                    inventory
+                });
                 app.developer.push(DeveloperEvent::operation(
                     DeveloperSource::Reddb,
-                    "Cloud sign-in",
-                    "RedDB Cloud · authorize and list available databases",
+                    if refreshing {
+                        "Cloud refresh"
+                    } else {
+                        "Cloud sign-in"
+                    },
+                    "RedDB Cloud · list available organizations and databases",
                     start.elapsed(),
-                    result.is_ok(),
+                    inventory.is_ok(),
                 ));
-                match result {
-                    Ok((session, databases)) => {
-                        app.cloud_status = if databases.is_empty() {
-                            "No ready databases found in organizations you administer.".into()
-                        } else {
-                            "Choose a database for this workspace.".into()
-                        };
-                        app.cloud_connection = Some(CloudConnection {
-                            session,
-                            databases,
-                            target: None,
-                            key: None,
-                        });
+                let state = match inventory {
+                    Ok(orgs) => PickerState::Ready(orgs),
+                    Err(error) if error.is::<cloud::SessionExpired>() => {
+                        app.disconnect_cloud(window, cx);
+                        app.cloud_status = error.to_string();
+                        return;
                     }
-                    Err(error) => app.cloud_status = format!("{error:#}"),
-                }
+                    Err(error) => PickerState::Error(format!("{error:#}")),
+                };
+                app.cloud_picker
+                    .update(cx, |picker, cx| picker.set_state(state, window, cx));
                 cx.notify();
             });
         }));
@@ -921,10 +995,12 @@ impl Desktop {
                         }
                     }
                     Err(error) => {
-                        app.cloud_status = format!("{error:#}");
-                        if let Some(connection) = &mut app.cloud_connection {
+                        if error.is::<cloud::SessionExpired>() {
+                            app.disconnect_cloud(window, cx);
+                        } else if let Some(connection) = &mut app.cloud_connection {
                             connection.key = None;
                         }
+                        app.cloud_status = format!("{error:#}");
                     }
                 }
                 cx.notify();

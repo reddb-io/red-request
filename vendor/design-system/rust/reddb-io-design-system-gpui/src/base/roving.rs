@@ -22,12 +22,17 @@ impl<K> Default for RovingFocus<K> {
 
 impl<K: Clone + Eq + Hash> RovingFocus<K> {
     // Calendar navigation can focus a date before its destination month paints.
-    pub(super) fn ensure_target(&self, id: K, cx: &App) -> FocusHandle {
+    pub(crate) fn ensure_target(&self, id: K, cx: &App) -> FocusHandle {
         self.handles
             .borrow_mut()
             .entry(id)
             .or_insert_with(|| cx.focus_handle())
             .clone()
+    }
+
+    /// The item that has the focus, among those last prepared.
+    pub fn focused(&self, window: &Window) -> Option<K> {
+        self.handles.borrow().iter().find(|(_, handle)| handle.is_focused(window)).map(|(id, _)| id.clone())
     }
 
     pub fn prepare(&self, enabled: Vec<K>, preferred: Option<K>, cx: &App) -> FocusSet<K> {
@@ -72,6 +77,12 @@ impl<K: Clone + Eq> FocusSet<K> {
             .map(|(id, _)| id.clone())
     }
 
+    /// Where Tab lands: the item the keyboard moves from.
+    pub fn stop(&self) -> Option<&FocusHandle> {
+        let current = self.current.borrow();
+        self.items.iter().find(|(id, _)| current.as_ref() == Some(id)).map(|(_, handle)| handle)
+    }
+
     pub fn target(&self, id: K) -> Option<(&FocusHandle, bool)> {
         self.items
             .iter()
@@ -86,22 +97,38 @@ impl<K: Clone + Eq> FocusSet<K> {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<K> {
+        self.move_along(axis, true, event, window, cx)
+    }
+
+    /// As [`Self::move_focus`]; without `wrap` the arrows stop at the ends.
+    pub fn move_along(
+        &self,
+        axis: Axis,
+        wrap: bool,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<K> {
         let focused = self.focused_id(window)?;
         let index = self.items.iter().position(|(id, _)| id == &focused)?;
         let last = self.items.len() - 1;
         let next = match (axis, event.keystroke.key.as_str()) {
             (Axis::Horizontal, "left") | (Axis::Vertical, "up") => {
-                if index == 0 {
+                if index > 0 {
+                    index - 1
+                } else if wrap {
                     last
                 } else {
-                    index - 1
+                    return None;
                 }
             }
             (Axis::Horizontal, "right") | (Axis::Vertical, "down") => {
-                if index == last {
+                if index < last {
+                    index + 1
+                } else if wrap {
                     0
                 } else {
-                    index + 1
+                    return None;
                 }
             }
             (_, "home") => 0,

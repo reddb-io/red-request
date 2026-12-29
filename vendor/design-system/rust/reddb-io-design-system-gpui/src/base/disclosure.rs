@@ -1,8 +1,8 @@
-use super::navigation::nav_control_weighted;
-use crate::{Appearance, IconName, TextRole, TypeRole as _, specs::disclosure as disclosure_spec};
+use super::{FieldSize, navigation::nav_control_weighted, parts::{Chevron, Turn}, spec_sizes::field_step};
+use crate::{Appearance, TextRole, TypeRole as _, specs::disclosure as disclosure_spec};
 use gpui_kit::{
-    AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _,
+    AnyElement, App, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window,
     base::{Button, Collapsible},
@@ -26,10 +26,11 @@ pub struct Disclosure {
     open: Option<bool>,
     disabled: bool,
     variant: Option<DisclosureVariant>,
+    size: FieldSize,
     content: Option<AnyElement>,
     on_open_change: Option<OpenChange>,
     /// Drawn inside another frame, such as a Callout's: see [`Disclosure::plain`].
-    plain: Option<Hsla>,
+    plain: Option<(Hsla, TextRole)>,
 }
 
 impl Disclosure {
@@ -47,6 +48,7 @@ impl Disclosure {
             open: None,
             disabled: false,
             variant: None,
+            size: FieldSize::default(),
             content: None,
             on_open_change: None,
             plain: None,
@@ -55,9 +57,9 @@ impl Disclosure {
 
     /// Drawn inside a frame that already has one, as the web Callout draws its
     /// Disclosure: no border and no panel inset, the trigger flush with the text
-    /// beside it and set in the body role, bold, in `ink`.
-    pub(crate) fn plain(mut self, ink: Hsla) -> Self {
-        self.plain = Some(ink);
+    /// beside it and set in `role`, bold, in `ink`.
+    pub(crate) fn plain(mut self, ink: Hsla, role: TextRole) -> Self {
+        self.plain = Some((ink, role));
         self
     }
 
@@ -79,6 +81,13 @@ impl Disclosure {
         self
     }
 
+    /// Sizes the header and the panel together, relative to Density. `Md` by default, under a
+    /// header as tall as an `Sm` control; a `Flush` header steps on the rows.
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
+        self
+    }
+
     /// Supplies the panel, which is only mounted while expanded.
     pub fn content(mut self, content: impl IntoElement) -> Self {
         self.content = Some(content.into_any_element());
@@ -95,39 +104,38 @@ impl Disclosure {
     }
 }
 
+/// The open state a [`Disclosure`] without an `open` of its own keeps, for a component that
+/// answers to it. Read it where the disclosure is drawn: it belongs to that place.
+pub(crate) fn kept_open(id: &ElementId, window: &mut Window, cx: &mut App) -> Entity<bool> {
+    window.use_keyed_state((id.clone(), "open"), cx, |_, _| false)
+}
+
 impl RenderOnce for Disclosure {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let appearance = &self.appearance.for_app(cx);
         let local = self
             .open
             .is_none()
-            .then(|| window.use_keyed_state((self.id.clone(), "open"), cx, |_, _| false));
+            .then(|| kept_open(&self.id, window, cx));
         let open = self
             .open
             .unwrap_or_else(|| local.as_ref().is_some_and(|state| *state.read(cx)));
-        let rule = appearance
-            .system
-            .tokens
-            .measure_colors(appearance.scheme())
-            .muted_surface
-            .gpui();
+        // The web's `border-muted`, as a Card's edge.
+        let rule = appearance.palette().border_muted().gpui();
         // The Spec owns the flush header's row height, eyebrow role, muted ink
         // and missing inset, and the panel's inset, the same as the web recipe.
         let variant = self.variant.unwrap_or(if appearance.quiet_defaults() { DisclosureVariant::Flush } else { DisclosureVariant::Framed });
-        let slots = disclosure_spec::resolve(disclosure_spec::Props { variant });
+        let slots = disclosure_spec::resolve(disclosure_spec::Props { size: field_step!(disclosure_spec, self.size), variant });
         let flush = variant == DisclosureVariant::Flush;
         let plain = self.plain;
         let framed = !flush && plain.is_none();
         let ink = appearance.palette().ink.gpui();
         // A panel opened after it was seen closed unfolds, as the web `data-unfold`.
         let unfolded = super::motion::unfold_progress((self.id.clone(), "panel"), open, appearance, window, cx);
-        let icon = if open {
-            IconName::ChevronUp
-        } else {
-            IconName::ChevronDown
-        };
-        // The web's trigger is a Button at size `sm`: the caption role at medium
-        // weight, the caption's glyph, and a flush header that keeps its row.
+        let glyph = header_glyph(appearance, self.size, flush);
+        let chevron = Chevron::new(appearance, (self.id.clone(), "chevron"), open, Turn::Half, glyph);
+        // The web's trigger is a Button one step quieter than the size: its text role at medium
+        // weight, that text's glyph, and a flush header that keeps its row.
         let trigger = nav_control_weighted(
             Button::new((self.id.clone(), "trigger"))
                 .accessibility_label(self.label.clone())
@@ -140,26 +148,25 @@ impl RenderOnce for Disclosure {
         )
         .when(framed, |trigger| {
             trigger
-                .px(appearance.spatial().inset_sm())
-                .type_role(appearance, TextRole::Caption)
+                .px(slots.trigger.resolve_padding_x(appearance))
+                .type_role(appearance, slots.trigger.resolve_role(appearance).unwrap_or(TextRole::Caption))
+                .font_weight(FontWeight::MEDIUM)
         })
         .when(flush, |trigger| {
-            // A flush header changes only its ink under a pointer.
+            // A flush header changes only its ink, open or under a pointer.
             slots
                 .trigger
                 .apply_styled(trigger, appearance)
                 .rounded(px(0.))
+                .when(open, |trigger| trigger.text_color(ink))
                 .hover(move |style| style.text_color(ink))
         })
-        .h(if flush {
-            appearance.spatial().row_sm()
-        } else {
-            appearance.spatial().control_height_sm()
-        })
-        .when_some(plain, |trigger, ink| {
+        .h(slots.trigger.resolve_min_height(appearance).unwrap_or(appearance.spatial().control_height_sm()))
+        .when_some(plain, |trigger, (ink, role)| {
             trigger
                 .px(px(0.))
-                .type_role(appearance, TextRole::Body)
+                .type_role(appearance, role)
+                .font_weight(FontWeight::BOLD)
                 .text_color(ink)
         })
         .w_full()
@@ -169,7 +176,7 @@ impl RenderOnce for Disclosure {
             div()
                 .flex_shrink_0()
                 .text_color(appearance.palette().muted.gpui())
-                .child(icon.render(px(appearance.caption_glyph().size))),
+                .child(chevron),
         )
         .on_click(move |_, window, cx| {
             let next = local.as_ref().map_or(!open, |state| {
@@ -213,6 +220,16 @@ impl RenderOnce for Disclosure {
     }
 }
 
+/// The chevron of a section's header at each size, as the web's Button pairs it with the words;
+/// the largest header reads in the heading role unless it is a `quiet` eyebrow.
+pub(super) fn header_glyph(a: &Appearance, size: FieldSize, quiet: bool) -> Pixels {
+    match size {
+        FieldSize::Xs | FieldSize::Sm | FieldSize::Md => px(a.caption_glyph().size),
+        FieldSize::Xl if !quiet => a.heading_glyph(),
+        FieldSize::Lg | FieldSize::Xl => px(a.label_glyph().size),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::specs::{SpecBorder, SpecPadding, disclosure as disclosure_spec};
@@ -221,7 +238,10 @@ mod tests {
     /// title starts on the content line, as the web's.
     #[test]
     fn a_flush_header_has_no_edge_and_no_inset() {
-        let slots = disclosure_spec::resolve(disclosure_spec::Props { variant: disclosure_spec::Variant::Flush });
+        let slots = disclosure_spec::resolve(disclosure_spec::Props {
+            size: disclosure_spec::Size::Md,
+            variant: disclosure_spec::Variant::Flush,
+        });
         assert_eq!(slots.root.border, Some(SpecBorder::None));
         assert_eq!(slots.trigger.border, Some(SpecBorder::None));
         assert_eq!(slots.trigger.padding_x, Some(SpecPadding::None));

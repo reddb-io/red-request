@@ -1,140 +1,11 @@
-use crate::{Appearance, TextRole, TypeRole as _};
+use super::{ToggleButton, motion};
+use crate::{Appearance, ControlSize, TextRole};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, transparent_black,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 use std::rc::Rc;
-
-/// Item inside a Base `NavigationMenu`.
-pub struct NavigationMenuItem {
-    pub id: SharedString,
-    pub label: SharedString,
-    pub current: bool,
-    pub on_select: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
-}
-
-impl NavigationMenuItem {
-    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self {
-            id: id.into(),
-            label: label.into(),
-            current: false,
-            on_select: None,
-        }
-    }
-
-    pub fn current(mut self, current: bool) -> Self {
-        self.current = current;
-        self
-    }
-
-    pub fn on_select(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_select = Some(Rc::new(handler));
-        self
-    }
-}
-
-/// Horizontal or vertical navigation menu wearing the shared 2px ink selection bar (DESIGN.md).
-#[derive(IntoElement)]
-pub struct NavigationMenu {
-    appearance: Appearance,
-    id: ElementId,
-    label: SharedString,
-    vertical: bool,
-    items: Vec<NavigationMenuItem>,
-}
-
-impl NavigationMenu {
-    pub fn new(
-        appearance: &Appearance,
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        items: Vec<NavigationMenuItem>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            label: label.into(),
-            vertical: false,
-            items,
-        }
-    }
-
-    pub fn vertical(mut self, vertical: bool) -> Self {
-        self.vertical = vertical;
-        self
-    }
-}
-
-impl RenderOnce for NavigationMenu {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let p = a.palette();
-        let mut root = div()
-            .id(self.id.clone())
-            .test_support()
-            .role(Role::Navigation)
-            .aria_label(self.label)
-            .flex()
-            .gap(s.gap_sm());
-        root = if self.vertical {
-            root.flex_col()
-        } else {
-            root.flex_row().flex_wrap().items_center()
-        };
-
-        for item in self.items {
-            let mut el = a
-                .text(TextRole::Body)
-                .id((self.id.clone(), item.id))
-                .test_support()
-                .role(Role::Link)
-                .min_h(s.control_height_md())
-                .px(s.inset_sm())
-                .flex()
-                .items_center()
-                .font_weight(if item.current {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if item.current {
-                    p.ink.gpui()
-                } else {
-                    p.muted.gpui()
-                })
-                .bg(if item.current {
-                    p.selected.gpui()
-                } else {
-                    transparent_black()
-                })
-                .child(item.label);
-            el = if self.vertical {
-                el.border_l_2().border_color(if item.current {
-                    p.ink.gpui()
-                } else {
-                    transparent_black()
-                })
-            } else {
-                el.border_b_2().border_color(if item.current {
-                    p.ink.gpui()
-                } else {
-                    transparent_black()
-                })
-            };
-            if let Some(handler) = item.on_select {
-                el = el.on_click(move |ev, win, cx| handler(ev, win, cx));
-            }
-            root = root.child(el);
-        }
-        root
-    }
-}
 
 /// Accessible named navigation landmark scoping a group of navigation controls.
 #[derive(IntoElement)]
@@ -229,78 +100,98 @@ impl RenderOnce for SkipLink {
     }
 }
 
-/// Two-face toggle container switching cleanly between `off` and `on` faces.
+/// A pressed-state control with two faces, one drawn at rest and one pressed, as the web's Swap.
+/// The name stays the same whichever face is drawn, so a face that shows words shows words of it.
 #[derive(IntoElement)]
 pub struct Swap {
+    appearance: Appearance,
     id: ElementId,
-    appearance: Option<Appearance>,
-    active: bool,
-    off_face: AnyElement,
-    on_face: AnyElement,
-    on_toggle: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    label: SharedString,
+    button: ToggleButton,
+    off: Option<AnyElement>,
+    on: Option<AnyElement>,
 }
 
 impl Swap {
+    /// Creates a named control showing its second face when `swapped`. With `None` it keeps its
+    /// own state, starting from [`Self::default_swapped`].
     pub fn new(
+        appearance: &Appearance,
         id: impl Into<ElementId>,
-        active: bool,
-        off_face: impl IntoElement,
-        on_face: impl IntoElement,
+        label: impl Into<SharedString>,
+        swapped: impl Into<Option<bool>>,
     ) -> Self {
+        let (id, label) = (id.into(), label.into());
         Self {
-            id: id.into(),
-            appearance: None,
-            active,
-            off_face: off_face.into_any_element(),
-            on_face: on_face.into_any_element(),
-            on_toggle: None,
+            appearance: appearance.clone(),
+            button: ToggleButton::new(appearance, id.clone(), label.clone(), swapped),
+            id,
+            label,
+            off: None,
+            on: None,
         }
     }
 
-    pub fn on_toggle(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_toggle = Some(Rc::new(handler));
+    /// The face at rest. The label by default.
+    pub fn off(mut self, face: impl IntoElement) -> Self {
+        self.off = Some(face.into_any_element());
         self
     }
 
-    /// Draws the ToggleButton cell the web Swap wears: the inherited control
-    /// height and inset, the control edge and the label role. Without it the
-    /// faces sit bare, for a caller that frames them itself.
-    pub fn appearance(mut self, appearance: &Appearance) -> Self {
-        self.appearance = Some(appearance.clone());
+    /// The face when swapped. The label by default.
+    pub fn on(mut self, face: impl IntoElement) -> Self {
+        self.on = Some(face.into_any_element());
+        self
+    }
+
+    /// The face it starts with when the application does not hold it. A later change does not
+    /// replace what a person chose.
+    pub fn default_swapped(mut self, swapped: bool) -> Self {
+        self.button = self.button.default_pressed(swapped);
+        self
+    }
+
+    /// The control's step, `ThreeXs` to `TwoXl`, relative to Density. Unset, the appearance's.
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.button = self.button.size(size);
+        self
+    }
+
+    /// Prevents pointer, keyboard and assistive technology activation.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.button = self.button.disabled(disabled);
+        self
+    }
+
+    /// Requests the other face. Store it in the owning view and redraw, unless the control keeps
+    /// its own.
+    pub fn on_change(mut self, change: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.button = self.button.on_change(change);
+        self
+    }
+
+    /// Hears every activation, after [`Self::on_change`].
+    pub fn on_click(mut self, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.button = self.button.on_click(click);
         self
     }
 }
 
 impl RenderOnce for Swap {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let mut el = div()
-            .id(self.id)
-            .test_support()
-            .role(Role::Button)
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let a = &self.appearance.for_app(cx);
+        let button = self.button.hold(window, cx);
+        let on = button.is_pressed();
+        // The face a person asked for enters as a value changed in place does.
+        let entering = motion::text_arrival((self.id, "face").into(), if on { "on" } else { "off" }, a, window, cx);
+        let face = if on { self.on } else { self.off };
+        let face = div()
             .flex()
             .items_center()
             .justify_center()
-            .when_some(self.appearance, |el, a| {
-                el.h(a.control_height(None))
-                    .flex_shrink_0()
-                    .px(a.control_inset())
-                    .gap(a.spatial().gap_md())
-                    .rounded(a.radius())
-                    .border_1()
-                    .border_color(a.workspace_colors().edge.gpui())
-                    .bg(a.palette().canvas.gpui())
-                    .font_family(a.sans_family())
-                    .type_role_tight(&a, a.label_role())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(a.palette().ink.gpui())
-            })
-            .child(if self.active { self.on_face } else { self.off_face });
-        if let Some(handler) = self.on_toggle {
-            el = el.on_click(move |ev, win, cx| handler(ev, win, cx));
-        }
-        el
+            .gap(a.spatial().gap_md())
+            .when_some(entering, |face, frame| face.relative().top(frame.offset).opacity(frame.opacity))
+            .child(face.unwrap_or_else(|| self.label.into_any_element()));
+        button.swap(face.into_any_element())
     }
 }

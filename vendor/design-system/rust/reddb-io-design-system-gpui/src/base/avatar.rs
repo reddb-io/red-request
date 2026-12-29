@@ -1,6 +1,9 @@
-use crate::{Appearance, TextRole, TypeRole as _};
+use crate::specs::avatar as spec;
+use super::IconSize;
+use super::content::icon_box;
+use crate::{Appearance, IconName};
 use gpui::{
-    App, ElementId, FontWeight, ImageSource, InteractiveElement as _, IntoElement, ObjectFit,
+    App, ElementId, ImageSource, InteractiveElement as _, IntoElement, ObjectFit,
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, StyledImage as _, TestSupportExt as _, Window,
     base::{Avatar as KitAvatar, AvatarFallback},
@@ -11,10 +14,26 @@ use gpui_kit as gpui;
 /// Avatar diameters in the RedDB control size scale.
 #[derive(Clone, Copy, Default)]
 pub enum AvatarSize {
+    /// The xs control step in caption type, with a caption-glyph icon.
+    ExtraSmall,
     Small,
     #[default]
     Medium,
     Large,
+    /// The xl control step in heading type, for the person a page is about.
+    ExtraLarge,
+}
+
+impl From<super::FieldSize> for AvatarSize {
+    fn from(size: super::FieldSize) -> Self {
+        match size {
+            super::FieldSize::Xs => Self::ExtraSmall,
+            super::FieldSize::Sm => Self::Small,
+            super::FieldSize::Md => Self::Medium,
+            super::FieldSize::Lg => Self::Large,
+            super::FieldSize::Xl => Self::ExtraLarge,
+        }
+    }
 }
 
 /// A named portrait with initials or other short text when the image is unavailable.
@@ -24,6 +43,7 @@ pub struct Avatar {
     id: ElementId,
     name: SharedString,
     fallback: SharedString,
+    icon: Option<IconName>,
     source: Option<ImageSource>,
     size: AvatarSize,
 }
@@ -41,12 +61,20 @@ impl Avatar {
             id: id.into(),
             name: name.into(),
             fallback: fallback.into(),
+            icon: None,
             source: None,
             size: AvatarSize::default(),
         }
     }
 
-    /// Sets a GPUI image source. The fallback also covers pending and failed loads.
+    /// Shows a decorative icon from the RedDB Base set in place of the fallback
+    /// text, as the web's `icon`, whenever the image is unavailable.
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Sets a GPUI image source, the web's `src`. The fallback also covers pending and failed loads.
     pub fn source(mut self, source: impl Into<ImageSource>) -> Self {
         self.source = Some(source.into());
         self
@@ -62,28 +90,31 @@ impl Avatar {
 impl RenderOnce for Avatar {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let appearance = &self.appearance;
-        let (small, large) = appearance
-            .system
-            .tokens
-            .content_control_heights(appearance.density());
-        let (extent, role) = match self.size {
-            AvatarSize::Small => (small, TextRole::Caption),
-            AvatarSize::Medium => (
-                appearance.spatial().control_height_md(),
-                appearance.label_role(),
-            ),
-            AvatarSize::Large => (large, TextRole::Body),
+        let spatial = appearance.spatial();
+        // The Spec's size: the control step, its type role, and the web Icon's
+        // own size step for an icon fallback.
+        let (size, glyph) = match self.size {
+            AvatarSize::ExtraSmall => (spec::Size::Xs, icon_box(appearance, IconSize::Xs)),
+            AvatarSize::Small => (spec::Size::Sm, spatial.icon_size_sm()),
+            AvatarSize::Medium => (spec::Size::Md, spatial.icon_size_md()),
+            AvatarSize::Large => (spec::Size::Lg, spatial.icon_size_lg()),
+            AvatarSize::ExtraLarge => (spec::Size::Xl, spatial.icon_size_xl()),
         };
+        let slots = spec::resolve(spec::Props { size });
+        let extent = slots.root.resolve_box(appearance).unwrap_or(spatial.control_height_md());
+        let fallback_slot = slots.fallback;
+        let fallback_appearance = appearance.clone();
         let fallback = move || {
-            div()
+            let face = fallback_slot
+                .apply_styled(div(), &fallback_appearance)
                 .id("fallback")
                 .test_support()
-                .size(extent)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(self.fallback.clone())
-                .into_any_element()
+                .size(extent);
+            match self.icon {
+                Some(icon) => face.child(icon.render(glyph)),
+                None => face.child(self.fallback.clone()),
+            }
+            .into_any_element()
         };
         let content = match self.source {
             Some(source) => img(source)
@@ -96,25 +127,15 @@ impl RenderOnce for Avatar {
                 .into_any_element(),
             None => fallback(),
         };
-        div()
+        slots
+            .root
+            .apply_styled(div(), appearance)
+            .font_family(appearance.sans_family())
             .id(self.id)
             .test_support()
             .role(Role::Image)
             .aria_label(self.name)
-            .size(extent)
             .flex_shrink_0()
-            .overflow_hidden()
-            .rounded_full()
-            .bg(appearance
-                .system
-                .tokens
-                .measure_colors(appearance.scheme())
-                .muted_surface
-                .gpui())
-            .font_family(appearance.sans_family())
-            .type_role(appearance, role)
-            .text_color(appearance.palette().ink.gpui())
-            .font_weight(FontWeight::MEDIUM)
             .child(KitAvatar::new().fallback(AvatarFallback::new().child(content)))
     }
 }

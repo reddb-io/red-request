@@ -1,17 +1,17 @@
 //! Controlled, shared navigation and filters with a native table and inspector.
 use reddb_design_system_gpui::{
-    Appearance, ControlSize, Density, IconName, Scheme, TextRole,
+    Appearance, Density, IconName, Scheme, TextRole,
     app::{
-        CategoryFilter, FilterCommand, FilterPanel, FilterPlacement, InspectorPanel, SidebarNavigation,
-        SidebarRail, SidebarRailItem, Toolbar, ToolbarItem,
+        CategoryFilterOption, FilterGroup, FilterPanel, FilterValues, InspectorPanel, SidebarNavigation, SidebarRail,
+        SidebarRailItem, ToolbarItem,
     },
-    base::{Button, IconButton},
+    base::Button,
     data::{
         ChartCurve, CountPlacement, DataColumn, DataTable, MonitorOptions, MonitorView, TimeSeries,
         TimeSeriesDataset, TimeSeriesPoint,
     },
     gpui::{
-        AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
+        AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
         WindowBounds, WindowOptions, div, open_window, px, size,
     },
 };
@@ -19,16 +19,12 @@ use reddb_design_system_gpui::{
 struct Network {
     a: Appearance,
     table: DataTable,
-    rail: SidebarRail,
-    header: Toolbar,
-    tools: Toolbar,
     paused: bool,
-    area: usize,
+    area: SharedString,
     menu: bool,
     open: bool,
-    expanded: bool,
     selected: usize,
-    filters: Vec<String>,
+    filters: FilterValues,
     placement: CountPlacement,
     revision: i64,
 }
@@ -51,35 +47,23 @@ impl Network {
         Self {
             a,
             table,
-            rail: SidebarRail::new("areas", "Network areas", px(48.)),
-            header: Toolbar::new("menu-commands", "Network commands"),
-            tools: Toolbar::new("menu-tools", "Network tools"),
             paused: false,
-            area: 0,
+            area: "devices".into(),
             menu: true,
             open: true,
-            expanded: true,
             selected: 0,
-            filters: vec![],
+            filters: FilterValues::new(),
             placement: CountPlacement::Overlay,
             revision: 0,
         }
     }
 
-    fn filter(&mut self, index: Option<usize>) {
-        if let Some(index) = index {
-            let key = DEVICES[index].1;
-            if self.filters.iter().any(|k| k == key) {
-                self.filters.retain(|k| k != key);
-            } else {
-                self.filters.push(key.into());
-            }
-            self.table.set_facet_filter(1, self.filters.clone());
-            if !self.table.visible_rows().contains(&self.selected) {
-                self.selected = self.table.visible_rows()[0];
-            }
-        } else {
-            self.expanded = !self.expanded;
+    fn filter(&mut self, filters: &FilterValues) {
+        let links = filters.get(&SharedString::from("links")).into_iter().flatten();
+        self.table.set_facet_filter(1, links.map(ToString::to_string).collect());
+        self.filters = filters.clone();
+        if !self.table.visible_rows().contains(&self.selected) {
+            self.selected = self.table.visible_rows()[0];
         }
     }
 }
@@ -87,75 +71,50 @@ impl Network {
 impl Render for Network {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let a = &self.a;
-        let owner = cx.weak_entity();
-        let panel = FilterPanel::with_controls(a, "menu", "Network", |controls| {
-            let mut group = CategoryFilter::new(controls, "Connection")
-                .grouped(true)
-                .interactive("links", self.expanded, move |idx, _, cx| {
-                    let _ = owner.update(cx, |v, cx| {
-                        v.filter(idx);
-                        cx.notify();
-                    });
-                });
-            for (_, link) in DEVICES {
-                group = group.category(link, 1, self.filters.iter().any(|k| k == link));
-            }
-            (div(), group)
-        });
         let nav = SidebarNavigation::new(a, "destinations")
             .section("Monitoring", a.text(TextRole::Body).child("Devices"));
+        let links = DEVICES.map(|(_, link)| CategoryFilterOption::new(link, link).count(1));
         let owner = cx.weak_entity();
-        let mut tools = FilterPanel::commands(a, self.open, self.filters.len(), move |command, _, cx| {
+        let pause = ToolbarItem::new("pause", "Pause readings")
+            .icon(IconName::Play)
+            .pressed(self.paused)
+            .on_select(move |_, cx| {
+                let _ = owner.update(cx, |v, cx| {
+                    v.paused = !v.paused;
+                    cx.notify();
+                });
+            })
+            .separator_before();
+        let owner = cx.weak_entity();
+        let hide = ToolbarItem::new("hide-menu", "Hide menu").icon(IconName::ChevronLeft).on_select(move |_, cx| {
             let _ = owner.update(cx, |v, cx| {
-                match command {
-                    FilterCommand::Show(open) => v.open = open,
-                    FilterCommand::Clear => {
-                        v.filters.clear();
-                        v.table.clear_facets();
-                    }
-                }
+                v.menu = false;
                 cx.notify();
             });
         });
-        let owner = cx.weak_entity();
-        // Any other command follows the built-in ones.
-        tools.push(
-            ToolbarItem::icon(0, IconButton::new(a, "pause", "Pause readings", IconName::Play.render(px(16.)))
-                .size(ControlSize::Sm)
-                .selected(self.paused)
-                .on_click(move |_, _, cx| {
-                    let _ = owner.update(cx, |v, cx| {
-                        v.paused = !v.paused;
-                        cx.notify();
-                    });
-                }))
-            .separator_before(),
-        );
-        let owner = cx.weak_entity();
-        let hide = ToolbarItem::icon(0, IconButton::new(a, "hide-menu", "Hide menu", IconName::ChevronLeft.render(px(16.)))
-            .size(ControlSize::Sm)
-            .on_click(move |_, _, cx| {
-                let _ = owner.update(cx, |v, cx| {
-                    v.menu = false;
+        let (filtered, shown) = (cx.weak_entity(), cx.weak_entity());
+        let sidebar = FilterPanel::new(a, "menu", "Network", [FilterGroup::new("links", "Connection", links)])
+            .navigation(nav)
+            .open(self.open)
+            .on_open_change(move |open, _, cx| {
+                let _ = shown.update(cx, |v, cx| {
+                    v.open = open;
                     cx.notify();
                 });
-            }));
-        let panel = panel
-            .header_tools(a, &self.header, vec![hide], cx)
-            .tools(a, &self.tools, tools, format!("{} devices", self.table.visible_rows().len()), cx);
-        let remove = cx.weak_entity();
-        let sidebar = panel
-            .active_filters(a, self.filters.iter().map(|key| (key.clone().into(), key.clone().into())),
-                "Remove", move |key, _, cx| {
-                    let _ = remove.update(cx, |v, cx| {
-                        if let Some(index) = DEVICES.iter().position(|(_, link)| *link == key.as_ref()) {
-                            v.filter(Some(index));
-                            cx.notify();
-                        }
-                    });
-                })
-            .links(a, nav, self.open, FilterPlacement::Below, self.filters.len())
-            .render(a);
+            })
+            .value(self.filters.clone())
+            .on_value_change(move |filters, _, cx| {
+                let _ = filtered.update(cx, |v, cx| {
+                    v.filter(filters);
+                    cx.notify();
+                });
+            })
+            .show_active(true)
+            .clearable(true)
+            .header_items([hide])
+            // Any other command follows the panel's own.
+            .footer_items([pause])
+            .result_label(format!("{} devices", self.table.visible_rows().len()));
         self.table.set_selected_row(Some(self.selected));
         let owner = cx.weak_entity();
         let table = self
@@ -239,31 +198,24 @@ impl Render for Network {
         .actions(advance)
         .render(a);
         let owner = cx.weak_entity();
-        let icon = |name: IconName| name.render(px(20.));
+        let area = |id: &'static str, label: &'static str, icon: IconName| {
+            SidebarRailItem::new(id, label).icon(icon).expanded(self.menu && self.area == id)
+        };
+        let areas = [area("devices", "Devices", IconName::Database), area("rules", "Rules", IconName::Code)];
+        // The same tile at the foot of the rail, after a divider.
+        let account = SidebarRailItem::new("account", "Maya Chen").fallback("MC");
         // The open area folds its menu away. Any other area opens its own.
-        let rail = self.rail.render_between(
-            a,
-            Some(icon(IconName::Plug).into_any_element()),
-            vec![
-                SidebarRailItem::new(0, "Devices", icon(IconName::Database))
-                    .expanded(self.menu && self.area == 0),
-                SidebarRailItem::new(1, "Rules", icon(IconName::Code))
-                    .expanded(self.menu && self.area == 1),
-            ],
-            // The same tile at the foot of the rail, after a divider.
-            vec![
-                SidebarRailItem::new(2, "Settings", icon(IconName::Code)),
-                SidebarRailItem::initials(3, "Maya Chen", "MC"),
-            ],
-            Some(self.area),
-            move |id, _, cx| {
+        let rail = SidebarRail::new(a, "areas", "Network areas", areas)
+            .top(IconName::Plug.render(px(20.)))
+            .footer_items([SidebarRailItem::new("settings", "Settings").icon(IconName::Settings), account])
+            .current_id(self.area.clone())
+            .on_select(move |id, _, cx| {
                 let _ = owner.update(cx, |v, cx| {
-                    (v.area, v.menu) = SidebarRail::choose(v.area, v.menu, id);
+                    v.menu = SidebarRail::choose(&v.area, v.menu, id);
+                    v.area = id.clone();
                     cx.notify();
                 });
-            },
-            cx,
-        );
+            });
         a.canvas()
             .size_full()
             .flex()
@@ -324,40 +276,43 @@ mod tests {
         });
         app.update_window(handle, |_, w, cx| {
             let read = |w: &mut Window| w.find("time-samples").value().unwrap().to_owned();
-            let trigger = "toggle-filters";
+            let part = |id: gpui::ElementId, name: &'static str| gpui::ElementId::from((id, name));
+            let menu = |name| part("menu".into(), name);
+            let trigger = part(menu("tools"), "toggle-filters");
+            let wired = part(part(menu("group"), "links"), "Wired");
             w.render_frame(cx);
             assert!(read(w).starts_with("T+60s"));
             // The filters are there with the table. The toggle hides and restores them.
             assert!(view.read(cx).open);
             for open in [false, true] {
-                w.click(trigger, cx);
+                w.click(trigger.clone(), cx);
                 w.render_frame(cx);
                 assert_eq!(view.read(cx).open, open);
             }
             // Choosing the open area folds its menu. Another area opens its own.
-            let area = |id: usize| ("rail-destination", id);
-            let tile = w.find(area(0)).bounds();
+            let area = |id| part("areas".into(), id);
+            let tile = w.find(area("devices")).bounds();
             assert_eq!(tile.size.width, tile.size.height);
             // The foot of the rail wears the same tile, in the same column.
-            for id in [2, 3] {
+            for id in ["settings", "account"] {
                 let foot = w.find(area(id)).bounds();
                 assert_eq!((foot.size, foot.left()), (tile.size, tile.left()));
-                assert!(foot.top() > w.find(area(1)).bounds().bottom());
+                assert!(foot.top() > w.find(area("rules")).bounds().bottom());
             }
             // The foot of the menu holds any command. The header can hide the menu.
-            w.click("pause", cx);
+            w.click(part(menu("tools"), "pause"), cx);
             w.render_frame(cx);
             assert!(view.read(cx).paused);
-            w.click("hide-menu", cx);
+            w.click(part(menu("commands"), "hide-menu"), cx);
             w.render_frame(cx);
             assert!(!view.read(cx).menu);
-            w.click(area(0), cx);
+            w.click(area("devices"), cx);
             w.render_frame(cx);
             assert!(view.read(cx).menu);
-            for (id, state) in [(0, (0, false)), (0, (0, true)), (1, (1, true)), (0, (0, true))] {
+            for (id, open) in [("devices", false), ("devices", true), ("rules", true), ("devices", true)] {
                 w.click(area(id), cx);
                 w.render_frame(cx);
-                assert_eq!((view.read(cx).area, view.read(cx).menu), state);
+                assert!(view.read(cx).area == id && view.read(cx).menu == open, "{id}");
             }
             let header_height = w.find("monitor-header").bounds().size.height;
             let plot_top = w.find("time-samples").bounds().top();
@@ -365,7 +320,7 @@ mod tests {
                 w.find("monitor-title").bounds().right()
                     <= w.find("monitor-legend").bounds().left()
             );
-            w.click((gpui::ElementId::from("links"), "1".to_owned()), cx);
+            w.click(wired.clone(), cx);
             w.render_frame(cx);
             assert_eq!(view.read(cx).table.visible_rows(), &[1]);
             assert_eq!(view.read(cx).selected, 1);
@@ -373,12 +328,12 @@ mod tests {
             assert_eq!(w.find("time-samples").bounds().top(), plot_top);
             assert!(read(w).contains("Download"));
             assert!(read(w).contains("Sync"));
-            w.click((gpui::ElementId::from("menu"), "tag-Wired".to_owned()), cx);
+            w.click(part(menu("tag"), "links: Wired"), cx);
             w.render_frame(cx);
             assert_eq!(view.read(cx).table.visible_rows().len(), 2);
-            w.click((gpui::ElementId::from("links"), "1".to_owned()), cx);
+            w.click(wired, cx);
             w.render_frame(cx);
-            w.click("clear-filters", cx);
+            w.click(part(menu("tools"), "clear-filters"), cx);
             w.render_frame(cx);
             assert_eq!(view.read(cx).table.visible_rows().len(), 2);
             w.hover("time-samples", cx);

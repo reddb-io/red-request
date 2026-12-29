@@ -1,12 +1,10 @@
-use super::{
-    ButtonVariant, Field, InputSize, Tone, button::resolve_button_colors, inputs::field_height,
-};
-use crate::{Appearance, ControlSize, TextRole, TypeRole as _, specs::number_field as spec};
+use super::{Button, ButtonVariant, Field, InputSize, Tone, inputs::{field_height, field_type}};
+use crate::{Appearance, ControlSize, specs::number_field as spec};
 use gpui_kit::{
-    App, AppContext as _, Context, ElementId, Entity, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    Styled as _, Subscription, TestSupportExt as _, TextAlign, Window,
-    base::{Button as KitButton, Decrement, Increment, NumberInput},
+    App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Subscription,
+    TestSupportExt as _, TextAlign, Window,
+    base::{Decrement, Increment, NumberInput},
     component::{
         Sizable as _, Size,
         input::{Input, InputEvent, InputState},
@@ -133,6 +131,91 @@ impl NumberFieldState {
             state.set_max(max, window, cx);
             state.set_step(Some(gpui_kit::base::NumberStep::Fixed(step)), window, cx);
         });
+    }
+
+    pub(crate) fn input(&self) -> &Entity<InputState> {
+        &self.input
+    }
+
+    /// Keeps the editor on the caller's value and reports what the person makes of it. `key`
+    /// names what is remembered between frames.
+    pub(crate) fn follow(
+        &self,
+        key: ElementId,
+        value: Option<Option<f64>>,
+        default_value: Option<f64>,
+        on_change: Option<NumberHandler>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let input = self.input.clone();
+        let subscribed = input.clone();
+        let sync = window.use_keyed_state(key, cx, move |window, cx| {
+            let handler: Rc<RefCell<Option<NumberHandler>>> = Rc::default();
+            let written: Rc<RefCell<Option<String>>> = Rc::default();
+            let (heard, skip) = (handler.clone(), written.clone());
+            let subscription =
+                cx.subscribe_in(&subscribed, window, move |_, input, event, window, cx| {
+                    if !matches!(event, InputEvent::Change) {
+                        return;
+                    }
+                    let text = input.read(cx).unmask_value().to_string();
+                    // A value the caller writes is not an edit: the web's
+                    // `onvaluechange` hears the user's edits and steps only.
+                    if skip
+                        .borrow_mut()
+                        .take()
+                        .is_some_and(|written| written == text)
+                    {
+                        return;
+                    }
+                    let handler = heard.borrow().clone();
+                    if let Some(handler) = handler {
+                        handler(parse(&text), window, cx);
+                    }
+                });
+            NumberSync {
+                handler,
+                written,
+                seen: None,
+                started: false,
+                _subscription: subscription,
+            }
+        });
+        *sync.read(cx).handler.borrow_mut() = on_change;
+        // The caller's value is written when it changes, never because the field
+        // ran ahead of it; a default fills an empty editor once.
+        let first = !sync.read(cx).started;
+        let write = match value {
+            Some(value) if sync.read(cx).seen != Some(value) => Some(value),
+            None if first && input.read(cx).value().is_empty() => default_value.map(Some),
+            _ => None,
+        };
+        sync.update(cx, |sync, _| {
+            sync.started = true;
+            if let Some(value) = value {
+                sync.seen = Some(value);
+            }
+        });
+        if let Some(value) = write {
+            let (editor, written) = (input.clone(), sync.read(cx).written.clone());
+            let apply = move |window: &mut Window, cx: &mut App| {
+                let text = number_text(value);
+                editor.update(cx, |state, cx| {
+                    if state.unmask_value().as_ref() != text {
+                        *written.borrow_mut() = Some(text.clone());
+                        state.set_value(text, window, cx);
+                    }
+                });
+            };
+            // The first frame shows the starting number at once; a later write
+            // waits for the frame to end.
+            if first {
+                apply(window, cx);
+            } else {
+                window.defer(cx, apply);
+            }
+        }
     }
 }
 
@@ -295,7 +378,10 @@ impl NumberField {
 }
 
 impl RenderOnce for NumberField {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some(size) = self.size {
+            self.field = self.field.around(size.into());
+        }
         let a = self.field.appearance.clone();
         let id = self.field.id.clone();
         let input = self.state.input.clone();
@@ -310,87 +396,13 @@ impl RenderOnce for NumberField {
             self.state.constrain(min, max, step, window, cx);
         }
 
-        let subscribed = input.clone();
-        let sync = window.use_keyed_state((id.clone(), "number-sync"), cx, move |window, cx| {
-            let handler: Rc<RefCell<Option<NumberHandler>>> = Rc::default();
-            let written: Rc<RefCell<Option<String>>> = Rc::default();
-            let (heard, skip) = (handler.clone(), written.clone());
-            let subscription =
-                cx.subscribe_in(&subscribed, window, move |_, input, event, window, cx| {
-                    if !matches!(event, InputEvent::Change) {
-                        return;
-                    }
-                    let text = input.read(cx).unmask_value().to_string();
-                    // A value the caller writes is not an edit: the web's
-                    // `onvaluechange` hears the user's edits and steps only.
-                    if skip
-                        .borrow_mut()
-                        .take()
-                        .is_some_and(|written| written == text)
-                    {
-                        return;
-                    }
-                    let handler = heard.borrow().clone();
-                    if let Some(handler) = handler {
-                        handler(parse(&text), window, cx);
-                    }
-                });
-            NumberSync {
-                handler,
-                written,
-                seen: None,
-                started: false,
-                _subscription: subscription,
-            }
-        });
-        *sync.read(cx).handler.borrow_mut() = self.on_change;
-        // The caller's value is written when it changes, never because the field
-        // ran ahead of it; a default fills an empty editor once.
-        let first = !sync.read(cx).started;
-        let write = match self.value {
-            Some(value) if sync.read(cx).seen != Some(value) => Some(value),
-            None if first && input.read(cx).value().is_empty() => self.default_value.map(Some),
-            _ => None,
-        };
-        sync.update(cx, |sync, _| {
-            sync.started = true;
-            if let Some(value) = self.value {
-                sync.seen = Some(value);
-            }
-        });
-        if let Some(value) = write {
-            let (editor, written) = (input.clone(), sync.read(cx).written.clone());
-            let apply = move |window: &mut Window, cx: &mut App| {
-                let text = number_text(value);
-                editor.update(cx, |state, cx| {
-                    if state.unmask_value().as_ref() != text {
-                        *written.borrow_mut() = Some(text.clone());
-                        state.set_value(text, window, cx);
-                    }
-                });
-            };
-            // The first frame shows the starting number at once; a later write
-            // waits for the frame to end.
-            if first {
-                apply(window, cx);
-            } else {
-                window.defer(cx, apply);
-            }
-        }
+        self.state.follow((id.clone(), "number-sync").into(), self.value, self.default_value, self.on_change, window, cx);
 
         let size = self.size.unwrap_or_else(|| a.control_size().into());
         let height = field_height(&a, size);
-        // The web's `buttonStep`: an xs field keeps sm steps.
-        let button = match size {
-            InputSize::ThreeXs => ControlSize::ThreeXs,
-            InputSize::TwoXs => ControlSize::TwoXs,
-            InputSize::Xs | InputSize::Sm => ControlSize::Sm,
-            InputSize::Md => ControlSize::Md,
-            InputSize::Lg => ControlSize::Lg,
-            InputSize::Xl => ControlSize::Xl,
-            InputSize::TwoXl => ControlSize::TwoXl,
-        };
-        let side = a.control_height(Some(button));
+        let button = ControlSize::from(size);
+        // Square, and never narrower than a Button: 24px at Tiny.
+        let side = a.control_height(Some(button)).max(a.spatial().target_min());
         let current = self.state.value(cx);
         let slots = spec::resolve(spec::Props {});
         let focused = input.focus_handle(cx).is_focused(window);
@@ -410,48 +422,19 @@ impl RenderOnce for NumberField {
             a.palette().canvas
         };
         let label = self.field.label().clone();
-        // Each step is the secondary Button's face (its edge, ink, hover and type)
-        // on the kit's button, which tells assistive technology when it is disabled.
-        let (bg, fg, border, hover_bg, hover_fg, hover_border) =
-            resolve_button_colors(&a, ButtonVariant::Secondary, Tone::Neutral, false);
-        let role = if matches!(
-            button,
-            ControlSize::ThreeXs | ControlSize::TwoXs | ControlSize::Xs | ControlSize::Sm
-        ) {
-            TextRole::Caption
-        } else {
-            a.label_role()
-        };
+        // Each step is the web's square secondary Button, which tells assistive
+        // technology when it rests at a bound.
         let stepper = |part: &'static str,
                        name: SharedString,
                        glyph: &'static str,
                        rested: bool,
                        forward: bool| {
             let editor = input.clone();
-            let inactive = self.disabled || rested;
-            slots
-                .step
-                .apply_styled(KitButton::new((id.clone(), part)), &a)
-                .accessibility_label(name)
-                .disabled(inactive)
-                .items_center()
-                .justify_center()
-                .size(side)
-                .rounded(a.radius())
-                .border_1()
-                .border_color(border)
-                .bg(bg)
-                .text_color(fg)
-                .font_family(a.sans_family())
-                .type_role_tight(&a, role)
-                .font_weight(FontWeight::MEDIUM)
-                .hover(move |style| {
-                    style
-                        .bg(hover_bg)
-                        .border_color(hover_border)
-                        .text_color(hover_fg)
-                })
-                .when(inactive, |step| step.opacity(0.5))
+            let step = Button::new(&a, (id.clone(), part), glyph)
+                .variant(ButtonVariant::Secondary)
+                .size(button)
+                .accessible_label(name)
+                .disabled(self.disabled || rested)
                 .on_click(move |_, window, cx| {
                     // Steps go through the editor, as the arrow keys do, so the
                     // bounds, the step and the change event are the editor's own.
@@ -461,8 +444,8 @@ impl RenderOnce for NumberField {
                     } else {
                         window.dispatch_action(Box::new(Decrement), cx);
                     }
-                })
-                .child(glyph)
+                });
+            slots.step.apply_styled(step, &a).w(side)
         };
         let decrement = stepper(
             "decrement",
@@ -486,7 +469,11 @@ impl RenderOnce for NumberField {
             .accessibility_label(self.field.control_label())
             .size_full()
             .input(
-                Input::new(&input)
+                field_type(
+                    Input::new(&input).font_family(a.sans_family()),
+                    &a,
+                    size,
+                )
                     .aria_label(self.field.control_label())
                     .appearance(false)
                     .with_size(Size::Size(height))
@@ -495,8 +482,6 @@ impl RenderOnce for NumberField {
                     .text_align(TextAlign::Center)
                     // The field's editable role, as the web's Input, not a size
                     // the kit would derive from the control height.
-                    .font_family(a.sans_family())
-                    .type_role(&a, a.field_role())
                     .font_features(crate::tabular_figures()),
             );
         let control = slots
@@ -508,8 +493,6 @@ impl RenderOnce for NumberField {
             .border_1()
             .border_color(edge.gpui())
             .bg(ground.gpui())
-            .font_family(a.sans_family())
-            .type_role(&a, a.field_role())
             .when(self.disabled, |control| control.opacity(0.5))
             .child(editor);
         let row = slots

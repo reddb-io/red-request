@@ -1,0 +1,61 @@
+{
+  "accounts": [
+    { "id": "maya", "name": "Maya Costa", "email": "maya@example.com", "initials": "MC", "organizations": ["atlas", "nova", "empty"] },
+    { "id": "leo", "name": "Leo Kim", "email": "leo@example.com", "initials": "LK", "organizations": ["orbit"] }
+  ],
+  "organizations": [
+    { "id": "atlas", "name": "Atlas Studio" },
+    { "id": "nova", "name": "Nova Labs" },
+    { "id": "empty", "name": "Personal workspace" },
+    { "id": "orbit", "name": "Orbit Systems" }
+  ],
+  "databases": [
+    { "id": "01", "org": "atlas", "name": "requests-dev", "region": "São Paulo", "writable": true },
+    { "id": "02", "org": "atlas", "name": "api-staging", "region": "Virginia", "writable": true },
+    { "id": "03", "org": "atlas", "name": "production", "region": "Frankfurt", "writable": false },
+    { "id": "06", "org": "atlas", "name": "analytics-dev", "region": "Virginia", "writable": true },
+    { "id": "07", "org": "atlas", "name": "audit-trail", "region": "Frankfurt", "writable": false },
+    { "id": "08", "org": "atlas", "name": "billing-staging", "region": "São Paulo", "writable": true },
+    { "id": "09", "org": "atlas", "name": "catalog-test", "region": "Singapore", "writable": true },
+    { "id": "10", "org": "atlas", "name": "checkout-dev", "region": "London", "writable": true },
+    { "id": "11", "org": "atlas", "name": "customer-imports", "region": "Virginia", "writable": true },
+    { "id": "12", "org": "atlas", "name": "event-archive", "region": "Frankfurt", "writable": false },
+    { "id": "13", "org": "atlas", "name": "gateway-metrics", "region": "São Paulo", "writable": true },
+    { "id": "14", "org": "atlas", "name": "identity-dev", "region": "Singapore", "writable": true },
+    { "id": "15", "org": "atlas", "name": "jobs-preview", "region": "London", "writable": true },
+    { "id": "16", "org": "atlas", "name": "logs-eu", "region": "Virginia", "writable": false },
+    { "id": "17", "org": "atlas", "name": "mobile-qa", "region": "Frankfurt", "writable": true },
+    { "id": "18", "org": "atlas", "name": "notifications", "region": "São Paulo", "writable": true },
+    { "id": "19", "org": "atlas", "name": "orders-internal", "region": "Singapore", "writable": true },
+    { "id": "20", "org": "atlas", "name": "payments-sandbox", "region": "London", "writable": true },
+    { "id": "21", "org": "atlas", "name": "product-catalog", "region": "Virginia", "writable": true },
+    { "id": "22", "org": "atlas", "name": "reports-test", "region": "Frankfurt", "writable": true },
+    { "id": "23", "org": "atlas", "name": "requests-backup", "region": "São Paulo", "writable": false },
+    { "id": "24", "org": "atlas", "name": "search-dev", "region": "Singapore", "writable": true },
+    { "id": "25", "org": "atlas", "name": "session-cache", "region": "London", "writable": true },
+    { "id": "26", "org": "atlas", "name": "support-tools", "region": "Virginia", "writable": true },
+    { "id": "27", "org": "atlas", "name": "telemetry", "region": "Frankfurt", "writable": true },
+    { "id": "28", "org": "atlas", "name": "webhooks-dev", "region": "São Paulo", "writable": true },
+    { "id": "29", "org": "atlas", "name": "warehouse-read", "region": "Singapore", "writable": false },
+    { "id": "30", "org": "atlas", "name": "worker-queue", "region": "London", "writable": true },
+    { "id": "04", "org": "nova", "name": "sandbox", "region": "São Paulo", "writable": true },
+    { "id": "05", "org": "orbit", "name": "requests-dev", "region": "Lisbon", "writable": true }
+  ],
+  "cases": [
+    { "from": "account", "actions": ["change"], "expect": ["picker", "maya", "atlas", ""] },
+    { "from": "review", "actions": ["switch", "cancel"], "expect": ["login", "", "", ""] },
+    { "from": "picker", "actions": ["db:30", "review", "connect"], "expect": ["connected", "maya", "atlas", "30"] },
+    { "from": "picker", "actions": ["db:30", "db:", "review"], "expect": ["picker", "maya", "atlas", ""] },
+    { "from": "login", "actions": ["login", "cancel"], "expect": ["login", "", "", ""] },
+    { "from": "login", "actions": ["login", "user:maya", "db:01", "review", "connect"], "expect": ["connected", "maya", "atlas", "01"] },
+    { "from": "picker", "actions": ["db:03", "review", "connect"], "expect": ["picker", "maya", "atlas", ""] },
+    { "from": "picker", "actions": ["db:01", "org:nova", "review"], "expect": ["picker", "maya", "nova", ""] },
+    { "from": "picker", "actions": ["org:orbit", "db:05", "review"], "expect": ["picker", "maya", "atlas", ""] },
+    { "from": "picker", "actions": ["db:02", "review", "cancel"], "expect": ["picker", "maya", "atlas", ""] },
+    { "from": "empty", "actions": ["org:nova", "db:04", "review"], "expect": ["review", "maya", "nova", "04"] },
+    { "from": "failed", "actions": ["retry", "connect"], "expect": ["connected", "maya", "atlas", "01"] },
+    { "from": "connected", "actions": ["change", "org:empty"], "expect": ["picker", "maya", "empty", ""] },
+    { "from": "connected", "actions": ["switch", "user:leo", "db:01"], "expect": ["picker", "leo", "orbit", ""] },
+    { "from": "connected", "actions": ["logout", "connect"], "expect": ["login", "", "", ""] }
+  ]
+}

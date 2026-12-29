@@ -1,7 +1,7 @@
-use super::Field;
+use super::{Field, FieldSize};
 use super::roving::RovingFocus;
 use crate::{
-    Appearance, Color, TypeRole as _,
+    Appearance, Color, ControlSize,
     specs::{checkbox as checkbox_spec, radio_group as radio_group_spec, switch as switch_spec},
 };
 use gpui::{
@@ -28,6 +28,55 @@ const CHECKBOX_MARK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="
 pub use gpui::base::CheckboxState;
 
 type Change<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
+
+/// Size of a Checkbox, a Switch, a RadioGroup or a Slider relative to Density, matching Web
+/// `CHOICE_SIZES`: the mark, its target and the text beside it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ChoiceSize {
+    Xs,
+    #[default]
+    Sm,
+    Md,
+    Lg,
+    Xl,
+}
+
+impl ChoiceSize {
+    /// The size that sits with a group's controls, as the web's `resolveChoiceSize`: a mark is
+    /// quieter than the Buttons and fields beside it, so `sm` and `md` groups draw it at `sm`.
+    pub(crate) fn under(group: ControlSize) -> Self {
+        match group {
+            ControlSize::ThreeXs | ControlSize::TwoXs | ControlSize::Xs => Self::Xs,
+            ControlSize::Sm | ControlSize::Md => Self::Sm,
+            ControlSize::Lg => Self::Md,
+            ControlSize::Xl => Self::Lg,
+            ControlSize::TwoXl => Self::Xl,
+        }
+    }
+
+    /// The text beside it, the web's `CHOICE_FIELD_SIZES`.
+    pub(super) fn field(self) -> FieldSize {
+        match self {
+            Self::Xs => FieldSize::Xs,
+            Self::Sm => FieldSize::Md,
+            Self::Md => FieldSize::Lg,
+            Self::Lg | Self::Xl => FieldSize::Xl,
+        }
+    }
+
+    /// A Switch's track or thumb at this size: its density role times the size's step, on whole
+    /// even pixels, as the web's `round(nearest, …, 2px)`.
+    fn switch(self, role: Pixels) -> Pixels {
+        let step = match self {
+            Self::Xs => 0.72,
+            Self::Sm => return role,
+            Self::Md => 1.2,
+            Self::Lg => 1.4,
+            Self::Xl => 1.6,
+        };
+        px((role.as_f32() * step / 2.).round() * 2.)
+    }
+}
 
 struct ChoiceStyle {
     target: Pixels,
@@ -86,12 +135,11 @@ impl ChoiceStyle {
     }
 
     /// A control and its label in one row, `gap` apart: the web Field's inline
-    /// `gap-md` for a Checkbox or a Switch, a RadioGroup option's `gap-sm`.
+    /// gap. The label carries its own text role.
     fn row<T: Styled + StatefulInteractiveElement>(
         &self,
         row: T,
         gap: Pixels,
-        appearance: &Appearance,
         disabled: bool,
     ) -> T {
         let row = row
@@ -101,10 +149,7 @@ impl ChoiceStyle {
             .min_h(self.target)
             .min_w(self.target)
             .flex_shrink_0()
-            .rounded(self.radius)
-            .font_family(appearance.sans_family())
-            .type_role(appearance, appearance.label_role())
-            .text_color(if disabled { self.muted } else { self.ink });
+            .rounded(self.radius);
         if disabled {
             row.cursor_not_allowed()
         } else {
@@ -210,9 +255,30 @@ impl ChoiceStyle {
 }
 
 /// The box's scale while a check settles: 1 + press depth Ã— 2.4 the moment it
-/// is checked (1.06 at tactile), easing to 1 on the settle spring's `settled`.
+/// is checked (1.072 at tactile, 1.12 at playful), easing to 1 on the pop
+/// spring's `settled`.
 fn check_pop(press_scale: f32, settled: f32) -> f32 {
     1. + (1. - press_scale) * 2.4 * (1. - settled)
+}
+
+/// Flourish: a mark whose value (`key`) changed after it was drawn wiggles
+/// once over the pop spring's run, at playful only (the level's `wiggle_deg`),
+/// as the web `reddb-flourish-wiggle`. GPUI rotates only an SVG, so a box,
+/// circle or thumb (a `div`) shows the wiggle's squash: (width, height) scale.
+/// `None` at rest, at calm and under reduced motion.
+fn wiggle(
+    appearance: &Appearance,
+    id: &ElementId,
+    key: u64,
+    disabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(f32, f32)> {
+    let deg = appearance.motion_spec().wiggle_deg;
+    let run = super::motion::flourish_run(appearance, deg).filter(|_| !disabled);
+    let t = super::motion::flourish_time(ElementId::from((id.clone(), "wiggle")), key, run, window, cx)?;
+    let (_, width, height) = super::motion::wiggle_frame(t, deg);
+    Some((width, height))
 }
 
 /// The web's `reddb-check-draw` over the check glyph's width, at `time` (0..1)
@@ -238,9 +304,12 @@ pub struct Checkbox {
     id: ElementId,
     label: SharedString,
     state: CheckboxState,
+    size: Option<ChoiceSize>,
     disabled: bool,
     label_hidden: bool,
     cell: bool,
+    cell_end: bool,
+    note: Option<SharedString>,
     help: Option<SharedString>,
     error: Option<SharedString>,
     required: Option<SharedString>,
@@ -260,14 +329,24 @@ impl Checkbox {
             id: id.into(),
             label: label.into(),
             state,
+            size: None,
             disabled: false,
             label_hidden: false,
             cell: false,
+            cell_end: false,
+            note: None,
             help: None,
             error: None,
             required: None,
             on_change: None,
         }
+    }
+
+    /// Size of the box, its target and its text relative to Density. Defaults to the one that sits
+    /// with the enclosing group's controls, else `Sm`.
+    pub fn size(mut self, size: ChoiceSize) -> Self {
+        self.size = Some(size);
+        self
     }
 
     /// Sets the value from a plain checked flag, as the web's `checked`.
@@ -305,6 +384,24 @@ impl Checkbox {
     /// its own height.
     pub(crate) fn cell(mut self, cell: bool) -> Self {
         self.cell = cell;
+        // One mark in every cell, as the web's `dataTableCheck`, whatever the table's size.
+        if cell {
+            self.size = Some(ChoiceSize::Sm);
+        }
+        self
+    }
+
+    /// [`cell`](Self::cell) with the box at the cell's end and its whole width the
+    /// target, as the web's DataTable selection column sets it.
+    pub(crate) fn cell_end(mut self) -> Self {
+        self.cell_end = true;
+        self.cell(true)
+    }
+
+    /// Text drawn beside the checkbox that is announced with it, such as a count: the web's
+    /// `aria-describedby`.
+    pub(crate) fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
         self
     }
 
@@ -337,13 +434,24 @@ impl RenderOnce for Checkbox {
         let mut style = ChoiceStyle::new(&appearance);
         // The target square and the box at rest are the Spec's
         // (checkbox.spec.json), as the web's recipe extends it.
-        let slots = checkbox_spec::resolve(checkbox_spec::Props {});
+        let size = self
+            .size
+            .unwrap_or_else(|| ChoiceSize::under(appearance.control_size()));
+        let slots = checkbox_spec::resolve(checkbox_spec::Props {
+            size: match size {
+                ChoiceSize::Xs => checkbox_spec::Size::Xs,
+                ChoiceSize::Sm => checkbox_spec::Size::Sm,
+                ChoiceSize::Md => checkbox_spec::Size::Md,
+                ChoiceSize::Lg => checkbox_spec::Size::Lg,
+                ChoiceSize::Xl => checkbox_spec::Size::Xl,
+            },
+        });
         style.target = slots.root.resolve_box(&appearance).unwrap_or(style.target);
         style.glyph = slots.r#box.resolve_box(&appearance).unwrap_or(style.glyph);
         if self.cell {
             style.target = style.glyph;
         }
-        let mut field = Field::new(&appearance, self.id.clone(), self.label.clone());
+        let mut field = Field::new(&appearance, self.id.clone(), self.label.clone()).size(size.field());
         if let Some(help) = self.help {
             field = field.help(help);
         }
@@ -372,10 +480,10 @@ impl RenderOnce for Checkbox {
             window,
             cx,
         ));
-        // Checked, the box pops and settles on the level's spring, as the
-        // web's `reddb-check-pop`; a clear does not pop.
+        // Checked, the box pops in place and settles on the level's pop
+        // spring, as the web's `reddb-check-pop`; a clear does not pop.
         let checked = self.state == CheckboxState::Checked;
-        let settled = super::motion::settle_progress(
+        let settled = super::motion::pop_progress(
             ElementId::from((self.id.clone(), "check-pop")),
             checked,
             self.disabled,
@@ -383,6 +491,13 @@ impl RenderOnce for Checkbox {
             window,
             cx,
         );
+        // Flourish: changed after it was drawn, the box wiggles at playful.
+        let key = match self.state {
+            CheckboxState::Checked => 1,
+            CheckboxState::Unchecked => 0,
+            _ => 2,
+        };
+        let wiggle = wiggle(&appearance, &self.id, key, self.disabled, window, cx);
         let (focus, ring) = style.focus(&self.id, self.disabled, window, cx);
         let (control, mut motion) = super::motion::selection_motion(
             NativeCheckbox::new(self.id.clone()).track_focus(&focus),
@@ -404,6 +519,10 @@ impl RenderOnce for Checkbox {
             )
             // The web's invalid edge, over hover and the checked edge.
             .when(invalid, |indicator| indicator.border_color(danger))
+            .when_some(wiggle, |indicator, (width, height)| {
+                let side = style.glyph * motion.scale;
+                indicator.w(side * width).h(side * height)
+            })
             .when(self.state == CheckboxState::Checked, |indicator| {
                 let check = style.glyph * 0.85;
                 indicator.child(
@@ -420,26 +539,30 @@ impl RenderOnce for Checkbox {
                 )
             })
             .when(self.state == CheckboxState::Indeterminate, |indicator| {
-                indicator.child(div().w(style.glyph / 2.).h(px(2.)).bg(style.on_primary))
+                // The web's stroke: heavier on the biggest boxes.
+                let stroke = if matches!(size, ChoiceSize::Lg | ChoiceSize::Xl) { px(3.) } else { px(2.) };
+                indicator.child(div().w(style.glyph / 2.).h(stroke).bg(style.on_primary))
             });
         let indicator = style.outline(indicator, ring, style.radius, None);
-        let gap = appearance.spatial().gap_md();
+        let gap = size.field().inline_gap(&appearance);
+        let name = field.control_label();
+        let name = self.note.map_or(name.clone(), |note| format!("{name}\n{note}").into());
         let row = style
             .row(
                 control
                     .state(self.state)
                     .disabled(self.disabled)
-                    .accessibility_label(field.control_label())
+                    .accessibility_label(name)
                     .when_some(self.on_change, |control, change| {
                         control.on_change(move |state, _, window, cx| change(&state, window, cx))
                     }),
                 gap,
-                &appearance,
                 self.disabled,
             )
             .child(style.slot().child(indicator))
-            .when(!self.label_hidden, |row| row.child(field.choice_label()))
-            .when(self.cell, |row| row.h_full().justify_center());
+            .when(!self.label_hidden, |row| row.child(field.choice_label(self.disabled)))
+            .when(self.cell, |row| row.h_full().justify_center())
+            .when(self.cell_end, |row| row.w_full().justify_end());
         if self.cell {
             return row.into_any_element();
         }
@@ -455,6 +578,7 @@ pub struct Switch {
     id: ElementId,
     label: SharedString,
     checked: bool,
+    size: Option<ChoiceSize>,
     disabled: bool,
     help: Option<SharedString>,
     error: Option<SharedString>,
@@ -475,12 +599,20 @@ impl Switch {
             id: id.into(),
             label: label.into(),
             checked,
+            size: None,
             disabled: false,
             help: None,
             error: None,
             required: None,
             on_change: None,
         }
+    }
+
+    /// Size of the track, its thumb and its text relative to Density. Defaults to the one that sits
+    /// with the enclosing group's controls, else `Sm`.
+    pub fn size(mut self, size: ChoiceSize) -> Self {
+        self.size = Some(size);
+        self
     }
 
     /// Supporting text under the label, announced with the switch.
@@ -521,12 +653,25 @@ impl RenderOnce for Switch {
         let mut style = ChoiceStyle::new(&appearance);
         // The control-height target is the Spec's (switch.spec.json), as the
         // web's recipe extends it; the track and thumb are drawn here.
-        let slots = switch_spec::resolve(switch_spec::Props {});
+        let size = self
+            .size
+            .unwrap_or_else(|| ChoiceSize::under(appearance.control_size()));
+        style.track = size.switch(style.track);
+        style.thumb = size.switch(style.thumb);
+        let slots = switch_spec::resolve(switch_spec::Props {
+            size: match size {
+                ChoiceSize::Xs => switch_spec::Size::Xs,
+                ChoiceSize::Sm => switch_spec::Size::Sm,
+                ChoiceSize::Md => switch_spec::Size::Md,
+                ChoiceSize::Lg => switch_spec::Size::Lg,
+                ChoiceSize::Xl => switch_spec::Size::Xl,
+            },
+        });
         style.target = slots
             .root
             .resolve_height(&appearance)
             .unwrap_or(style.target);
-        let mut field = Field::new(&appearance, self.id.clone(), self.label.clone());
+        let mut field = Field::new(&appearance, self.id.clone(), self.label.clone()).size(size.field());
         if let Some(help) = self.help {
             field = field.help(help);
         }
@@ -560,6 +705,9 @@ impl RenderOnce for Switch {
             window,
             cx,
         );
+        // Flourish: switched after it was drawn, the thumb wiggles at playful.
+        let wiggle = wiggle(&appearance, &self.id, u64::from(checked), self.disabled, window, cx);
+        let id = self.id.clone();
         let (focus, ring) = style.focus(&self.id, self.disabled, window, cx);
         let (control, motion) = super::motion::selection_motion(
             NativeSwitch::new(self.id.clone()).track_focus(&focus),
@@ -570,12 +718,25 @@ impl RenderOnce for Switch {
             cx,
         );
         // While held, the thumb stretches toward where it will go: four times
-        // the press compression (a tenth wider at tactile, none when calm),
-        // kept inside the track by giving up as much travel at the far end.
-        let stretch = style.thumb * ((1. - motion.scale) * 4.);
+        // the press compression (12% wider at tactile, 20% at playful, none
+        // when calm), kept inside the track by giving up as much travel at the
+        // far end. The stretch is in place, so it springs on the pop spring;
+        // the thumb's travel stays on the settle spring.
+        let held = super::motion::pop_progress(
+            ElementId::from((id, "stretch")),
+            motion.pressed,
+            self.disabled,
+            &appearance,
+            window,
+            cx,
+        );
+        let depth = 1. - appearance.motion_spec().press_scale;
+        let stretch = style.thumb * (depth * 4. * held).max(0.);
+        let (width, height) = wiggle.unwrap_or((1., 1.));
         let thumb = thumb_base
             .relative()
-            .w(style.thumb + stretch)
+            .w((style.thumb + stretch) * width)
+            .h(style.thumb * height)
             .left((travel - stretch) * position);
         let track = div()
             .flex()
@@ -606,7 +767,7 @@ impl RenderOnce for Switch {
             .when(self.disabled, |track| track.opacity(0.5))
             .child(thumb);
         let track = style.outline(track, ring, track_width, Some((style.target, style.track)));
-        let gap = appearance.spatial().gap_md();
+        let gap = size.field().inline_gap(&appearance);
         let row = style
             .row(
                 control
@@ -618,11 +779,10 @@ impl RenderOnce for Switch {
                             .on_change(move |checked, _, window, cx| change(&checked, window, cx))
                     }),
                 gap,
-                &appearance,
                 self.disabled,
             )
             .child(track)
-            .child(field.choice_label());
+            .child(field.choice_label(self.disabled));
         // The web's inline Field: help and error under the label, past the
         // control's width (the wider of the touch floor and the track).
         let width = track_width.max(appearance.spatial().target_min());
@@ -687,6 +847,7 @@ pub struct RadioGroup {
     controlled: bool,
     default_value: Option<usize>,
     variant: RadioGroupVariant,
+    size: Option<ChoiceSize>,
     help: Option<SharedString>,
     error: Option<SharedString>,
     required: Option<SharedString>,
@@ -712,6 +873,7 @@ impl RadioGroup {
             controlled: false,
             default_value: None,
             variant: RadioGroupVariant::default(),
+            size: None,
             help: None,
             error: None,
             required: None,
@@ -740,6 +902,13 @@ impl RadioGroup {
     /// Plain rows (the default) or framed cards.
     pub fn variant(mut self, variant: RadioGroupVariant) -> Self {
         self.variant = variant;
+        self
+    }
+
+    /// Size of the circles, their targets, the text and the rhythm relative to Density. Defaults to the one that sits
+    /// with the enclosing group's controls, else `Sm`.
+    pub fn size(mut self, size: ChoiceSize) -> Self {
+        self.size = Some(size);
         self
     }
 
@@ -791,6 +960,9 @@ impl RenderOnce for RadioGroup {
         let appearance = self.appearance.for_app(cx);
         let mut style = ChoiceStyle::new(&appearance);
         let cards = self.variant == RadioGroupVariant::Cards;
+        let size = self
+            .size
+            .unwrap_or_else(|| ChoiceSize::under(appearance.control_size()));
         // The resting geometry is the Spec's (radio-group.spec.json), as the
         // web's recipe extends it: the rhythm, the target square, the round
         // box, the roles and the cards' frame. States are drawn here.
@@ -799,6 +971,13 @@ impl RenderOnce for RadioGroup {
                 radio_group_spec::Variant::Cards
             } else {
                 radio_group_spec::Variant::List
+            },
+            size: match size {
+                ChoiceSize::Xs => radio_group_spec::Size::Xs,
+                ChoiceSize::Sm => radio_group_spec::Size::Sm,
+                ChoiceSize::Md => radio_group_spec::Size::Md,
+                ChoiceSize::Lg => radio_group_spec::Size::Lg,
+                ChoiceSize::Xl => radio_group_spec::Size::Xl,
             },
         });
         style.target = slots
@@ -841,6 +1020,15 @@ impl RenderOnce for RadioGroup {
             .flatten()
             .map(|text| text.to_string())
             .collect::<Vec<_>>();
+        // A message that shows up after the first render comes out from under the choices.
+        let frames = super::motion::message_frames(
+            self.id.clone(),
+            self.help.is_some(),
+            self.error.is_some(),
+            &appearance,
+            window,
+            cx,
+        );
         let enabled = self
             .options
             .iter()
@@ -873,6 +1061,19 @@ impl RenderOnce for RadioGroup {
                     && focus
                         .target(id)
                         .is_some_and(|(handle, _)| super::focus::keyboard_focused(handle, window));
+                // The dot pops in on the pop spring, as the web dot's scale;
+                // changed after it was drawn, the circle wiggles at playful.
+                let dot = super::motion::pop_progress(
+                    ElementId::from((target.clone(), "dot")),
+                    checked,
+                    disabled,
+                    &appearance,
+                    window,
+                    cx,
+                );
+                // Only the newly chosen circle wiggles, as the web's `change` fires on it alone.
+                let wiggle = wiggle(&appearance, &target, u64::from(checked), disabled, window, cx)
+                    .filter(|_| checked);
                 let (radio, motion) = super::motion::selection_motion(
                     NativeRadio::new(target.clone()),
                     target,
@@ -910,10 +1111,14 @@ impl RenderOnce for RadioGroup {
                     )
                     // The web's invalid edge, over hover and the checked edge.
                     .when(invalid, |indicator| indicator.border_color(danger))
+                    .when_some(wiggle, |indicator, (width, height)| {
+                        let side = style.glyph * motion.scale;
+                        indicator.w(side * width).h(side * height)
+                    })
                     .when(checked, |indicator| {
                         indicator.child(
                             div()
-                                .size(style.glyph * 0.4)
+                                .size(style.glyph * 0.4 * dot.max(0.))
                                 .rounded_full()
                                 .bg(style.on_primary),
                         )
@@ -976,9 +1181,9 @@ impl RenderOnce for RadioGroup {
         } else {
             list.flex_col()
         };
-        // The web fieldset: the legend `layout-gap-sm` above the list, the
-        // help and error under it; the Spec's root carries that rhythm.
-        let legend = crate::specs::fieldset::resolve(crate::specs::fieldset::Props {})
+        // The web fieldset: the legend above the list, the help and error
+        // under it; the Spec's root carries that rhythm at each size.
+        let legend = super::fieldset::slots(size.field())
             .legend
             .apply_text(div(), &appearance)
             .when(self.disabled, |legend| legend.text_color(style.muted))
@@ -1007,7 +1212,7 @@ impl RenderOnce for RadioGroup {
                 }
             })
             .child(legend)
-            .child(
+            .child(super::motion::shaken(
                 list.when(cards, |list| {
                     list.on_prepaint(move |bounds, _, cx| {
                         let now = bounds.size.width >= breakpoint;
@@ -1019,16 +1224,16 @@ impl RenderOnce for RadioGroup {
                         }
                     })
                 })
-                .children(rows),
-            )
-            .children(
-                self.help
-                    .map(|help| super::fieldset::help_text(&appearance, &id, help)),
-            )
-            .children(
-                self.error
-                    .map(|error| super::fieldset::error_text(&appearance, &id, error)),
-            )
+                .children(rows)
+                .into_any_element(),
+                frames.shake,
+            ))
+            .children(self.help.map(|help| {
+                super::motion::arriving(super::fieldset::help_text(&appearance, &id, size.field(), help), frames.help)
+            }))
+            .children(self.error.map(|error| {
+                super::motion::arriving(super::fieldset::error_text(&appearance, &id, size.field(), error), frames.error)
+            }))
     }
 }
 
@@ -1057,18 +1262,19 @@ mod tests {
     #[test]
     fn a_checked_box_pops_by_the_level_and_settles_to_its_size() {
         // The web's `reddb-check-pop`: 1 + press depth Ã— 2.4.
-        assert!((check_pop(0.975, 0.) - 1.06).abs() < 1e-5);
-        assert!(check_pop(0.96, 0.) > check_pop(0.975, 0.));
-        assert!(check_pop(0.93, 0.) > check_pop(0.96, 0.));
+        assert!((check_pop(0.97, 0.) - 1.072).abs() < 1e-5);
+        assert!((check_pop(0.95, 0.) - 1.12).abs() < 1e-5);
+        assert!(check_pop(0.96, 0.) > check_pop(0.97, 0.));
+        assert!(check_pop(0.95, 0.) > check_pop(0.96, 0.));
         assert_eq!(check_pop(1., 0.), 1.);
-        assert_eq!(check_pop(0.975, 1.), 1.);
+        assert_eq!(check_pop(0.97, 1.), 1.);
     }
 }
 
 #[cfg(test)]
 mod field_tests {
     use super::*;
-    use crate::Scheme;
+    use crate::{Density, Scheme};
     use gpui::{
         AppContext as _, Bounds, Context, HeadlessAppContext, Render, Role, WindowBounds,
         WindowOptions, open_window, platform, point, size, test::TestQueryExt as _,
@@ -1127,6 +1333,87 @@ mod field_tests {
             assert_eq!(error.role(), Some(Role::Alert));
         })
         .unwrap();
+    }
+
+    const SIZES: [ChoiceSize; 5] = [ChoiceSize::Xs, ChoiceSize::Sm, ChoiceSize::Md, ChoiceSize::Lg, ChoiceSize::Xl];
+    const NAMES: [&str; 5] = ["xs", "sm", "md", "lg", "xl"];
+
+    struct Sizes {
+        a: Appearance,
+    }
+
+    impl Render for Sizes {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let a = &self.a;
+            div().flex().flex_col().items_start().children(SIZES.iter().zip(NAMES).map(|(size, name)| {
+                // Required, so the control's name differs from its Field's.
+                Checkbox::new(a, name, name, CheckboxState::Checked).size(*size).required("on")
+            }))
+            .children(SIZES.iter().zip(NAMES).map(|(size, name)| {
+                let id = SharedString::from(format!("switch {name}"));
+                Switch::new(a, id.clone(), id, true).size(*size).required("on")
+            }))
+        }
+    }
+
+    // Each size's row is as tall as its target, the web's `control-height-*`, at every Density;
+    // the switch tracks are the web's rounded ones.
+    #[test]
+    fn every_size_stands_on_its_own_target_at_every_density() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        for (density, tracks) in [
+            (Density::Tiny, [14., 20., 24., 28., 32.]),
+            (Density::Compact, [16., 22., 26., 30., 36.]),
+            (Density::Comfortable, [18., 24., 28., 34., 38.]),
+            (Density::Spacious, [24., 32., 38., 44., 52.]),
+        ] {
+            let (handle, a) = app.update(|cx| {
+                let a = Appearance::initialize(cx, Scheme::Light).region(Some(density));
+                let view = a.clone();
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(480.), px(600.)),
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                };
+                let (handle, _) = open_window(options, cx, |_, cx| cx.new(|_| Sizes { a: view })).unwrap();
+                (handle, a)
+            });
+            let role = ChoiceStyle::new(&a).track;
+            assert_eq!(SIZES.map(|size| size.switch(role).as_f32()), tracks, "{density:?}");
+            let s = a.spatial();
+            let targets = [s.control_height_xs(), s.control_height_sm(), s.control_height_md(), s.control_height_lg(), s.control_height_xl()];
+            app.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                for (name, target) in NAMES.into_iter().zip(targets) {
+                    let label = format!("{name}
+on");
+                    assert_eq!(window.find_by_label(label.as_str()).bounds().size.height, target, "{name} at {density:?}");
+                    let switch = format!("switch {name}
+on");
+                    assert_eq!(window.find_by_label(switch.as_str()).bounds().size.height, target, "{switch} at {density:?}");
+                }
+            })
+            .unwrap();
+        }
+    }
+
+    // The web's `resolveChoiceSize` and `resolveFieldSize`.
+    #[test]
+    fn a_choice_and_its_text_follow_the_group() {
+        use ControlSize as G;
+        let groups = [G::ThreeXs, G::TwoXs, G::Xs, G::Sm, G::Md, G::Lg, G::Xl, G::TwoXl];
+        use ChoiceSize as C;
+        assert_eq!(groups.map(C::under), [C::Xs, C::Xs, C::Xs, C::Sm, C::Sm, C::Md, C::Lg, C::Xl]);
+        use FieldSize as F;
+        assert_eq!(groups.map(F::under), [F::Xs, F::Xs, F::Xs, F::Md, F::Md, F::Lg, F::Xl, F::Xl]);
+        for group in groups {
+            assert_eq!(C::under(group).field(), F::under(group));
+        }
     }
 
     struct Regions {

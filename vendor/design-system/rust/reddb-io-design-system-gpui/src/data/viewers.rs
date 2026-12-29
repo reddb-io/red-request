@@ -1,181 +1,17 @@
-use super::geometry::span_on_track;
 use crate::base::motion::{ArrivalFrame, Arrivals, Ripple};
-use crate::base::{Badge, Button, ButtonVariant, Card, CollectionFeedback, CollectionState, StatusIndicator, Text, Tone, feedback, status_dot};
+use crate::base::{Button, ButtonVariant, CollectionFeedback, CollectionState, FieldSize, StatusIndicator, Text, Tone, feedback, status_dot};
 use crate::specs::event_log as event_log_spec;
-use crate::{Appearance, ControlSize, TextRole, TypeRole as _};
+use crate::{Appearance, ControlSize, TextRole};
 use gpui_kit::{
+    FontWeight, TextRun, accesskit::Toggled, base::ElementExt as _, font,
     AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement as _, IntoElement, ParentElement,
-    RenderOnce, Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Pixels, RenderOnce, Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
-
-/// Timestamped activity timeline with category/actor/tone entries.
-#[derive(IntoElement)]
-pub struct ActivityTimeline {
-    appearance: Appearance,
-    events: Vec<(SharedString, SharedString, Tone)>,
-}
-
-impl ActivityTimeline {
-    pub fn new(appearance: &Appearance, events: Vec<(SharedString, SharedString, Tone)>) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            events,
-        }
-    }
-}
-
-impl RenderOnce for ActivityTimeline {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let mut col = div().w_full().flex().flex_col().gap(s.gap_sm());
-        for (ts, summary, tone) in self.events {
-            col = col.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(s.gap_sm())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(s.gap_sm())
-                            .child(StatusIndicator::new(a, summary.clone()).tone(tone))
-                            .child(Text::new(a, summary).role(TextRole::Body)),
-                    )
-                    .child(Text::new(a, ts).role(TextRole::Code).muted(true)),
-            );
-        }
-        Card::new(a).child(col)
-    }
-}
-
-/// Monospace code input/editor field with optional language tag and line gutter.
-#[derive(IntoElement)]
-pub struct CodeField {
-    appearance: Appearance,
-    id: ElementId,
-    language: Option<SharedString>,
-    code: SharedString,
-}
-
-impl CodeField {
-    pub fn new(
-        appearance: &Appearance,
-        id: impl Into<ElementId>,
-        code: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            language: None,
-            code: code.into(),
-        }
-    }
-
-    pub fn language(mut self, language: impl Into<SharedString>) -> Self {
-        self.language = Some(language.into());
-        self
-    }
-}
-
-impl RenderOnce for CodeField {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let mut root = div()
-            .id(self.id.clone())
-            .test_support()
-            .role(Role::TextInput)
-            .w_full()
-            .rounded(a.radius())
-            .border_1()
-            .border_color(a.palette().border.gpui())
-            .bg(a.palette().sunken.gpui())
-            .overflow_hidden()
-            .flex()
-            .flex_col();
-        if let Some(lang) = self.language {
-            root = root.child(
-                div()
-                    .w_full()
-                    .px(s.inset_sm())
-                    .py(px(4.))
-                    .border_b_1()
-                    .border_color(a.palette().border.gpui())
-                    .bg(a.palette().raised.gpui())
-                    .child(Badge::new(a, (self.id, "lang"), lang)),
-            );
-        }
-        let mut lines = div().w_full().p(s.inset_sm()).flex().flex_col().gap(px(2.));
-        for (idx, line) in self.code.lines().enumerate() {
-            lines = lines.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .gap(s.gap_sm())
-                    .child(
-                        div()
-                            .w(px(28.))
-                            .flex_none()
-                            .child(Text::new(a, format!("{:>3}", idx + 1)).role(TextRole::Code).muted(true)),
-                    )
-                    .child(Text::new(a, line.to_string()).role(TextRole::Code)),
-            );
-        }
-        root.child(lines)
-    }
-}
-
-/// Structured document inspector frame showing document path/title and formatted content.
-#[derive(IntoElement)]
-pub struct DocumentViewer {
-    appearance: Appearance,
-    title: SharedString,
-    content: SharedString,
-}
-
-impl DocumentViewer {
-    pub fn new(
-        appearance: &Appearance,
-        title: impl Into<SharedString>,
-        content: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            title: title.into(),
-            content: content.into(),
-        }
-    }
-}
-
-impl RenderOnce for DocumentViewer {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        Card::new(a)
-            .child(Text::new(a, self.title).role(TextRole::Heading).medium(true))
-            .child(
-                div()
-                    .w_full()
-                    .p(s.inset_sm())
-                    .rounded(a.radius())
-                    .bg(a.palette().sunken.gpui())
-                    .child(Text::new(a, self.content).role(TextRole::Code)),
-            )
-    }
-}
 
 /// One event in an [`EventLog`]: a stable id, its display time, an optional
 /// source, the message, an optional tone for its ink and an optional duration.
@@ -342,7 +178,7 @@ impl EventLog {
 
     /// Where the line layout puts the time: `Trailing` (default) after the duration, or
     /// `Leading` straight after the status dot, before the source, as a developer console
-    /// reads (`time · source · message … duration`). The stacked layout always leads with it.
+    /// reads (`time Â· source Â· message â€¦ duration`). The stacked layout always leads with it.
     pub fn time_position(mut self, position: EventLogTimePosition) -> Self {
         self.time_position = position;
         self
@@ -361,7 +197,7 @@ impl EventLog {
         self
     }
 
-    /// The row rhythm: `Xs` on row-2xs, `Sm` on row-xs, `Md` (default) or `Lg` on a control height.
+    /// The row rhythm: `Xs` on row-2xs, `Sm` on row-xs, `Md` (default), `Lg` or `Xl` on a control height.
     pub fn size(mut self, size: EventLogSize) -> Self {
         self.size = size;
         self
@@ -382,7 +218,7 @@ impl EventLog {
         self
     }
 
-    /// The retained tail before filtering, clamped to 1–10000.
+    /// The retained tail before filtering, clamped to 1â€“10000.
     pub fn limit(mut self, limit: usize) -> Self {
         self.limit = limit;
         self
@@ -477,7 +313,7 @@ impl EventRows {
                 }
                 line = line.child(tag.child(event.source.clone().unwrap_or_default()));
             }
-            line = line.child(slots.summary.apply(div(), a).truncate().child(event.message.clone()));
+            line = line.child(slots.summary.apply_text(div(), a).truncate().child(event.message.clone()));
             if let Some(duration) = event.duration.clone() {
                 line = line.child(slots.figure.apply(div(), a).whitespace_nowrap().child(duration));
             }
@@ -495,7 +331,7 @@ impl EventRows {
                 .row
                 .apply(div(), a)
                 .child(meta)
-                .child(slots.message.apply(div(), a).truncate().text_color(ink.gpui()).child(event.message.clone()))
+                .child(slots.message.apply_text(div(), a).truncate().text_color(ink.gpui()).child(event.message.clone()))
         };
         let mut row = base
             .id(SharedString::from(format!("event-{}", event.id)))
@@ -697,6 +533,13 @@ impl RenderOnce for EventLog {
         };
         let mut feedback = CollectionFeedback::new((self.id.clone(), "state"), state)
             .loading_rows(self.loading_rows)
+            // A log's rows are a list's one step down, as the web's placeholder.
+            .size(match self.size {
+                EventLogSize::Xs | EventLogSize::Sm => FieldSize::Xs,
+                EventLogSize::Md => FieldSize::Sm,
+                EventLogSize::Lg => FieldSize::Md,
+                EventLogSize::Xl => FieldSize::Lg,
+            })
             .retry_label(self.retry_label.clone())
             .fill(self.fill);
         if let Some(retry) = self.on_retry.clone() {
@@ -725,7 +568,12 @@ pub struct HexViewer {
     bytes_per_row: usize,
     label: SharedString,
     virtualized: bool,
+    size: HexViewerSize,
 }
+
+/// The row height on the Density row roles, from the shared Spec: `Xs` (the default)
+/// a code line, `Sm` row-2xs, `Md` row-xs, `Lg` row-sm, `Xl` row-md. The web's `size`.
+pub type HexViewerSize = crate::specs::hex_viewer::Size;
 
 impl HexViewer {
     /// The bytes are shared, not copied: pass an `Arc<[u8]>` to rebuild the
@@ -737,7 +585,14 @@ impl HexViewer {
             bytes_per_row: 16,
             label: "Hex viewer".into(),
             virtualized: false,
+            size: HexViewerSize::default(),
         }
+    }
+
+    /// The row height on the Density row roles. The web's `size`.
+    pub fn size(mut self, size: HexViewerSize) -> Self {
+        self.size = size;
+        self
     }
 
     /// How many bytes each row shows, the web's `bytesPerRow`. Defaults to 16.
@@ -852,9 +707,15 @@ fn hex_header(a: &Appearance, columns: HexColumns) -> impl IntoElement {
         .child(heading("ascii", "ASCII", columns.per_row))
 }
 
-/// One row: offset, hex bytes and the ASCII gutter on one `row_code` line, the
-/// hover fill across the whole row as the web's `hover:bg-state-hover`.
-fn hex_row(a: &Appearance, bytes: &[u8], columns: HexColumns, row_idx: usize) -> gpui_kit::Stateful<gpui_kit::Div> {
+/// The row's height: the size's row role from the Spec, a code line at `Xs`.
+fn hex_row_height(a: &Appearance, size: HexViewerSize) -> gpui_kit::Pixels {
+    let slots = crate::specs::hex_viewer::resolve(crate::specs::hex_viewer::Props { size });
+    slots.row.resolve_min_height(a).unwrap_or_else(|| a.spatial().row_code())
+}
+
+/// One row: offset, hex bytes and the ASCII gutter on one `line`, the size's row
+/// role, the hover fill across the whole row as the web's `hover:bg-state-hover`.
+fn hex_row(a: &Appearance, bytes: &[u8], columns: HexColumns, row_idx: usize, line: gpui_kit::Pixels) -> impl IntoElement + use<> {
     let start = row_idx * columns.per_row;
     let chunk = &bytes[start..bytes.len().min(start + columns.per_row)];
     let offset = format!("{start:0width$x}", width = columns.offset);
@@ -864,10 +725,10 @@ fn hex_row(a: &Appearance, bytes: &[u8], columns: HexColumns, row_idx: usize) ->
         .iter()
         .map(|&b| if matches!(b, 0x20..=0x7e) { b as char } else { '.' })
         .collect();
-    let line = a.spatial().row_code();
     let hover = a.palette().hover.gpui();
     hex_line(a)
         .id(("hex-row", row_idx))
+        .test_support()
         .role(Role::Row)
         .h(line)
         .hover(move |style| style.bg(hover))
@@ -881,6 +742,7 @@ impl RenderOnce for HexViewer {
         let a = &self.appearance;
         let columns = HexColumns::new(a, window, self.bytes.len(), self.bytes_per_row);
         let rows = self.bytes.len().div_ceil(columns.per_row);
+        let line = hex_row_height(a, self.size);
         // The web's panel: `rounded-lg border border-muted`, no fill, the
         // header then a body inset `inset_sm` above and below.
         let root = div()
@@ -910,8 +772,8 @@ impl RenderOnce for HexViewer {
                 .into_any_element();
         }
         if self.virtualized {
-            // Every row is exactly one `row_code` line, so the uniform list's
-            // pitch is the code line's; the list measures the widest row and
+            // Every row is exactly one line of the size's row role, so the uniform
+            // list's pitch is that line; the list measures the widest row and
             // scrolls sideways when the pane is narrower. The header stays put.
             let bytes = self.bytes.clone();
             let appearance = a.clone();
@@ -924,7 +786,7 @@ impl RenderOnce for HexViewer {
                 .child(hex_header(a, columns))
                 .child(
                     gpui_kit::uniform_list("hex-rows", rows, move |range, _, _| {
-                        range.map(|index| hex_row(&appearance, &bytes, columns, index)).collect::<Vec<_>>()
+                        range.map(|index| hex_row(&appearance, &bytes, columns, index, line)).collect::<Vec<_>>()
                     })
                     .with_horizontal_sizing_behavior(gpui_kit::ListHorizontalSizingBehavior::Unconstrained)
                     .py(a.spatial().inset_sm())
@@ -946,43 +808,156 @@ impl RenderOnce for HexViewer {
                     .py(a.spatial().inset_sm())
                     .flex()
                     .flex_col()
-                    .children((0..rows).map(|index| hex_row(a, &self.bytes, columns, index))),
+                    .children((0..rows).map(|index| hex_row(a, &self.bytes, columns, index, line))),
             );
         root.w_full().flex().overflow_x_scroll().child(table).into_any_element()
     }
 }
 
-/// Dense fleet/shard health state grid using semantic feedback tones.
-#[derive(IntoElement)]
-pub struct StateGrid {
-    appearance: Appearance,
-    id: Option<ElementId>,
-    origin: Option<SharedString>,
-    cells: Vec<(SharedString, Tone)>,
+/// One entity in a [`StateGrid`], as the web's `StateCell`: its state is the
+/// caller's and is always written out, so colour never carries it alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StateCell {
+    /// Stable, unique id: what selection and the ripple follow.
+    pub id: SharedString,
+    /// The entity's name, the cell's title.
+    pub label: SharedString,
+    /// The categorical state, read out by the cell's StatusIndicator.
+    pub state: SharedString,
+    /// Optional supporting line under the state.
+    pub description: Option<SharedString>,
+    /// The StatusIndicator's Feedback tone; neutral by default.
+    pub tone: Tone,
+    /// An interactive cell that cannot be selected.
+    pub disabled: bool,
 }
 
-impl StateGrid {
-    pub fn new(appearance: &Appearance, cells: Vec<(SharedString, Tone)>) -> Self {
+impl StateCell {
+    /// An entity with its stable `id`, its `label` and its `state`.
+    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>, state: impl Into<SharedString>) -> Self {
         Self {
-            appearance: appearance.clone(),
-            id: None,
-            origin: None,
-            cells,
+            id: id.into(),
+            label: label.into(),
+            state: state.into(),
+            description: None,
+            tone: Tone::Neutral,
+            disabled: false,
         }
     }
 
-    /// Remembers the cells between frames, so cells that change tone together
-    /// ripple: each re-enters on the settle spring, outward from `origin` by
-    /// its distance from it, as the web's StateGrid. Without an id the grid is static.
-    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
-        self.id = Some(id.into());
+    /// The supporting line under the state.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
         self
     }
 
-    /// The cell a ripple starts from, by label: the one the user acted on, as
-    /// the web's `selected`. Without it, the first changed cell.
-    pub fn origin(mut self, label: impl Into<SharedString>) -> Self {
-        self.origin = Some(label.into());
+    /// The StatusIndicator's Feedback tone.
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    /// Whether an interactive cell refuses selection.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+/// The web's `stateCellWidth`: the minimum cell width in characters, 8 to 40, 12 when unset.
+pub(crate) fn state_cell_width(value: f32) -> f32 {
+    if value.is_finite() { value.clamp(8., 40.) } else { 12. }
+}
+
+/// The columns the web's `repeat(auto-fit, minmax(min(100%, <cell>), 1fr))` draws in
+/// `width` with `gap` between tracks: as many `cell`-wide tracks as fit, the empty
+/// ones collapsed, so `count` cells never spread over more than `count` columns.
+pub(crate) fn state_grid_columns(width: f32, cell: f32, gap: f32, count: usize) -> usize {
+    let track = cell.min(width).max(1.);
+    // A hundredth of a pixel of slack: a track that fits exactly on the web fits here.
+    let fit = ((width + gap + 0.01) / (track + gap)).floor().max(1.) as usize;
+    fit.min(count.max(1))
+}
+
+/// A StateGrid's size, relative to Density: the cell's inset and rhythm (state-grid.spec.json).
+pub type StateGridSize = crate::specs::state_grid::Size;
+
+/// Dense fleet or shard health: one cell per entity, with its title, its state as a
+/// StatusIndicator and an optional description, in equal columns that wrap within the
+/// grid's own width, as the web's StateGrid. Cells that change state together ripple
+/// out from the selected cell.
+#[derive(IntoElement)]
+pub struct StateGrid {
+    appearance: Appearance,
+    id: ElementId,
+    label: SharedString,
+    items: Vec<StateCell>,
+    cell_width: f32,
+    selected: Option<SharedString>,
+    interactive: bool,
+    on_change: Option<Rc<dyn Fn(&SharedString, &mut Window, &mut App)>>,
+    empty_label: SharedString,
+    size: StateGridSize,
+}
+
+impl StateGrid {
+    /// A grid named `label` for assistive technology, over `items` in their reading order.
+    /// Ids must be non-empty and unique, as on the web.
+    pub fn new(
+        appearance: &Appearance,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        items: Vec<StateCell>,
+    ) -> Self {
+        Self {
+            appearance: appearance.clone(),
+            id: id.into(),
+            label: label.into(),
+            items,
+            cell_width: 12.,
+            selected: None,
+            interactive: false,
+            on_change: None,
+            empty_label: "No entities".into(),
+            size: StateGridSize::Md,
+        }
+    }
+
+    /// The cell's inset and rhythm, relative to Density: `Xs` the densest tile on the sm
+    /// gap, `Sm` a tile on the md gap, `Md` (default) the sm inset, `Lg` the md inset and gap.
+    pub fn size(mut self, size: StateGridSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// The minimum cell width in characters of the body face, 8 to 40 (12 by default);
+    /// the grid wraps within its own width.
+    pub fn cell_width(mut self, characters: f32) -> Self {
+        self.cell_width = state_cell_width(characters);
+        self
+    }
+
+    /// The caller-controlled selected entity, by id: drawn selected, and where a ripple starts.
+    pub fn selected(mut self, id: Option<impl Into<SharedString>>) -> Self {
+        self.selected = id.map(Into::into);
+        self
+    }
+
+    /// Cells become buttons that report a selection; otherwise the grid is a static list.
+    pub fn interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
+    }
+
+    /// Reports the id of a cell the user selects, without changing `selected` itself.
+    pub fn on_change(mut self, handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+
+    /// The text shown when there are no items.
+    pub fn empty_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.empty_label = label.into();
         self
     }
 }
@@ -990,327 +965,834 @@ impl StateGrid {
 impl RenderOnce for StateGrid {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance;
-        let s = a.spatial();
-        // Cells that change tone together re-enter outward from the origin, by
-        // the centres they were drawn at; calm and reduced motion have no entrance.
-        let ripple = self.id.as_ref().map(|id| {
-            window.use_keyed_state((id.clone(), "ripple"), cx, |_, _| {
-                Rc::new(RefCell::new(Ripple::<SharedString, Tone>::default()))
-            })
+        let palette = a.palette();
+        let slots = crate::specs::state_grid::resolve(crate::specs::state_grid::Props { size: self.size });
+        // A text slot in its own role's face, as the web's type roles set it.
+        let text = |slot: &crate::specs::SpecSlot| {
+            let role = slot.resolve_role(a).unwrap_or(TextRole::Body);
+            slot.apply_text(div().font_family(a.text_family(role)), a)
+        };
+        let mut ids = std::collections::HashSet::new();
+        assert!(
+            self.items.iter().all(|item| !item.id.is_empty() && ids.insert(item.id.clone())),
+            "StateGrid: ids must be non-empty and unique"
+        );
+        let root = div().id(self.id.clone()).test_support().w_full().min_w_0().text_color(palette.ink.gpui());
+        if self.items.is_empty() {
+            return root
+                .child(
+                    text(&slots.description)
+                        .id((self.id.clone(), "empty"))
+                        .test_support()
+                        .role(Role::Group)
+                        .aria_label(self.label)
+                        .child(self.empty_label),
+                )
+                .into_any_element();
+        }
+
+        // Cells that change state together re-enter outward from the selected cell, by the
+        // centres they were drawn at; calm and reduced motion have no entrance.
+        let ripple = window.use_keyed_state((self.id.clone(), "ripple"), cx, |_, _| {
+            Rc::new(RefCell::new(Ripple::<SharedString, SharedString>::default()))
         });
-        let frames = ripple.as_ref().map_or_else(HashMap::new, |ripple| {
+        let frames = {
             let now = Instant::now();
             let ripple = ripple.read(cx).clone();
             let mut ripple = ripple.borrow_mut();
-            ripple.update(self.cells.clone(), self.origin.as_ref(), now);
+            ripple.update(
+                self.items.iter().map(|item| (item.id.clone(), item.state.clone())).collect(),
+                self.selected.as_ref(),
+                now,
+            );
             ripple.frames(a, now)
-        });
+        };
         if !frames.is_empty() {
             window.request_animation_frame();
         }
-        let labels: Vec<SharedString> = self.cells.iter().map(|(label, _)| label.clone()).collect();
-        let mut grid = div().w_full().flex().flex_row().flex_wrap().gap(px(4.));
-        if let Some(ripple) = &ripple {
-            let ripple = ripple.read(cx).clone();
-            grid = grid.on_children_prepainted(move |bounds, _, _| {
-                ripple.borrow_mut().centres = labels
+
+        // The web's auto-fit tracks: as many cells of `cell_width` characters of the body
+        // face as fit the grid's own width, read from its last layout.
+        let width = window.use_keyed_state((self.id.clone(), "width"), cx, |_, _| None::<Pixels>);
+        let ch = {
+            let face = font(a.text_family(TextRole::Body));
+            let run = TextRun { len: 1, font: face, ..Default::default() };
+            window.text_system().shape_line("0".into(), a.text_size(TextRole::Body), &[run], None).width.as_f32()
+        };
+        // The web cell's subgrid takes the cell's gap and the grid the grid's; the Spec keeps
+        // them equal at every size, so here one grid gap serves both.
+        let gap = slots.grid.resolve_gap(a).unwrap_or(a.spatial().gap_sm());
+        let count = self.items.len();
+        let columns = width
+            .read(cx)
+            .map_or(count, |w| state_grid_columns(w.as_f32(), self.cell_width * ch, gap.as_f32(), count));
+
+        // The web cell spans three rows of the grid's subgrid (title, state, description),
+        // so titles, indicators and descriptions line up across a row. Each part is its own
+        // grid item here, on the cell's rows, over a frame that spans all three; the frame's
+        // padding and edge sit on the first and last parts.
+        let inset = crate::specs::SpecSlot { padding_x: slots.cell.padding, ..Default::default() }.resolve_padding_x(a);
+        let edge = inset + px(1.);
+        let frame_slot = crate::specs::SpecSlot {
+            radius: slots.cell.radius,
+            surface: slots.cell.surface,
+            border: slots.cell.border,
+            ..Default::default()
+        };
+        let focus_color = a.workspace_colors().focus.gpui();
+        let selected_ink = palette.ink.gpui();
+        let ids: Vec<SharedString> = self.items.iter().map(|item| item.id.clone()).collect();
+        let ripple_state = ripple.read(cx).clone();
+        let mut grid = div()
+            .w_full()
+            .grid()
+            .grid_cols(columns as u16)
+            .gap(gap)
+            // Every fourth child is a cell's frame: the ripple measures from its centre.
+            .on_children_prepainted(move |bounds, _, _| {
+                ripple_state.borrow_mut().centres = ids
                     .iter()
-                    .zip(bounds)
-                    .map(|(label, b)| {
+                    .zip(bounds.iter().step_by(4))
+                    .map(|(id, b)| {
                         let centre = (
                             f32::from(b.origin.x) + f32::from(b.size.width) / 2.,
                             f32::from(b.origin.y) + f32::from(b.size.height) / 2.,
                         );
-                        (label.clone(), centre)
+                        (id.clone(), centre)
                     })
                     .collect();
-            });
-        }
-        for (label, tone) in self.cells {
-            let c = feedback::colors(a, tone);
-            let frame = frames.get(&label).copied();
-            grid = grid.child(
+            })
+            .id((self.id.clone(), "cells"))
+            .role(Role::List)
+            .aria_label(self.label.clone());
+        for (index, item) in self.items.into_iter().enumerate() {
+            let column = (index % columns) as i16 + 1;
+            let row = (index / columns) as i16 * 3 + 1;
+            let selected = self.selected.as_ref() == Some(&item.id);
+            let frame = frames.get(&item.id).copied();
+            let cell_id = ElementId::from((self.id.clone(), item.id.clone()));
+            let place = |part: &'static str, row: i16| {
                 div()
-                    .px(s.inset_sm())
-                    .py(px(4.))
-                    .rounded(a.radius())
-                    .border_1()
-                    .border_color(c.border.gpui())
-                    .bg(c.surface.gpui())
-                    .when_some(frame, |cell, frame| cell.relative().top(frame.offset).opacity(frame.opacity))
-                    .child(
-                        a.text(TextRole::Code)
-                            .font_family(a.mono_family())
-                            .text_color(c.foreground.gpui())
-                            .child(label),
-                    ),
-            );
-        }
-        Card::new(a).child(grid)
-    }
-}
-
-/// Monospace terminal session transcript frame with command prompt and exit status.
-#[derive(IntoElement)]
-pub struct TerminalSession {
-    appearance: Appearance,
-    id: ElementId,
-    command: SharedString,
-    lines: Vec<SharedString>,
-    exit_code: Option<i32>,
-}
-
-impl TerminalSession {
-    pub fn new(
-        appearance: &Appearance,
-        id: impl Into<ElementId>,
-        command: impl Into<SharedString>,
-        lines: Vec<SharedString>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            command: command.into(),
-            lines,
-            exit_code: None,
-        }
-    }
-
-    pub fn exit_code(mut self, code: i32) -> Self {
-        self.exit_code = Some(code);
-        self
-    }
-}
-
-impl RenderOnce for TerminalSession {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let mut header = div()
-            .w_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .child(Text::new(a, format!("$ {}", self.command)).role(TextRole::Code).medium(true));
-        if let Some(code) = self.exit_code {
-            let tone = if code == 0 { Tone::Success } else { Tone::Danger };
-            header = header.child(Badge::new(a, (self.id, "exit"), format!("exit {code}")).tone(tone));
-        }
-        let mut body = div().w_full().flex().flex_col().gap(px(2.));
-        for line in self.lines {
-            body = body.child(Text::new(a, line).role(TextRole::Code).muted(true));
-        }
-        Card::new(a).child(header).child(body)
-    }
-}
-
-/// Distributed tracing waterfall showing spans positioned across a normalized trace timeline.
-#[derive(IntoElement)]
-pub struct TraceWaterfall {
-    appearance: Appearance,
-    spans: Vec<(SharedString, f32, f32, Tone)>,
-    name_width: Option<gpui_kit::Pixels>,
-    duration: Option<f64>,
-    format_time: std::rc::Rc<dyn Fn(f64) -> SharedString>,
-}
-
-impl TraceWaterfall {
-    pub fn new(appearance: &Appearance, spans: Vec<(SharedString, f32, f32, Tone)>) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            spans,
-            name_width: None,
-            duration: None,
-            format_time: std::rc::Rc::new(|value| trim_number(value).into()),
-        }
-    }
-
-    /// Fixes the span-name column's width. Omitted, it follows the longest name
-    /// as on the web: at least 128px and at most 38% of the waterfall.
-    pub fn name_width(mut self, width: gpui_kit::Pixels) -> Self {
-        self.name_width = Some(width);
-        self
-    }
-
-    /// The trace's whole duration, in the caller's time unit. Set, the waterfall
-    /// draws a time axis above the spans, labelled from the trace's start.
-    pub fn duration(mut self, duration: f64) -> Self {
-        self.duration = Some(duration).filter(|value| value.is_finite() && *value > 0.0);
-        self
-    }
-
-    /// Formats axis times, like Web `formatTime`.
-    pub fn format_time(mut self, format: impl Fn(f64) -> SharedString + 'static) -> Self {
-        self.format_time = std::rc::Rc::new(format);
-        self
-    }
-}
-
-/// A number without trailing zeros, as the web's default formatter shows it.
-fn trim_number(value: f64) -> String {
-    let text = format!("{value:.2}");
-    text.trim_end_matches('0').trim_end_matches('.').to_owned()
-}
-
-/// Round axis steps (1, 2 or 5 times a power of ten) from zero to `total`, about four of them.
-fn axis_ticks(total: f64) -> Vec<f64> {
-    let raw = total / 4.0;
-    let magnitude = 10f64.powf(raw.log10().floor());
-    let step = [1.0, 2.0, 5.0, 10.0]
-        .into_iter()
-        .map(|factor| factor * magnitude)
-        .find(|step| *step >= raw)
-        .unwrap_or(raw);
-    (0..)
-        .map(|index| index as f64 * step)
-        .take_while(|tick| *tick <= total * (1.0 + 1e-9))
-        .collect()
-}
-
-impl RenderOnce for TraceWaterfall {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        // The web's label column: seven pixels a character for the longest name
-        // (capped at 28 characters) plus 24, never under 128px nor over 38%.
-        let longest = self.spans.iter().map(|(name, ..)| name.chars().count().min(28)).max().unwrap_or(0);
-        let name_width = self.name_width.unwrap_or(px((longest as f32 * 7. + 24.).max(128.)));
-        let name_column = || div().w(name_width).max_w(relative(0.38)).flex_none().min_w_0().overflow_hidden();
-        let mut col = div().w_full().flex().flex_col().gap(px(4.));
-        if let Some(total) = self.duration {
-            let mut track = div().flex_1().h(a.text_line_height(TextRole::Caption)).relative();
-            for tick in axis_ticks(total) {
-                let at = (tick / total) as f32;
-                let label = div()
-                    .absolute()
-                    .top_0()
-                    .text_color(a.palette().muted.gpui())
-                    .type_role(a, TextRole::Caption)
-                    .font_family(a.mono_family())
-                    .whitespace_nowrap()
-                    .child((self.format_time)(tick));
-                // A label near the end is right-aligned to its tick so it stays inside the track.
-                track = track.child(if at > 0.85 { label.right(relative(1. - at)) } else { label.left(relative(at)) });
-            }
-            col = col.child(
-                div().w_full().flex().flex_row().gap(s.gap_sm()).child(name_column()).child(track),
-            );
-        }
-        for (name, offset_pct, dur_pct, tone) in self.spans {
-            let bar = span_on_track(offset_pct.into(), dur_pct.into());
-            let c = feedback::colors(a, tone);
-            col = col.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(s.gap_sm())
-                    .child(name_column().child(div().truncate().child(Text::new(a, name).role(TextRole::Code))))
-                    .child(
+                    .id((cell_id.clone(), part))
+                    .test_support()
+                    .col_start(column)
+                    .col_end(column + 1)
+                    .row_start(row)
+                    .row_end(row + 1)
+                    .min_w_0()
+                    .px(edge)
+                    .when_some(frame, |part, frame| part.relative().top(frame.offset).opacity(frame.opacity))
+            };
+            let mut cell = frame_slot
+                .apply(div(), a)
+                .id(cell_id.clone())
+                .test_support()
+                .col_start(column)
+                .col_end(column + 1)
+                .row_start(row)
+                .row_end(row + 3)
+                // The web's selected cell: the selection wash and medium weight.
+                .when(selected, |cell| cell.bg(palette.selected.gpui()))
+                .relative()
+                .when_some(frame, |cell, frame| cell.top(frame.offset).opacity(frame.opacity))
+                // The web's selected cell: a 2px ink outline 2px off its border edge. A ring, not
+                // a shadow: a shadow fills under the cell and would show through the selected wash.
+                .when(selected, |cell| {
+                    cell.child(
                         div()
-                            .flex_1()
-                            .h(px(12.))
-                            .rounded(a.radius())
-                            .bg(a.palette().sunken.gpui())
-                            .flex()
-                            .flex_row()
-                            .child(div().w(relative(bar.start)))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .h_full()
-                                    .w(relative(bar.length))
-                                    .min_w(px(2.))
-                                    .rounded(a.radius())
-                                    .bg(c.foreground.gpui()),
-                            ),
-                    ),
-            );
+                            .absolute()
+                            .top(px(-5.))
+                            .left(px(-5.))
+                            .right(px(-5.))
+                            .bottom(px(-5.))
+                            .rounded(a.radius() + px(4.))
+                            .border_2()
+                            .border_color(selected_ink),
+                    )
+                });
+            let text_opacity = if self.interactive && item.disabled { 0.5 } else { 1. };
+            if self.interactive {
+                let name: SharedString = match &item.description {
+                    Some(description) => format!("{} {} {}", item.label, item.state, description).into(),
+                    None => format!("{} {}", item.label, item.state).into(),
+                };
+                cell = cell.role(Role::Button).aria_label(name).aria_toggled(if selected { Toggled::True } else { Toggled::False });
+                if item.disabled {
+                    cell = cell.opacity(0.5).cursor_not_allowed();
+                } else {
+                    let focus = window
+                        .use_keyed_state((ElementId::from((self.id.clone(), item.id.clone())), "focus"), cx, |_, cx| {
+                            cx.focus_handle().tab_index(0).tab_stop(true)
+                        })
+                        .read(cx)
+                        .clone();
+                    let hover = palette.hover.gpui();
+                    cell = cell
+                        .track_focus(&focus)
+                        .cursor_pointer()
+                        .when(!selected, |cell| cell.hover(move |style| style.bg(hover)))
+                        .focus_visible(move |style| crate::base::motion::focus_ring(style, focus_color));
+                    if let Some(on_change) = self.on_change.clone() {
+                        // A focused cell's Enter and Space arrive as keyboard clicks.
+                        let id = item.id.clone();
+                        cell = cell.on_click(move |_, window, cx| on_change(&id, window, cx));
+                    }
+                }
+            }
+            grid = grid
+                .child(cell)
+                .child(
+                    place("title", row).pt(edge).opacity(text_opacity).child(text(&slots.title).child(item.label)),
+                )
+                .child(
+                    place("state", row + 1)
+                        .opacity(text_opacity)
+                        .child(StatusIndicator::new(a, item.state).tone(item.tone)),
+                )
+                .child(place("description", row + 2).pb(edge).opacity(text_opacity).children(item.description.map(
+                    |description| {
+                        text(&slots.description)
+                            .when(selected, |part| part.font_weight(FontWeight::MEDIUM))
+                            .child(description)
+                    },
+                )));
         }
-        Card::new(a).child(col)
+        let tracked = width.clone();
+        root.on_prepaint(move |bounds, _, cx| {
+            if *tracked.read(cx) != Some(bounds.size.width) {
+                tracked.update(cx, |width, cx| {
+                    *width = Some(bounds.size.width);
+                    cx.notify();
+                });
+            }
+        })
+        .child(grid)
+        .into_any_element()
     }
 }
 
-/// Windowed virtual list container rendering visible slice children and total item summary.
+/// A VirtualList's five sizes, each relative to Density (`virtual-list.spec.json`): the Density
+/// role one row unit is. `Xs` row-xs, `Sm` row-sm, `Md` (default) the md control, `Lg` the lg
+/// control, `Xl` the xl control.
+pub type VirtualListSize = crate::specs::virtual_list::Size;
+
+/// The Density role one row unit is, over the size: the only way to the row-2xs unit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VirtualListUnit {
+    Row2xs,
+    RowXs,
+    RowSm,
+    ControlHeightMd,
+    ControlHeightLg,
+    ControlHeightXl,
+}
+
+impl VirtualListUnit {
+    /// The unit each size takes, as the web's `VIRTUAL_LIST_SIZE_UNIT`.
+    pub fn for_size(size: VirtualListSize) -> Self {
+        match size {
+            VirtualListSize::Xs => Self::RowXs,
+            VirtualListSize::Sm => Self::RowSm,
+            VirtualListSize::Md => Self::ControlHeightMd,
+            VirtualListSize::Lg => Self::ControlHeightLg,
+            VirtualListSize::Xl => Self::ControlHeightXl,
+        }
+    }
+
+    fn height(self, a: &Appearance) -> Pixels {
+        let s = a.spatial();
+        match self {
+            Self::Row2xs => s.row_2xs(),
+            Self::RowXs => s.row_xs(),
+            Self::RowSm => s.row_sm(),
+            Self::ControlHeightMd => s.control_height_md(),
+            Self::ControlHeightLg => s.control_height_lg(),
+            Self::ControlHeightXl => s.control_height_xl(),
+        }
+    }
+}
+
+type VirtualRow = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
+type VirtualKey = Rc<dyn Fn(usize) -> SharedString>;
+
+/// A keyboard-scrollable region that draws only the fixed-height rows in view, as the web's
+/// VirtualList: every row is `row_units` units tall, and the region is `visible_rows` rows
+/// tall or fills its parent.
 #[derive(IntoElement)]
 pub struct VirtualList {
     appearance: Appearance,
     id: ElementId,
-    total_count: usize,
-    children: crate::Children,
+    label: SharedString,
+    items: usize,
+    children: VirtualRow,
+    row_key: Option<VirtualKey>,
+    size: VirtualListSize,
+    unit: Option<VirtualListUnit>,
+    row_units: f32,
+    visible_rows: f32,
+    fill: bool,
+    scroll_shadow: bool,
+    empty_label: SharedString,
+    state: CollectionState,
+    error_message: SharedString,
+    retry_label: SharedString,
+    loading_rows: usize,
+    on_retry: Option<RetryHandler>,
 }
 
 impl VirtualList {
-    pub fn new(appearance: &Appearance, id: impl Into<ElementId>, total_count: usize) -> Self {
+    /// A list of `items` rows; `children` draws the row at an index, within its fixed height.
+    pub fn new(
+        appearance: &Appearance,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        items: usize,
+        children: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
         Self {
             appearance: appearance.clone(),
             id: id.into(),
-            total_count,
-            children: crate::Children::new(),
+            label: label.into(),
+            items,
+            children: Rc::new(children),
+            row_key: None,
+            size: VirtualListSize::default(),
+            unit: None,
+            row_units: 2.,
+            visible_rows: 6.,
+            fill: false,
+            scroll_shadow: false,
+            empty_label: "No items.".into(),
+            state: CollectionState::Ready,
+            error_message: "Could not load items.".into(),
+            retry_label: "Retry".into(),
+            loading_rows: 5,
+            on_retry: None,
         }
     }
-}
 
-impl ParentElement for VirtualList {
-    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.children.extend(elements);
+    /// A stable identity per row, so a row keeps its element state when items move.
+    pub fn row_key(mut self, key: impl Fn(usize) -> SharedString + 'static) -> Self {
+        self.row_key = Some(Rc::new(key));
+        self
+    }
+
+    /// One row unit, relative to Density: `Xs`, `Sm`, `Md` (default) or `Lg`.
+    pub fn size(mut self, size: VirtualListSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// The Density role one row unit is, over the size.
+    pub fn unit(mut self, unit: VirtualListUnit) -> Self {
+        self.unit = Some(unit);
+        self
+    }
+
+    /// A row's fixed height in units. Defaults to 2.
+    pub fn row_units(mut self, units: f32) -> Self {
+        self.row_units = units.max(f32::EPSILON);
+        self
+    }
+
+    /// The rows that fit in the region. Defaults to 6.
+    pub fn visible_rows(mut self, rows: f32) -> Self {
+        self.visible_rows = rows.max(1.);
+        self
+    }
+
+    /// Fill the parent's height instead of `visible_rows` rows.
+    pub fn fill(mut self, fill: bool) -> Self {
+        self.fill = fill;
+        self
+    }
+
+    /// Cast the scroll shadow from the region's top edge once one row has passed under it.
+    pub fn scroll_shadow(mut self, cast: bool) -> Self {
+        self.scroll_shadow = cast;
+        self
+    }
+
+    /// The message an empty list shows. Defaults to "No items.".
+    pub fn empty_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.empty_label = label.into();
+        self
+    }
+
+    /// The collection's load state.
+    pub fn state(mut self, state: CollectionState) -> Self {
+        self.state = state;
+        self
+    }
+
+    /// The message for a failed load. Defaults to "Could not load items.".
+    pub fn error_message(mut self, message: impl Into<SharedString>) -> Self {
+        self.error_message = message.into();
+        self
+    }
+
+    /// The retry control's words. Defaults to "Retry".
+    pub fn retry_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.retry_label = label.into();
+        self
+    }
+
+    /// Placeholder rows while the first load runs. Defaults to 5.
+    pub fn loading_rows(mut self, rows: usize) -> Self {
+        self.loading_rows = rows.clamp(1, 20);
+        self
+    }
+
+    /// Called when the person retries after a failed load.
+    pub fn on_retry(mut self, retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_retry = Some(Rc::new(retry));
+        self
+    }
+
+    fn retry(&self, id: &'static str) -> Option<Button> {
+        let retry = self.on_retry.clone()?;
+        Some(
+            Button::new(&self.appearance, (self.id.clone(), id), self.retry_label.clone())
+                .size(ControlSize::Sm)
+                .variant(ButtonVariant::Secondary)
+                .on_click(move |event, window, cx| retry(event, window, cx)),
+        )
     }
 }
 
 impl RenderOnce for VirtualList {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let s = a.spatial();
-        let visible = self.children.len();
-        div()
-            .id(self.id)
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let a = self.appearance.clone();
+        let slots = crate::specs::virtual_list::resolve(crate::specs::virtual_list::Props { size: self.size });
+        let unit = self.unit.unwrap_or(VirtualListUnit::for_size(self.size)).height(&a);
+        let row_height = unit * self.row_units;
+        let view = self.state.view(self.items);
+        let message = match &self.state {
+            CollectionState::Error(message) if !message.is_empty() => message.clone(),
+            _ => self.error_message.clone(),
+        };
+        let scroll = window
+            .use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| UniformListScrollHandle::new())
+            .read(cx)
+            .clone();
+        let focus = window
+            .use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle().tab_index(0).tab_stop(true))
+            .read(cx)
+            .clone();
+
+        // Only the rows in view are drawn, each at the one fixed pitch.
+        let body: AnyElement = match view.placeholder {
+            Some(crate::base::ContentStateKind::Loading) => div()
+                .px(a.spatial().inset_sm())
+                .child(
+                    crate::base::Skeleton::new(&a, "loading-rows")
+                        .shape(crate::base::SkeletonShape::List)
+                        .size(match self.size {
+                            VirtualListSize::Xs => FieldSize::Xs,
+                            VirtualListSize::Sm => FieldSize::Sm,
+                            VirtualListSize::Md => FieldSize::Md,
+                            VirtualListSize::Lg => FieldSize::Lg,
+                            VirtualListSize::Xl => FieldSize::Xl,
+                        })
+                        .rows(self.loading_rows),
+                )
+                .into_any_element(),
+            Some(crate::base::ContentStateKind::Error(_)) => div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(a.spatial().gap_sm())
+                .p(a.spatial().inset_md())
+                .child(crate::base::ContentState::new(&a, "failure", crate::base::ContentStateKind::Error(message.clone())))
+                .children(self.retry("retry-empty"))
+                .into_any_element(),
+            Some(crate::base::ContentStateKind::Empty) => {
+                slots.empty.apply(div(), &a).child(self.empty_label.clone()).into_any_element()
+            }
+            _ => {
+                let row = self.children.clone();
+                let key = self.row_key.clone();
+                let row_slot = slots.row;
+                let pitch = row_height;
+                let appearance = a.clone();
+                gpui_kit::uniform_list((self.id.clone(), "rows"), self.items, move |range, window, cx| {
+                    range
+                        .map(|index| {
+                            let id: ElementId = match &key {
+                                Some(key) => key(index).into(),
+                                None => ("row", index).into(),
+                            };
+                            row_slot
+                                .apply(div(), &appearance)
+                                .id(id)
+                                .test_support()
+                                .h(pitch)
+                                .w_full()
+                                .child(row(index, window, cx))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .track_scroll(&scroll)
+                .size_full()
+                .into_any_element()
+            }
+        };
+
+        // A refresh floats its indicator over the first row without moving the rows.
+        let refreshing = (matches!(self.state, CollectionState::Refreshing) && view.placeholder.is_none()).then(|| {
+            div().absolute().top_0().right_0().p(a.spatial().gap_sm()).child(
+                div().rounded(a.radius()).bg(a.palette().canvas.gpui()).child(
+                    crate::base::LoadingIndicator::new(&a, (self.id.clone(), "refreshing"), "Refreshing")
+                        .size(crate::base::LoadingIndicatorSize::Small),
+                ),
+            )
+        });
+        let shade = self
+            .scroll_shadow
+            .then(|| {
+                crate::base::motion::scroll_shade(
+                    &a,
+                    crate::base::motion::scroll_handle_progress(&scroll.0.borrow().base_handle, row_height),
+                    px(0.),
+                )
+            })
+            .flatten();
+
+        let items = self.items;
+        let keys = scroll.clone();
+        let ring = a.workspace_colors().focus.gpui();
+        let region = slots
+            .root
+            .apply(div(), &a)
+            .id(self.id.clone())
             .test_support()
-            .role(Role::List)
+            .role(Role::Region)
+            .aria_label(self.label.clone())
+            .relative()
+            .overflow_hidden()
+            .bg(a.palette().canvas.gpui())
+            .when(self.fill, |region| region.flex_1().min_h_0())
+            .when(!self.fill, |region| region.h(unit * (self.row_units * self.visible_rows)))
+            .track_focus(&focus)
+            .focus_visible(move |style| style.border_color(ring))
+            // The region scrolls from the keyboard, a row or a page at a time.
+            .on_key_down(move |event, window, cx| {
+                if event.keystroke.modifiers.modified() || items == 0 {
+                    return;
+                }
+                let base = keys.0.borrow().base_handle.clone();
+                let viewport = base.bounds().size.height;
+                let first = (-f32::from(base.offset().y) / f32::from(row_height)).floor().max(0.) as usize;
+                let page = ((f32::from(viewport) / f32::from(row_height)).floor() as usize).max(1);
+                let last = items - 1;
+                let target = match event.keystroke.key.as_str() {
+                    "down" => (first + 1).min(last),
+                    "up" => first.saturating_sub(1),
+                    "pagedown" => (first + page).min(last),
+                    "pageup" => first.saturating_sub(page),
+                    "home" => 0,
+                    "end" => last,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                keys.scroll_to_item(target, if target == last { ScrollStrategy::Bottom } else { ScrollStrategy::Top });
+                window.refresh();
+            })
+            .child(body)
+            .children(shade)
+            .children(refreshing);
+
+        let stale = view.stale.then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(a.spatial().gap_sm())
+                .child(crate::base::Alert::new(&a, (self.id.clone(), "stale"), message.clone()).tone(Tone::Danger))
+                .children(self.retry("retry-stale"))
+        });
+        div()
             .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
-            .gap(s.gap_sm())
-            .child(
-                Text::new(a, format!("Showing {visible} of {} items", self.total_count))
-                    .role(TextRole::Caption)
-                    .muted(true),
+            .gap(a.spatial().gap_sm())
+            .when(self.fill, |list| list.flex_1().min_h_0())
+            .children(stale)
+            .child(region)
+    }
+}
+
+#[cfg(test)]
+mod state_grid_tests {
+    use super::*;
+    use crate::{Density, Scheme};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, HeadlessAppContext, Render, WindowBounds, WindowOptions, open_window,
+        platform, point, size,
+    };
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    struct Grid {
+        appearance: Appearance,
+        width: f32,
+        items: Vec<StateCell>,
+        selected: Option<&'static str>,
+        size: StateGridSize,
+        chosen: Rc<RefCell<Vec<SharedString>>>,
+    }
+
+    impl Render for Grid {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let chosen = self.chosen.clone();
+            div().w(px(self.width)).child(
+                StateGrid::new(&self.appearance, "fleet", "Fleet", self.items.clone())
+                    .selected(self.selected)
+                    .size(self.size)
+                    .interactive(true)
+                    .on_change(move |id, _, _| chosen.borrow_mut().push(id.clone())),
             )
-            .children(self.children)
-    }
-}
-
-/// Structured XML/DOM tree viewer rendering indented tag nodes and attributes.
-#[derive(IntoElement)]
-pub struct XmlTree {
-    appearance: Appearance,
-    nodes: Vec<(usize, SharedString, Option<SharedString>)>,
-}
-
-impl XmlTree {
-    pub fn new(
-        appearance: &Appearance,
-        nodes: Vec<(usize, SharedString, Option<SharedString>)>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            nodes,
         }
     }
-}
 
-impl RenderOnce for XmlTree {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let mut col = div().w_full().flex().flex_col().gap(px(2.));
-        for (depth, tag, text) in self.nodes {
-            let indent = px((depth as f32) * 14.0);
-            let line = match text {
-                Some(t) => format!("<{tag}>{t}</{tag}>"),
-                None => format!("<{tag}>"),
-            };
-            col = col.child(div().pl(indent).child(Text::new(a, line).role(TextRole::Code)));
+    fn partitions() -> Vec<StateCell> {
+        vec![
+            StateCell::new("p1", "Partition 1", "Healthy").tone(Tone::Success).description("12 ms"),
+            StateCell::new("p2", "Partition 2", "Healthy").tone(Tone::Success),
+            StateCell::new("p3", "Partition 3", "Degraded").tone(Tone::Warning).description("Replica lag"),
+            StateCell::new("p4", "Partition 4", "Healthy").tone(Tone::Success),
+            StateCell::new("p5", "Partition 5", "Offline").tone(Tone::Danger).disabled(true),
+        ]
+    }
+
+    fn open(
+        app: &mut HeadlessAppContext,
+        density: Density,
+        width: f32,
+        items: Vec<StateCell>,
+    ) -> (gpui_kit::AnyWindowHandle, Appearance, Rc<RefCell<Vec<SharedString>>>) {
+        open_sized(app, density, width, items, StateGridSize::Md)
+    }
+
+    fn open_sized(
+        app: &mut HeadlessAppContext,
+        density: Density,
+        width: f32,
+        items: Vec<StateCell>,
+        grid_size: StateGridSize,
+    ) -> (gpui_kit::AnyWindowHandle, Appearance, Rc<RefCell<Vec<SharedString>>>) {
+        let chosen = Rc::new(RefCell::new(Vec::new()));
+        let sink = chosen.clone();
+        app.update(|cx| {
+            let a = Appearance::initialize(cx, Scheme::Light).region(Some(density));
+            let a2 = a.clone();
+            let handle = open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(width + 40.), px(600.)),
+                    })),
+                    focus: true,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                move |_, cx| {
+                    cx.new(|_| Grid { appearance: a2, width, items, selected: Some("p3"), size: grid_size, chosen: sink })
+                },
+            )
+            .unwrap()
+            .0;
+            (handle, a, chosen)
+        })
+    }
+
+    fn part(cell: &str, part: &'static str) -> ElementId {
+        (ElementId::from((ElementId::from("fleet"), SharedString::from(cell.to_string()))), part).into()
+    }
+
+    fn cell(cell: &str) -> ElementId {
+        ElementId::from((ElementId::from("fleet"), SharedString::from(cell.to_string())))
+    }
+
+    #[test]
+    fn a_cell_width_is_clamped_to_the_webs_range() {
+        assert_eq!(state_cell_width(4.), 8.);
+        assert_eq!(state_cell_width(16.), 16.);
+        assert_eq!(state_cell_width(90.), 40.);
+        assert_eq!(state_cell_width(f32::NAN), 12.);
+    }
+
+    #[test]
+    fn columns_are_the_webs_auto_fit_tracks() {
+        // 100px cells with a 10px gap: 3 fit in 320, the 4th needs 430.
+        assert_eq!(state_grid_columns(320., 100., 10., 9), 3);
+        assert_eq!(state_grid_columns(429., 100., 10., 9), 3);
+        assert_eq!(state_grid_columns(430., 100., 10., 9), 4);
+        // Empty tracks collapse: two cells never spread over more than two columns.
+        assert_eq!(state_grid_columns(900., 100., 10., 2), 2);
+        // A grid narrower than one cell is one full-width column (`min(100%, cell)`).
+        assert_eq!(state_grid_columns(60., 100., 10., 5), 1);
+    }
+
+    /// The web's subgrid: titles, indicators and descriptions share rows, so a row lines
+    /// up across cells, a cell without a description is as tall as its neighbours, and
+    /// columns are equal tracks that wrap within the grid's own width.
+    #[test]
+    fn cells_share_their_rows_and_wrap_in_equal_columns() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        for density in Density::ALL {
+            let (handle, a, _) = open(&mut app, density, 320., partitions());
+            app.update_window(handle, |_, window, cx| {
+                // The first frame learns the width; the second lays out the columns.
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let gap = a.spatial().gap_sm();
+                let edge = a.spatial().inset_sm() + px(1.);
+                let cells: Vec<_> = ["p1", "p2", "p3", "p4", "p5"].iter().map(|id| window.find(cell(id)).bounds()).collect();
+                let columns = cells.iter().take_while(|b| b.top() == cells[0].top()).count();
+                assert!(columns > 1 && columns < 5, "{density:?}: {columns} columns in 320px");
+                // Tracks are equal to the pixel the layout snaps them to.
+                for b in &cells[1..columns] {
+                    assert!((b.size.width - cells[0].size.width).abs() <= px(1.), "{density:?}: equal tracks");
+                    assert_eq!(b.size.height, cells[0].size.height, "{density:?}: shared rows");
+                }
+                assert!((cells[1].left() - cells[0].right() - gap).abs() <= px(1.), "{density:?}: gap-sm between columns");
+                assert_eq!(cells[columns].top() - cells[0].bottom(), gap, "{density:?}: gap-sm between rows");
+                assert_eq!(cells[columns].left(), cells[0].left(), "{density:?}: the next row starts under the first");
+                for id in ["p1", "p2"] {
+                    let title = window.find(part(id, "title")).bounds();
+                    let state = window.find(part(id, "state")).bounds();
+                    let description = window.find(part(id, "description")).bounds();
+                    let frame = window.find(cell(id)).bounds();
+                    assert_eq!(title.top(), frame.top(), "{density:?} {id}");
+                    assert_eq!(state.top() - title.bottom(), gap, "{density:?} {id}: gap-sm between parts");
+                    assert_eq!(description.bottom(), frame.bottom(), "{density:?} {id}");
+                    // A title may wrap in a narrow track; the inset is always under the edge.
+                    assert!(title.size.height >= a.text_line_height(TextRole::Body) + edge, "{density:?} {id}: inset-sm under the edge");
+                }
+                assert_eq!(
+                    window.find(part("p1", "state")).bounds().top(),
+                    window.find(part("p2", "state")).bounds().top(),
+                    "{density:?}: indicators line up across a row"
+                );
+            })
+            .unwrap();
         }
-        Card::new(a).child(col)
+    }
+
+    /// The Spec's sizes step the cell's inset (and at `Lg` its rhythm) at every Density.
+    #[test]
+    fn sizes_step_the_cell_inset_and_rhythm() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        for density in Density::ALL {
+            let mut last = px(0.);
+            for (size, inset, gap) in [
+                (StateGridSize::Xs, "gap_sm", "gap_sm"),
+                (StateGridSize::Sm, "gap_md", "gap_sm"),
+                (StateGridSize::Md, "inset_sm", "gap_sm"),
+                (StateGridSize::Lg, "inset_md", "gap_md"),
+            ] {
+                let short = vec![
+                    StateCell::new("p1", "Alpha", "Ready").tone(Tone::Success).description("ok"),
+                    StateCell::new("p2", "Beta", "Idle"),
+                ];
+                let (handle, a, _) = open_sized(&mut app, density, 320., short, size);
+                let s = a.spatial();
+                let pick = |role: &str| match role {
+                    "gap_sm" => s.gap_sm(),
+                    "gap_md" => s.gap_md(),
+                    "inset_sm" => s.inset_sm(),
+                    _ => s.inset_md(),
+                };
+                let (inset, gap) = (pick(inset), pick(gap));
+                app.update_window(handle, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.render_frame(cx);
+                    let frame = window.find(cell("p1")).bounds();
+                    let title = window.find(part("p1", "title")).bounds();
+                    let state = window.find(part("p1", "state")).bounds();
+                    assert_eq!(title.size.height - a.text_line_height(TextRole::Body), inset + px(1.), "{density:?} {size:?}");
+                    assert_eq!(state.top() - title.bottom(), gap, "{density:?} {size:?}");
+                    assert!(frame.size.height > last, "{density:?} {size:?}: each size is taller than the last");
+                    last = frame.size.height;
+                })
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrow_grid_is_one_full_width_column() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let (handle, _, _) = open(&mut app, Density::Comfortable, 80., partitions());
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let grid = window.find("fleet").bounds();
+            for id in ["p1", "p2", "p5"] {
+                let b = window.find(cell(id)).bounds();
+                assert_eq!((b.left(), b.size.width), (grid.left(), grid.size.width), "{id}");
+            }
+        })
+        .unwrap();
+    }
+
+    /// Selection is the caller's: a click or Enter reports the id; a disabled cell reports nothing.
+    #[test]
+    fn a_cell_reports_its_selection_and_a_disabled_one_does_not() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let (handle, _, chosen) = open(&mut app, Density::Comfortable, 520., partitions());
+        let pressed = Cell::new(false);
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.click(cell("p1"), cx);
+            window.click(cell("p5"), cx);
+            window.render_frame(cx);
+            window.press("enter", cx);
+            pressed.set(true);
+        })
+        .unwrap();
+        assert!(pressed.get());
+        let chosen = chosen.borrow();
+        assert_eq!(chosen.first().map(|id| id.as_ref()), Some("p1"));
+        assert!(!chosen.iter().any(|id| id.as_ref() == "p5"), "a disabled cell refuses selection");
+        assert_eq!(chosen.len(), 2, "Enter on the focused cell reports it again: {chosen:?}");
+    }
+
+    struct Empty(Appearance);
+
+    impl Render for Empty {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(320.)).child(StateGrid::new(&self.0, "fleet", "Fleet", Vec::new()).empty_label("No shards"))
+        }
+    }
+
+    #[test]
+    fn an_empty_grid_says_so() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let (handle, line) = app.update(|cx| {
+            let a = Appearance::initialize(cx, Scheme::Light);
+            let line = a.text_line_height(TextRole::Caption);
+            let handle = open_window(WindowOptions { show: false, focus: false, ..Default::default() }, cx, move |_, cx| {
+                cx.new(|_| Empty(a))
+            })
+            .unwrap()
+            .0;
+            (handle, line)
+        });
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let empty = window.find(ElementId::from((ElementId::from("fleet"), "empty"))).bounds();
+            assert_eq!(empty.size.height, line);
+        })
+        .unwrap();
     }
 }

@@ -65,7 +65,9 @@ fn a_component_weighs_text_from_the_three_weights_of_the_scale() {
                 "EXTRA_BOLD",
                 "BLACK",
             ];
-            if names
+            // The Spec's own weight names resolve here; the Specs choose among them.
+            if !line.contains("SpecWeight::")
+                && names
                 .iter()
                 .any(|name| line.contains(&format!("FontWeight::{name}")))
             {

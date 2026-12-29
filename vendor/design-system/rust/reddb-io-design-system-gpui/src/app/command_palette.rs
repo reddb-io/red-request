@@ -17,7 +17,7 @@ use std::rc::Rc;
 actions!(reddb_workspace, [OpenCommandPalette]);
 
 /// A CommandPalette row's size, relative to Density: `Xs` for a dense tool
-/// strip, then `Sm`, `Md` (default) and `Lg`. The shared Spec owns each row's
+/// strip, then `Sm`, `Md` (default), `Lg` and `Xl`. The shared Spec owns each row's
 /// height floor, inset, glyph gap and type role, as on the web.
 pub type CommandPaletteSize = spec::Size;
 
@@ -203,13 +203,15 @@ fn row(
     window: &Window,
 ) -> gpui_kit::Div {
     let rem = window.rem_size();
+    let scale = window.scale_factor();
+    let inset = |ratio: f32| (rem * ratio * scale - gpui_kit::px(0.5)).ceil() / scale;
     slots
         .item
         .apply(div(), a)
         .w_auto()
         .flex_1()
-        .mx(-rem * 0.5)
-        .my(-rem * 0.375)
+        .mx(-inset(0.5))
+        .my(-inset(0.375))
         // The Spec's foreground ink overrides GPUI Kit's muted disabled ink,
         // so a disabled row fades to half, as the web's `aria-disabled`.
         .when(command.disabled, |row| row.opacity(0.5))
@@ -219,14 +221,14 @@ fn row(
                 .apply(div(), a)
                 .child(command.label.clone())
                 .when_some(command.description.clone(), |identity, description| {
-                    identity.child(slots.description.apply(div(), a).child(description))
+                    identity.child(slots.description.apply_text(div(), a).child(description))
                 }),
         )
         .when(!command.shortcut.is_empty(), |row| {
             row.child(slots.keys.apply(div(), a).children(
                 command.shortcut.iter().enumerate().map(|(index, key)| {
                     Kbd::text(a, ElementId::NamedInteger("key".into(), index as u64), key.clone())
-                        .size(KbdSize::Small)
+                        .size(KbdSize::ExtraSmall)
                 }),
             ))
         })
@@ -361,6 +363,7 @@ mod tests {
             CommandPaletteSize::Sm,
             CommandPaletteSize::Md,
             CommandPaletteSize::Lg,
+            CommandPaletteSize::Xl,
         ]
         .into_iter()
         .enumerate()
@@ -394,6 +397,7 @@ mod tests {
                     s.control_height_sm(),
                     s.control_height_md(),
                     s.control_height_lg(),
+                    s.control_height_xl(),
                 ][index];
                 let plain = window.find_by_label("Deploy application").bounds();
                 assert_eq!(plain.size.height, control, "{step:?}");

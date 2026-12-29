@@ -1,8 +1,12 @@
 use crate::{
     Appearance, ButtonStyle, IconName, TextRole, TypeRole as _,
-    base::{CalendarOptions, ControlGroup, DateRange, Field, Popover, RangeCalendar, SelectSize, Tooltip, focus::KitFocusRing as _},
-    specs::select as select_spec,
+    base::{CalendarOptions, ControlGroup, DateRange, Field, Popover, RangeCalendar, Tooltip, focus::KitFocusRing as _},
+    specs::dashboard_period_filter as spec,
 };
+
+/// The period filter's size, from its Spec: the trigger's control step, relative to Density,
+/// level with a Select or a Button of the same size. `Md` by default.
+pub type DashboardPeriodFilterSize = spec::Size;
 pub use gpui_kit::component::time_field::HourCycle;
 use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle,
@@ -210,6 +214,7 @@ pub struct DashboardPeriodFilter {
     clock: Option<Timestamp>,
     zone: SharedString,
     trigger: FocusHandle,
+    size: DashboardPeriodFilterSize,
 }
 
 impl EventEmitter<Option<DashboardPeriod>> for DashboardPeriodFilter {}
@@ -241,7 +246,14 @@ impl DashboardPeriodFilter {
             draft: DateRange::default(),
             open: false,
             trigger: cx.focus_handle(),
+            size: DashboardPeriodFilterSize::default(),
         }
+    }
+
+    /// The trigger's control step: `Xs`, `Sm`, `Md` (default) or `Lg`.
+    pub fn size(mut self, size: DashboardPeriodFilterSize) -> Self {
+        self.size = size;
+        self
     }
     /// Places period shortcuts beside both months when the window has room.
     /// By default they wrap below the calendar.
@@ -434,12 +446,28 @@ impl Render for DashboardPeriodFilter {
         // The web trigger is a Button: its glyphs take the label role's glyph size.
         let glyph = gpui_kit::px(a.label_glyph().size);
         let has_value = self.selected.is_some();
-        // The Select Spec's md frame: its row, control edge, radius, height floor and inset,
-        // the field the web's trigger button draws at its md size.
-        let frame = select_spec::resolve(select_spec::Props { size: SelectSize::Md, ..Default::default() }).root;
+        // The clear button is a Button at the filter's size: at `xs` and `sm` its icon takes
+        // the caption's glyph, as the web's and SearchSelect's do.
+        let clear_glyph = match self.size {
+            DashboardPeriodFilterSize::Xs | DashboardPeriodFilterSize::Sm => gpui_kit::px(a.caption_glyph().size),
+            DashboardPeriodFilterSize::Md | DashboardPeriodFilterSize::Lg | DashboardPeriodFilterSize::Xl => glyph,
+        };
+        // The Spec's frame: a Select's row, control edge, radius, height and inset at the
+        // filter's size, the field the web's trigger button draws at that size.
+        let frame = spec::resolve(spec::Props { size: self.size }).trigger;
+        let height = match self.size {
+            DashboardPeriodFilterSize::Xs => spacing.control_height_xs(),
+            DashboardPeriodFilterSize::Sm => spacing.control_height_sm(),
+            DashboardPeriodFilterSize::Md => spacing.control_height_md(),
+            DashboardPeriodFilterSize::Lg => spacing.control_height_lg(),
+            DashboardPeriodFilterSize::Xl => spacing.control_height_xl(),
+        };
         let trigger = frame
             .apply_styled(Button::new("input").ghost().keyboard_focus_ring(focus), a)
-            .h(spacing.control_height_md())
+            // The control height is a floor: at `xs` a roomy Density's label line is taller,
+            // and the web's trigger grows to it.
+            .h_auto()
+            .min_h(height)
             .py_0()
             .bg(p.canvas.gpui())
             .min_w_0()
@@ -498,7 +526,7 @@ impl Render for DashboardPeriodFilter {
                         .p_0()
                         .accessibility_label(format!("Clear {}", self.label))
                         .text_color(muted)
-                        .child(IconName::X.render(glyph))
+                        .child(IconName::X.render(clear_glyph))
                         .on_click(cx.listener(|v, _, window, cx| {
                             v.trigger.focus(window, cx);
                             v.commit(None, window, cx);
@@ -957,5 +985,48 @@ mod tests {
                 c.zone
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+    use crate::{Density, Scheme};
+    use gpui_kit::test::TestQueryExt as _;
+    use gpui_kit::{TestAppContext, px};
+
+    struct Host(Vec<Entity<DashboardPeriodFilter>>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(400.)).flex().flex_col().children(self.0.clone())
+        }
+    }
+
+    /// The Spec's sizes are the trigger's control steps. A roomy Density's label line can
+    /// only raise one, as it raises the web's `xs` trigger to 23px at Comfortable.
+    #[gpui_kit::test]
+    fn the_trigger_stands_on_its_sizes_control_step(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let a = cx.update(|cx| Appearance::initialize(cx, Scheme::Light).region(Some(Density::Comfortable)));
+        let b = a.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            Host(
+                [(DashboardPeriodFilterSize::Xs, "Small"), (DashboardPeriodFilterSize::Lg, "Large")]
+                    .map(|(size, label)| {
+                        cx.new(|cx| {
+                            let mut filter = DashboardPeriodFilter::new(&b, label, label, Vec::new(), None, window, cx).size(size);
+                            filter.set_value(Some(DashboardPeriod::Preset(PeriodPreset::Last24Hours)), window, cx);
+                            filter
+                        })
+                    })
+                    .to_vec(),
+            )
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, _| {
+            assert_eq!(window.find_by_label("Last 24 hours, Small").bounds().size.height, px(23.));
+            assert_eq!(window.find_by_label("Last 24 hours, Large").bounds().size.height, a.spatial().control_height_lg());
+        });
     }
 }

@@ -161,19 +161,22 @@ impl RenderOnce for SlideFrame {
     }
 }
 
-/// Ordered sequence of presentation slides spaced by page-layout Density.
+/// Slides in reading order, one under the other, with the page layout's space between them.
 #[derive(IntoElement)]
 pub struct Deck {
     appearance: Appearance,
     id: ElementId,
+    label: SharedString,
     slides: crate::Children,
 }
 
 impl Deck {
-    pub fn new(appearance: &Appearance, id: impl Into<ElementId>) -> Self {
+    /// `label` names the deck, a region of the page.
+    pub fn new(appearance: &Appearance, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             appearance: appearance.clone(),
             id: id.into(),
+            label: label.into(),
             slides: crate::Children::new(),
         }
     }
@@ -191,6 +194,7 @@ impl RenderOnce for Deck {
             .id(self.id)
             .test_support()
             .role(Role::Region)
+            .aria_label(self.label)
             .w_full()
             .min_w_0()
             .flex()

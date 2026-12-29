@@ -1,5 +1,5 @@
 use super::{TreeNode, TreeView, TreeViewSize};
-use crate::Appearance;
+use crate::{Appearance, specs::json_tree as spec};
 use gpui_kit::{
     App, AppContext, Context, ElementId, Entity, EventEmitter, InteractiveElement, IntoElement,
     ParentElement, SharedString, Styled, Subscription, Window, div,
@@ -39,11 +39,29 @@ pub enum JsonTreeEvent {
     ExpandedChange(Vec<SharedString>),
 }
 
+/// A JsonTree's five sizes, each relative to Density (`json-tree.spec.json`): the height of
+/// its TreeView rows. `Xs` (default) is the dense `TwoXs` inspector row, `Sm` the `Xs` row,
+/// `Md` the `Sm` row, `Lg` the `Md` row and `Xl` the `Lg` row, at the heading's size.
+pub type JsonTreeSize = spec::Size;
+
+/// The TreeView row each JsonTree size draws, as the web's `JSON_TREE_ROW_SIZE`.
+pub(super) fn row_size(size: JsonTreeSize) -> TreeViewSize {
+    match size {
+        JsonTreeSize::Xs => TreeViewSize::TwoXs,
+        JsonTreeSize::Sm => TreeViewSize::Xs,
+        JsonTreeSize::Md => TreeViewSize::Sm,
+        JsonTreeSize::Lg => TreeViewSize::Md,
+        JsonTreeSize::Xl => TreeViewSize::Lg,
+    }
+}
+
 /// A read-only JSON inspector built on the shared keyboard TreeView, drawn as the
 /// web draws it: an object's or array's entries are the top-level rows, a value
 /// reads `key: value` on its row, and the tree starts collapsed.
 pub struct JsonTree {
     id: ElementId,
+    appearance: Appearance,
+    size: JsonTreeSize,
     tree: Entity<TreeView>,
     pointers: Vec<SharedString>,
     paths: Vec<SharedString>,
@@ -70,7 +88,7 @@ impl JsonTree {
         Ok(cx.new(|cx| {
             let tree = cx.new(|cx| {
                 TreeView::new(tree_id, label, "", appearance.clone(), roots, cx)
-                    .size(TreeViewSize::TwoXs)
+                    .size(row_size(JsonTreeSize::default()))
             });
             let observer = cx.observe(&tree, |this: &mut Self, tree, cx| {
                 let (selected, expanded) = {
@@ -91,6 +109,8 @@ impl JsonTree {
             });
             Self {
                 id,
+                appearance,
+                size: JsonTreeSize::default(),
                 tree,
                 pointers,
                 paths,
@@ -99,6 +119,18 @@ impl JsonTree {
                 _observer: observer,
             }
         }))
+    }
+
+    /// The rows' height, relative to Density. Defaults to `Xs`, the dense inspector row.
+    pub fn size(&self) -> JsonTreeSize {
+        self.size
+    }
+
+    /// Sets the rows' height: `Xs` (default), `Sm`, `Md`, `Lg` or `Xl`.
+    pub fn set_size(&mut self, size: JsonTreeSize, cx: &mut Context<Self>) {
+        self.size = size;
+        self.tree.update(cx, |tree, cx| tree.set_size(row_size(size), cx));
+        cx.notify();
     }
 
     /// The selected JSON Pointer. A scalar root is the empty pointer.
@@ -122,7 +154,9 @@ impl JsonTree {
 
 impl gpui_kit::Render for JsonTree {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+        spec::resolve(spec::Props { size: self.size })
+            .root
+            .apply(div(), &self.appearance)
             .id(self.id.clone())
             .size_full()
             .min_h_0()
@@ -146,6 +180,17 @@ fn build_roots(value: &Value, pointers: &mut Vec<SharedString>) -> Result<Vec<Tr
             .collect(),
         _ => Ok(vec![build_node("$".into(), String::new(), value, 0, pointers)?]),
     }
+}
+
+/// A text as JSON writes it, cut where a row could not show more.
+pub(super) fn preview(text: &str) -> String {
+    let mut chars = text.chars();
+    let start: String = chars.by_ref().take(PREVIEW_CHARS).collect();
+    let mut display = Value::String(start).to_string();
+    if chars.next().is_some() {
+        display.insert(display.len() - 1, '…');
+    }
+    display
 }
 
 fn child_pointer(parent: &str, key: &str) -> String {
@@ -188,15 +233,7 @@ fn build_node(
             TreeNode::new(id, key).children(children)
         }
         // A value reads on its row as the web writes it: `key: <JSON>`.
-        Value::String(text) => {
-            let mut chars = text.chars();
-            let preview: String = chars.by_ref().take(PREVIEW_CHARS).collect();
-            let mut display = Value::String(preview).to_string();
-            if chars.next().is_some() {
-                display.insert(display.len() - 1, '…');
-            }
-            TreeNode::new(id, format!("{key}: {display}"))
-        }
+        Value::String(text) => TreeNode::new(id, format!("{key}: {}", preview(text))),
         _ => TreeNode::new(id, format!("{key}: {value}")),
     })
 }

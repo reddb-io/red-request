@@ -1,6 +1,6 @@
-use super::{motion::surface_pop, navigation::nav_control};
-use super::ButtonVariant;
-use crate::{Appearance, ControlSize, TypeRole as _};
+use super::{motion::{surface_pop, text_arrival}, navigation::nav_control, spec_sizes::field_step};
+use super::{ButtonVariant, FieldSize, layer};
+use crate::{Appearance, ControlSize, TypeRole as _, specs::popover as popover_spec, specs::tooltip as tooltip_spec};
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, ElementId, Entity, FocusHandle, Focusable as _,
     FontWeight, HitboxBehavior, InteractiveElement as _, IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement as _,
@@ -33,6 +33,17 @@ impl PopoverPanel {
     }
 }
 
+/// The width of an anchored panel at each size, as the web's Popover and LinkPreview.
+pub(super) fn surface_width(size: FieldSize) -> Pixels {
+    px(match size {
+        FieldSize::Xs => 192.,
+        FieldSize::Sm => 256.,
+        FieldSize::Md => 320.,
+        FieldSize::Lg => 384.,
+        FieldSize::Xl => 512.,
+    })
+}
+
 /// An anchored, labeled dialog with a RedDB Button trigger.
 #[derive(IntoElement)]
 pub struct Popover {
@@ -43,7 +54,10 @@ pub struct Popover {
     content_label: SharedString,
     content: Option<Surface>,
     field: Option<AnyElement>,
-    width: Pixels,
+    content_size: FieldSize,
+    width: Option<Pixels>,
+    hugs: bool,
+    inset: Option<Pixels>,
     open: Option<bool>,
     disabled: bool,
     placement: Placement,
@@ -74,7 +88,10 @@ impl Popover {
             content_label: content_label.into(),
             content: None,
             field: None,
-            width: px(320.),
+            content_size: FieldSize::default(),
+            width: None,
+            hugs: false,
+            inset: None,
             open: None,
             disabled: false,
             placement: Placement::Bottom,
@@ -98,7 +115,25 @@ impl Popover {
     /// Uses an existing field as the anchor. The field controls opening and focus.
     pub(crate) fn anchored_to(mut self, field: impl IntoElement, width: Pixels) -> Self {
         self.field = Some(field.into_any_element());
-        self.width = width;
+        self.width = Some(width);
+        self
+    }
+
+    /// The panel's width, at most the window's, in place of its size's own.
+    pub(crate) fn panel_width(mut self, width: Pixels) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// The panel is as wide as what it holds, up to the web Popover's limit.
+    pub(crate) fn panel_hugs(mut self) -> Self {
+        self.hugs = true;
+        self
+    }
+
+    /// The room inside the panel's edge, in place of its size's own.
+    pub(crate) fn panel_inset(mut self, inset: Pixels) -> Self {
+        self.inset = Some(inset);
         self
     }
 
@@ -174,6 +209,13 @@ impl Popover {
         self
     }
 
+    /// The opened panel's size, its width and inset: from `Xs` (192px) to `Xl` (512px), `Md`
+    /// (320px) by default. The inset follows Density.
+    pub fn content_size(mut self, size: FieldSize) -> Self {
+        self.content_size = size;
+        self
+    }
+
     /// Sets whether presses outside the trigger and panel dismiss it.
     pub fn outside_closes(mut self, closes: bool) -> Self {
         self.outside_closes = closes;
@@ -223,7 +265,9 @@ impl Popover {
                 cx.focus_handle()
             })
             .read(cx)
-            .clone();
+            .clone()
+            .tab_index(0)
+            .tab_stop(!self.disabled);
         let external = self.field.is_some();
         let trigger = self.field.unwrap_or_else(|| {
             let toggle = {
@@ -245,9 +289,9 @@ impl Popover {
                 .when_some(self.variant, |button, variant| button.variant(variant))
                 .when_some(self.size, |button, size| button.size(size))
                 .disabled(self.disabled)
-                .selected(open)
+                .held(open)
                 .expanded(open)
-                .managed_focus(&trigger_focus, true)
+                .managed_focus(&trigger_focus, !self.disabled)
                 .on_click(toggle)
                 .into_any_element();
             }
@@ -279,9 +323,12 @@ impl Popover {
             let content = self.content.map(|content| content(panel, window, cx));
             let margin = self.collision_padding.unwrap_or(appearance.spatial().gap_md());
             let available = window.viewport_size();
-            // The Spec owns the surface, edge, lg radius and md inset; the content
-            // stacks as the web panel's block flow.
-            let dialog = crate::specs::popover::resolve(crate::specs::popover::Props {})
+            let room = (available.width - 2. * margin).max(px(1.));
+            let widest = if self.content_size == FieldSize::Xl { FieldSize::Xl } else { FieldSize::Lg };
+            let width = self.width.unwrap_or(surface_width(self.content_size)).min(room);
+            // The Spec owns the surface, edge, lg radius and each size's inset; the
+            // content stacks as the web panel's block flow.
+            let dialog = popover_spec::resolve(popover_spec::Props { size: field_step!(popover_spec, self.content_size) })
                 .root
                 .apply_styled(overlay(appearance, cx), appearance)
                 .flex_col()
@@ -307,8 +354,9 @@ impl Popover {
                         }
                     })
                 })
-                .w(self.width.min((available.width - 2. * margin).max(px(1.))))
+                .map(|panel| if self.hugs { panel.max_w(surface_width(widest).min(room)) } else { panel.w(width) })
                 .max_h((available.height - 2. * margin).max(px(1.)))
+                .when_some(self.inset, |panel, inset| panel.p(inset))
                 .when(external, |panel| {
                     panel.p(appearance.spatial().gap_md() + appearance.small_gap())
                 })
@@ -322,6 +370,7 @@ impl Popover {
                     .into_any_element()
             };
             let dialog = surface_pop(div().child(dialog), (self.id.clone(), "pop"), appearance);
+            let over = layer::popup();
             deferred(
                 Positioner::side(bounds)
                     .placement(self.placement)
@@ -329,9 +378,9 @@ impl Popover {
                     .offset(self.side_offset.unwrap_or(appearance.spatial().gap_md()))
                     .margin(margin)
                     .occlude()
-                    .child(dialog),
+                    .child(layer::within(over, dialog)),
             )
-            .with_priority(POPUP_PRIORITY)
+            .with_priority(over)
         });
 
         div()
@@ -351,6 +400,7 @@ pub struct Tooltip {
     id: ElementId,
     label: SharedString,
     content: SharedString,
+    size: FieldSize,
     trigger: Option<AnyElement>,
     pressed: Option<bool>,
     placement: Placement,
@@ -372,6 +422,7 @@ impl Tooltip {
             id: id.into(),
             label: label.into(),
             content: content.into(),
+            size: FieldSize::default(),
             trigger: None,
             pressed: None,
             placement: Placement::Top,
@@ -386,6 +437,12 @@ impl Tooltip {
     /// then belong to it instead.
     pub fn child(mut self, trigger: impl IntoElement) -> Self {
         self.trigger = Some(trigger.into_any_element());
+        self
+    }
+
+    /// The hint's size, relative to Density. `Md` by default; the trigger keeps its own.
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
         self
     }
 
@@ -502,8 +559,13 @@ impl Tooltip {
         let state = hint_state(&self.id, window, cx);
         let hint = state.read(cx);
         let active = !self.disabled && !window.last_input_was_touch() && hint.active(window, cx);
-        let surface = active.then_some(hint.trigger).flatten().map(|bounds| {
-            let popup_bounds = hint.popup.clone();
+        let (anchor, popup_bounds, focus) = (hint.trigger, hint.popup.clone(), hint.focus.clone());
+        // A hint that changes while it is read ("Copy" turned "Copied") comes in as an arriving row
+        // does; the band around it keeps its own entrance.
+        let arrival = active
+            .then(|| text_arrival((self.id.clone(), "hint-text").into(), &self.content, appearance, window, cx))
+            .flatten();
+        let surface = active.then_some(anchor).flatten().map(|bounds| {
             let max_width =
                 (window.viewport_size().width - 2. * appearance.spatial().gap_md()).max(px(1.));
             deferred(
@@ -514,8 +576,8 @@ impl Tooltip {
                     .on_position(move |position| popup_bounds.set(Some(position.bounds)))
                     .child(surface_pop(
                         // The Spec owns the band, inset, surface, edge, radius and
-                        // caption line; the overlay keeps the shadow.
-                        crate::specs::tooltip::resolve(crate::specs::tooltip::Props {})
+                        // text at each size; the overlay keeps the shadow.
+                        tooltip_spec::resolve(tooltip_spec::Props { size: field_step!(tooltip_spec, self.size) })
                             .root
                             .apply_styled(overlay(appearance, cx), appearance)
                             .id((self.id.clone(), "hint"))
@@ -523,7 +585,16 @@ impl Tooltip {
                             .role(Role::Tooltip)
                             .aria_label(self.content.clone())
                             .max_w(max_width)
-                            .child(self.content.clone()),
+                            .child(
+                                div()
+                                    .id((self.id.clone(), "words"))
+                                    .test_support()
+                                    .min_w_0()
+                                    .when_some(arrival, |words, frame| {
+                                        words.relative().top(frame.offset).opacity(frame.opacity)
+                                    })
+                                    .child(self.content.clone()),
+                            ),
                         (self.id.clone(), "hint-pop"),
                         appearance,
                     )),
@@ -552,7 +623,7 @@ impl Tooltip {
                 .id((self.id.clone(), "trigger"))
                 .relative()
                 .flex()
-                .track_focus(&hint.focus)
+                .track_focus(&focus)
                 .when(!disabled, |trigger| trigger.on_key_down(escape))
                 .child(child)
                 .child(tracker)
@@ -561,7 +632,7 @@ impl Tooltip {
                 let trigger = Button::new((self.id.clone(), "trigger"))
                     .accessibility_label(self.label.clone())
                     .disabled(disabled)
-                    .track_focus(&hint.focus)
+                    .track_focus(&focus)
                     .aria_description(self.content);
                 let trigger = trigger.when_some(self.pressed, |button, pressed| {
                     use gpui_kit::accesskit::Toggled;
@@ -643,7 +714,7 @@ fn hover_tracker(state: Entity<HintState>, disabled: bool) -> impl IntoElement {
     .size_full()
 }
 
-pub(super) fn overlay(appearance: &Appearance, cx: &App) -> gpui_kit::Div {
+pub(crate) fn overlay(appearance: &Appearance, cx: &App) -> gpui_kit::Div {
     div()
         .popover_style(cx)
         // The web's `shadow-elevation-overlay`, in place of gpui-component's own.

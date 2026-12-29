@@ -1,16 +1,33 @@
+use super::FieldSize;
 use crate::{Appearance, IconName, specs::empty_state as spec};
 use gpui_kit::{
-    App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, Role,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
-/// The typographic emphasis and spacing of the empty region.
-#[derive(Clone, Copy, Default)]
+/// The title, the copy, the inset and the space between parts of the empty region, relative to
+/// Density: the web's `xs` to `xl`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum EmptyStateSize {
+    ExtraSmall,
     Small,
     #[default]
     Medium,
+    Large,
+    ExtraLarge,
+}
+
+impl From<FieldSize> for EmptyStateSize {
+    fn from(size: FieldSize) -> Self {
+        match size {
+            FieldSize::Xs => Self::ExtraSmall,
+            FieldSize::Sm => Self::Small,
+            FieldSize::Md => Self::Medium,
+            FieldSize::Lg => Self::Large,
+            FieldSize::Xl => Self::ExtraLarge,
+        }
+    }
 }
 
 /// A named empty region with an explanation and application-owned actions.
@@ -22,6 +39,7 @@ pub struct EmptyState {
     description: Option<SharedString>,
     hint: Option<SharedString>,
     icon: Option<IconName>,
+    media: Option<AnyElement>,
     actions: crate::Children,
     size: EmptyStateSize,
     bordered: bool,
@@ -41,6 +59,7 @@ impl EmptyState {
             description: None,
             hint: None,
             icon: None,
+            media: None,
             actions: crate::Children::new(),
             size: EmptyStateSize::default(),
             bordered: true,
@@ -65,15 +84,21 @@ impl EmptyState {
         self
     }
 
+    /// Adds artwork above the title, in place of the icon.
+    pub fn media(mut self, media: impl IntoElement) -> Self {
+        self.media = Some(media.into_any_element());
+        self
+    }
+
     /// Appends an application-owned action to the centered row.
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
         self
     }
 
-    /// Sets the typographic size.
-    pub fn size(mut self, size: EmptyStateSize) -> Self {
-        self.size = size;
+    /// Sets the size, relative to Density. Defaults to `Medium`.
+    pub fn size(mut self, size: impl Into<EmptyStateSize>) -> Self {
+        self.size = size.into();
         self
     }
 
@@ -92,8 +117,11 @@ impl RenderOnce for EmptyState {
         // parts are the root's own children, one gap apart, as on the web.
         let slots = spec::resolve(spec::Props {
             size: match self.size {
+                EmptyStateSize::ExtraSmall => spec::Size::Xs,
                 EmptyStateSize::Small => spec::Size::Sm,
                 EmptyStateSize::Medium => spec::Size::Md,
+                EmptyStateSize::Large => spec::Size::Lg,
+                EmptyStateSize::ExtraLarge => spec::Size::Xl,
             },
             bordered: if self.bordered { spec::Bordered::True } else { spec::Bordered::False },
         });
@@ -114,9 +142,11 @@ impl RenderOnce for EmptyState {
             // The web's region inherits the page's ink and family; GPUI sets them here.
             .text_color(a.palette().ink.gpui())
             .font_family(a.sans_family())
-            .when_some(self.icon, |region, icon| {
-                region.child(slots.media.apply(div(), a).child(icon.render(px(glyph))))
-            })
+            .children(
+                self.media
+                    .or_else(|| self.icon.map(|icon| icon.render(px(glyph)).into_any_element()))
+                    .map(|media| slots.media.apply(div(), a).child(media)),
+            )
             .child(text(&slots.title).child(self.title))
             .when_some(self.description, |region, description| {
                 region.child(

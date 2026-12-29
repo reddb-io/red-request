@@ -408,6 +408,7 @@ impl WorkspaceFrame<'_> {
                         resize.limits,
                         navigation_focus,
                     )
+                    .appearance(a)
                     .render(side, main, resize.on_resize)
                     .into_any_element()
                 } else {
@@ -458,13 +459,13 @@ type WidthLayout = Box<dyn FnOnce(Option<Pixels>) -> AnyElement>;
 /// frame (`None` before the first), the web's container query: the width is
 /// kept in the element's state, so a host that rebuilds the workspace every
 /// frame keeps it too, and a changed width asks for one more frame.
-struct OwnWidth {
+pub(super) struct OwnWidth {
     id: ElementId,
     layout: Option<WidthLayout>,
 }
 
 impl OwnWidth {
-    fn new(id: impl Into<ElementId>, layout: impl FnOnce(Option<Pixels>) -> AnyElement + 'static) -> Self {
+    pub(super) fn new(id: impl Into<ElementId>, layout: impl FnOnce(Option<Pixels>) -> AnyElement + 'static) -> Self {
         Self { id: id.into(), layout: Some(Box::new(layout)) }
     }
 }

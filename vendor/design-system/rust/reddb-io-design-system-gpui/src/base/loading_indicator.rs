@@ -11,10 +11,14 @@ use gpui_kit as gpui;
 /// Sizes for the loading indicator's text and spinner.
 #[derive(Clone, Copy, Default)]
 pub enum LoadingIndicatorSize {
+    /// `Small` beside its text, the smallest there is; alone, a smaller mark.
+    ExtraSmall,
     Small,
     #[default]
     Medium,
     Large,
+    /// The text of `Large` beside a larger mark.
+    ExtraLarge,
 }
 
 /// How the wait is drawn, matching the web `variant`.
@@ -120,6 +124,22 @@ impl Appearance {
 
     pub(crate) fn body_glyph(&self) -> GlyphSpacing {
         self.paired_glyphs()[2]
+    }
+
+    /// The glyph beside words in the heading role, stepped on their size as the Theme's
+    /// `glyphFor` steps it: 16px up to 16px words, 20px up to 20px ones, then 24px.
+    pub(crate) fn heading_glyph(&self) -> gpui_kit::Pixels {
+        let words = self.text_size(crate::TextRole::Heading).as_f32();
+        gpui_kit::px(if words <= 12. { 12. } else if words <= 16. { 16. } else if words <= 20. { 20. } else { 24. })
+    }
+
+    /// The glyph beside words in a type role, as the Theme pairs them.
+    pub(crate) fn glyph_beside(&self, role: crate::TextRole) -> gpui_kit::Pixels {
+        match role {
+            crate::TextRole::Caption => gpui_kit::px(self.caption_glyph().size),
+            crate::TextRole::Heading => self.heading_glyph(),
+            _ => gpui_kit::px(self.body_glyph().size),
+        }
     }
 
     pub(crate) fn label_glyph(&self) -> GlyphSpacing {
@@ -383,15 +403,18 @@ impl RenderOnce for LoadingIndicator {
         let appearance = &self.appearance.for_app(cx);
         let tokens = &appearance.system.tokens;
         let (index, role) = match self.size {
-            LoadingIndicatorSize::Small => (0, TextRole::Caption),
+            LoadingIndicatorSize::ExtraSmall | LoadingIndicatorSize::Small => (0, TextRole::Caption),
             LoadingIndicatorSize::Medium => (1, appearance.label_role()),
-            LoadingIndicatorSize::Large => (2, TextRole::Body),
+            LoadingIndicatorSize::Large | LoadingIndicatorSize::ExtraLarge => (2, TextRole::Body),
         };
         let GlyphSpacing { size, gap } = appearance.paired_glyphs()[index];
-        let glyph_size = if self.label_hidden {
-            tokens.loading_icons(appearance.density())[index]
-        } else {
-            size
+        let largest = appearance.spatial().icon_size_xl().as_f32();
+        let glyph_size = match (self.size, self.label_hidden) {
+            (LoadingIndicatorSize::ExtraLarge, false) => largest,
+            (LoadingIndicatorSize::ExtraLarge, true) => largest * 1.25,
+            // The caption's own mark, alone or beside its text.
+            (LoadingIndicatorSize::ExtraSmall, _) | (_, false) => size,
+            (_, true) => tokens.loading_icons(appearance.density())[index],
         };
         let palette = appearance.palette();
         let color = tokens

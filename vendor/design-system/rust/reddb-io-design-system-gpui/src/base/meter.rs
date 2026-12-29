@@ -1,9 +1,10 @@
-use super::progress::{animated_percent, measure_colors};
-use crate::{Appearance, TypeRole as _, base::Tone};
+use super::{FieldSize, progress::{animated_percent, measure_colors}, segments::Segments, spec_sizes::field_step};
+use crate::{Appearance, base::Tone, specs::meter as spec};
 use gpui_kit::{
     App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window,
     base::{LogicalStyledExt as _, ProgressIndicator, ProgressTrack},
+    component::ActiveTheme as _,
     div, px, relative,
 };
 
@@ -26,9 +27,11 @@ pub struct Meter {
     max: f64,
     tone: Tone,
     layout: MeterLayout,
+    size: FieldSize,
     label_hidden: bool,
     value_hidden: bool,
     format: Option<Box<dyn Fn(f64) -> SharedString>>,
+    segments: Segments,
 }
 
 impl Meter {
@@ -48,9 +51,11 @@ impl Meter {
             max: 100.,
             tone: Tone::Neutral,
             layout: MeterLayout::Stacked,
+            size: FieldSize::default(),
             label_hidden: false,
             value_hidden: false,
             format: None,
+            segments: Segments::default(),
         }
     }
 
@@ -73,6 +78,12 @@ impl Meter {
         self
     }
 
+    /// The size of the bar, its label and its value together, relative to Density. Defaults to `Md`.
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
+        self
+    }
+
     /// Hides the visible label while keeping the accessible name.
     pub fn label_hidden(mut self, hidden: bool) -> Self {
         self.label_hidden = hidden;
@@ -92,37 +103,59 @@ impl Meter {
         self.format = Some(Box::new(format));
         self
     }
+
+    /// Draws the bar in this many equal parts, 128 at most. The reading itself stays exact.
+    pub fn segments(mut self, count: usize) -> Self {
+        self.segments.count = Some(count);
+        self
+    }
+
+    /// How many [`Self::segments`] stand on one line. All of them by default.
+    pub fn segment_columns(mut self, columns: usize) -> Self {
+        self.segments.columns = Some(columns);
+        self
+    }
 }
 
 impl RenderOnce for Meter {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let appearance = &self.appearance.for_app(cx);
         let spacing = appearance.spatial();
-        let palette = appearance.palette();
         let (min, max, value, percent) = normalize(self.min, self.max, self.value);
         let text = self.format.map_or_else(
             || format!("{:.0}%", percent.round()).into(),
             |format| format(value),
         );
-        let (track, fill) = measure_colors(appearance, self.tone);
-        let thickness = spacing.gap_md();
-        let width = animated_percent(appearance, &self.id, percent as f32, window, cx) / 100.;
-        let track = ProgressTrack::new()
-            .relative()
-            .h(thickness)
-            .overflow_hidden()
-            .rounded(thickness / 2.)
-            .bg(track)
-            .child(
-                ProgressIndicator::new()
-                    .absolute()
-                    .inset_s(px(0.), cx)
-                    .top_0()
-                    .h_full()
-                    .w(relative(width))
-                    .rounded(thickness / 2.)
-                    .bg(fill),
-            );
+        let (ground, fill) = measure_colors(appearance, self.tone);
+        // The Spec's bar, which is Progress's, and its reading, as on the web at each size.
+        let slots = spec::resolve(spec::Props { size: field_step!(spec, self.size) });
+        let thickness = slots.track.resolve_thickness(appearance).unwrap_or(px(8.));
+        let shown = animated_percent(appearance, &self.id, percent as f32, window, cx);
+        // A reading that crosses into another tone while it is watched swells its bar, the same
+        // outset above and below, given back as a margin.
+        let slide = cx.theme().motion_tokens().duration_normal;
+        let id = ElementId::from((self.id.clone(), "tone"));
+        let swell = super::motion::bar_swell(appearance, id, self.tone as u64, slide, window, cx).unwrap_or(1.);
+        let out = thickness * ((swell - 1.) / 2.);
+        let inline = matches!(self.layout, MeterLayout::Inline);
+        let track = match self.segments.track(appearance, shown, thickness, out, ground, fill, cx) {
+            Some(parts) => placed(parts, inline).into_any_element(),
+            None => placed(slots.track.apply_styled(ProgressTrack::new(), appearance), inline)
+                .h(thickness + out * 2.)
+                .my(-out)
+                .relative()
+                .child(
+                    ProgressIndicator::new()
+                        .absolute()
+                        .inset_s(px(0.), cx)
+                        .top_0()
+                        .h_full()
+                        .w(relative(shown / 100.))
+                        .rounded(thickness / 2.)
+                        .bg(fill),
+                )
+                .into_any_element(),
+        };
         let show_summary = !self.label_hidden || !self.value_hidden;
         let summary = show_summary.then(|| {
             div()
@@ -131,21 +164,22 @@ impl RenderOnce for Meter {
                 .justify_between()
                 .gap(spacing.gap_md())
                 .font_family(appearance.sans_family())
-                .type_role(appearance, appearance.label_role())
                 .children(
                     (!self.label_hidden).then_some(
-                        div()
+                        slots
+                            .label
+                            .apply_text(div(), appearance)
                             .min_w_0()
                             .truncate()
-                            .text_color(palette.ink.gpui())
                             .child(self.label.clone()),
                     ),
                 )
                 .children(
                     (!self.value_hidden).then_some(
-                        div()
+                        slots
+                            .value
+                            .apply_text(div(), appearance)
                             .flex_shrink_0()
-                            .text_color(palette.muted.gpui())
                             .child(text.clone()),
                     ),
                 )
@@ -162,26 +196,28 @@ impl RenderOnce for Meter {
             .w_full()
             .min_w_0()
             .flex();
-        match self.layout {
-            MeterLayout::Stacked => root
-                .flex_col()
-                .gap(px(appearance
-                    .system
-                    .tokens
-                    .choice_spacing(appearance.density())
-                    .gap))
-                .children(summary)
-                .child(track.w_full()),
-            MeterLayout::Inline => root
-                .items_center()
+        if inline {
+            root.items_center()
                 .gap(spacing.gap_md())
-                .child(track.min_w_0().flex_1())
-                .children(summary.map(|row| row.flex_shrink_0())),
+                .child(track)
+                .children(summary.map(|row| row.flex_shrink_0()))
+        } else {
+            root.flex_col()
+                .gap(slots.root.resolve_gap(appearance).unwrap_or_default())
+                .children(summary)
+                .child(track)
         }
     }
 }
 
-fn normalize(min: f64, max: f64, value: f64) -> (f64, f64, f64, f64) {
+/// A track across the whole width, or in what its reading leaves beside it.
+fn placed<T: Styled>(track: T, inline: bool) -> T {
+    if inline { track.min_w_0().flex_1() } else { track.w_full() }
+}
+
+/// A finite range, the value inside it and where it stands, from 0 to 100, as the web's
+/// `normalizeRange`.
+pub(super) fn normalize(min: f64, max: f64, value: f64) -> (f64, f64, f64, f64) {
     let min = if min.is_finite() { min } else { 0. };
     let max = if max.is_finite() { max } else { min + 100. };
     let (min, max) = if max.is_finite() && max > min {

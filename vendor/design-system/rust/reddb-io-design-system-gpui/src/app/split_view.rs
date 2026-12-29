@@ -9,10 +9,13 @@ use gpui_kit::{
     Stateful, StatefulInteractiveElement, StyleRefinement, Styled, TestSupportExt, Window,
     accesskit::Orientation, div, px,
 };
-use std::cell::Cell;
+use crate::Appearance;
+use crate::base::motion::{rubber_band, rubber_band_reach, snap_back};
+use std::cell::{Cell, RefCell};
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 struct SplitDrag(ElementId);
 
@@ -32,7 +35,8 @@ const FOCUS_REACH: Pixels = px(4.);
 /// web's `SPLIT_STEP`.
 const STEP: f32 = 0.02;
 
-struct InvisibleDrag;
+/// What a drag that only moves an edge shows under the pointer.
+pub(super) struct InvisibleDrag;
 
 impl Render for InvisibleDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -56,6 +60,7 @@ pub struct SplitView {
     limits: RangeInclusive<Pixels>,
     focus: FocusHandle,
     reset_extent: Option<Pixels>,
+    appearance: Option<Appearance>,
 }
 
 impl SplitView {
@@ -76,7 +81,18 @@ impl SplitView {
             limits,
             focus,
             reset_extent: None,
+            appearance: None,
         }
+    }
+
+    /// The appearance the divider moves in. A drag held past a limit then draws
+    /// the divider past it with growing resistance, up to the Density's reach
+    /// (half at Tiny), and lets it spring back on `snappy` when released, as the
+    /// web's SplitView. Without it, or at calm and under reduced motion, the
+    /// divider stops hard at its limits.
+    pub fn appearance(mut self, appearance: &Appearance) -> Self {
+        self.appearance = Some(appearance.clone());
+        self
     }
 
     /// Let Enter, Space or a double-click restore the original pane size.
@@ -135,9 +151,13 @@ impl SplitView {
         // Keyboard focus keeps that fill and adds the web's focus outline, 2px
         // wide and 2px off the bar; a press focuses it without the ring, as
         // `focus-visible` does.
-        let bar = move |state: ResizeHandleState, window: &mut Window, cx: &mut App| {
+        // A drag held past a limit draws the bar past it by `stretch`, a relative
+        // offset that moves nothing else, as the web's `translate`.
+        let bar = move |state: ResizeHandleState, stretch: Pixels, window: &mut Window, cx: &mut App| {
             #[cfg(test)]
             tests::PAINTED.with(|painted| painted.borrow_mut().push(state));
+            #[cfg(test)]
+            tests::STRETCHED.with(|stretched| stretched.borrow_mut().push(stretch.as_f32()));
             let theme = cx.theme();
             let fill = match state {
                 ResizeHandleState::Idle => theme.muted,
@@ -157,6 +177,7 @@ impl SplitView {
                         bar.h(DIVIDER).w_full()
                     }
                 })
+                .when(stretch != px(0.), |bar| if horizontal { bar.left(stretch) } else { bar.top(stretch) })
                 .when(focus_visible, |bar| {
                     bar.child(
                         div()
@@ -174,7 +195,11 @@ impl SplitView {
         // The band is the root's last child, so it lies over both panes' edges,
         // as the web's positioned `before:` band does, and under anything the
         // application floats above the split.
+        let rubber: Rc<RefCell<Option<Rubber>>> = Rc::default();
+        let stretch = rubber.clone();
+        let motion = self.appearance.clone();
         let band = SplitBand::new("drag-handle", self.axis, SplitDrag(self.id.clone()), bar)
+            .rubber(rubber, self.appearance.clone())
             .absolute()
             .map(|band| {
                 if horizontal {
@@ -194,7 +219,16 @@ impl SplitView {
                     // The band is centred on the bar, so the bar's centre
                     // follows the pointer.
                     let delta = along(event.event.position) - along(event.bounds.center());
-                    on_drag(extent + delta, window, cx);
+                    let target = extent + delta;
+                    // Past a limit, the bar follows with growing resistance.
+                    let reach = motion.as_ref().map_or(0., |a| rubber_band_reach(&a.for_app(cx)));
+                    let over = (target - target.clamp(min, max)).as_f32();
+                    if let Some(rubber) = stretch.borrow().as_ref()
+                        && rubber.stretch.replace(rubber_band(over, reach)) != rubber.stretch.get()
+                    {
+                        window.refresh();
+                    }
+                    on_drag(target, window, cx);
                 }
             });
         let divider = div()
@@ -230,7 +264,8 @@ impl SplitView {
             })
             .map(|divider| {
                 if horizontal {
-                    divider.w(DIVIDER).h_full()
+                    // Stretched, not a share of the height, which a split as tall as its panes has not set.
+                    divider.w(DIVIDER)
                 } else {
                     divider.h(DIVIDER).w_full()
                 }
@@ -285,7 +320,27 @@ impl SplitView {
     }
 }
 
-type BandAppearance = Box<dyn Fn(ResizeHandleState, &mut Window, &mut App) -> AnyElement>;
+type BandAppearance = Box<dyn Fn(ResizeHandleState, Pixels, &mut Window, &mut App) -> AnyElement>;
+
+/// A drag's stretch past the divider's limit, shared between the band's element
+/// state and the drag listener: the stretch while held, and where it was let go.
+#[derive(Default)]
+struct RubberState {
+    stretch: Cell<f32>,
+    release: Cell<Option<(f32, Instant)>>,
+}
+
+type Rubber = Rc<RubberState>;
+
+impl RubberState {
+    /// The drag ended: a stretch springs back from where it is drawn.
+    fn let_go(&self) {
+        let stretch = self.stretch.replace(0.);
+        if stretch != 0. {
+            self.release.set(Some((stretch, Instant::now())));
+        }
+    }
+}
 
 /// The divider's drag band, gpui-base's `resize_handle` at the web's 24px.
 ///
@@ -299,6 +354,9 @@ struct SplitBand {
     axis: Axis,
     drag: Option<SplitDrag>,
     appearance: BandAppearance,
+    /// Filled with the band's stretch state as it lays out, for the drag listener.
+    rubber: Rc<RefCell<Option<Rubber>>>,
+    motion: Option<Appearance>,
     /// The band itself: the listeners and the placement a caller gives the band
     /// land here.
     base: Div,
@@ -309,15 +367,25 @@ impl SplitBand {
         id: impl Into<ElementId>,
         axis: Axis,
         drag: SplitDrag,
-        appearance: impl Fn(ResizeHandleState, &mut Window, &mut App) -> AnyElement + 'static,
+        appearance: impl Fn(ResizeHandleState, Pixels, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         Self {
             id: id.into(),
             axis,
             drag: Some(drag),
             appearance: Box::new(appearance),
+            rubber: Rc::default(),
+            motion: None,
             base: div(),
         }
+    }
+
+    /// Shares the band's stretch state through `slot` and springs a released
+    /// stretch back in `motion`.
+    fn rubber(mut self, slot: Rc<RefCell<Option<Rubber>>>, motion: Option<Appearance>) -> Self {
+        self.rubber = slot;
+        self.motion = motion;
+        self
     }
 }
 
@@ -337,7 +405,7 @@ impl Styled for SplitBand {
 /// `Rc` matters: `with_element_state` hands back a clone, and a bare `Cell`
 /// would clone by value.
 #[derive(Default, Clone)]
-struct BandState(Rc<Cell<ResizeHandleState>>);
+struct BandState(Rc<Cell<ResizeHandleState>>, Rubber);
 
 impl BandState {
     fn get(&self) -> ResizeHandleState {
@@ -345,7 +413,11 @@ impl BandState {
     }
 
     /// Whether the state changed, so a listener repaints only when it did.
+    /// A press clears any stretch still springing back.
     fn set(&self, state: ResizeHandleState) -> bool {
+        if state == ResizeHandleState::Pressed {
+            self.1.release.set(None);
+        }
         self.0.replace(state) != state
     }
 }
@@ -374,6 +446,22 @@ impl Element for SplitBand {
         let drag = self.drag.take();
         window.with_element_state(id.unwrap(), |state: Option<BandState>, window| {
             let state = state.unwrap_or_default();
+            self.rubber.replace(Some(state.1.clone()));
+            // Held, the bar is drawn at its stretch; let go, it springs back.
+            let stretch = if state.get().is_active() {
+                state.1.stretch.get()
+            } else {
+                let drawn = state.1.release.get().and_then(|(from, at)| {
+                    let motion = self.motion.as_ref()?.for_app(cx);
+                    snap_back(&motion, from, at.elapsed())
+                });
+                if drawn.is_some() {
+                    window.request_animation_frame();
+                } else {
+                    state.1.release.set(None);
+                }
+                drawn.unwrap_or(0.)
+            };
             let mut band = base
                 .id(self.id.clone())
                 .occlude()
@@ -389,7 +477,7 @@ impl Element for SplitBand {
                 .when_some(drag, |band, value| {
                     band.on_drag(value, |_, _, _, cx| cx.new(|_| InvisibleDrag))
                 })
-                .child((self.appearance)(state.get(), window, cx))
+                .child((self.appearance)(state.get(), px(stretch), window, cx))
                 .into_any_element();
             let layout = band.request_layout(window, cx);
             ((layout, band), state)
@@ -448,6 +536,7 @@ impl Element for SplitBand {
                         && state.get().is_active()
                     {
                         state.set(ResizeHandleState::Idle);
+                        state.1.let_go();
                         cx.stop_active_drag(window);
                         window.refresh();
                     }
@@ -473,6 +562,7 @@ impl Element for SplitBand {
                 move |_: &MouseExitEvent, phase, window, cx| {
                     if phase.capture() && state.get().is_active() {
                         state.set(ResizeHandleState::Idle);
+                        state.1.let_go();
                         cx.stop_active_drag(window);
                         window.refresh();
                     }
@@ -484,6 +574,8 @@ impl Element for SplitBand {
                     if !state.get().is_active() {
                         return;
                     }
+                    state.1.let_go();
+                    window.refresh();
                     // Released over the band it stays hovered, with no idle
                     // frame under a pointer that never left.
                     let next = if hitbox.is_hovered_at(event.position, window) {
@@ -510,6 +602,8 @@ mod tests {
     thread_local! {
         /// Every state a band was drawn in, in order.
         pub(super) static PAINTED: RefCell<Vec<ResizeHandleState>> = const { RefCell::new(Vec::new()) };
+        /// Every stretch a bar was drawn at, in order.
+        pub(super) static STRETCHED: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
     }
 
     /// A split `width` wide and 100 tall at the window's origin, its first pane
@@ -519,24 +613,32 @@ mod tests {
         width: Pixels,
         focus: FocusHandle,
         overlay: bool,
+        /// The divider's furthest extent; the split's width by default.
+        max: Option<Pixels>,
+        appearance: Option<Appearance>,
     }
 
     impl Render for Host {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let host = cx.entity().downgrade();
+            let split = SplitView::new(
+                "split",
+                "Panes",
+                Axis::Horizontal,
+                self.extent,
+                px(0.)..=self.max.unwrap_or(self.width),
+                self.focus.clone(),
+            );
+            let split = match &self.appearance {
+                Some(a) => split.appearance(a),
+                None => split,
+            };
             div()
                 .relative()
                 .w(self.width)
                 .h(px(100.))
                 .child(
-                    SplitView::new(
-                        "split",
-                        "Panes",
-                        Axis::Horizontal,
-                        self.extent,
-                        px(0.)..=self.width,
-                        self.focus.clone(),
-                    )
+                    split
                     .render(div(), div(), move |extent, _, cx| {
                         host.update(cx, |host, cx| {
                             host.extent = extent;
@@ -568,6 +670,8 @@ mod tests {
             width: px(width),
             focus: cx.focus_handle(),
             overlay,
+            max: None,
+            appearance: None,
         });
         draw(cx);
         (host, cx)
@@ -606,6 +710,66 @@ mod tests {
 
     fn extent(host: &Entity<Host>, cx: &mut VisualTestContext) -> Pixels {
         cx.update(|_, cx| host.read(cx).extent)
+    }
+
+    /// A split 600 wide whose divider may go no further than 400, in `motion`.
+    fn open_bounded(cx: &mut TestAppContext, motion: crate::MotionLevel) -> (Entity<Host>, &mut VisualTestContext) {
+        let appearance = cx.update(|cx| {
+            let a = Appearance::initialize(cx, crate::Scheme::Light);
+            cx.set_reduce_motion(false);
+            a.for_app(cx).with_motion(motion).region(Some(crate::Density::Comfortable))
+        });
+        let (host, cx) = cx.add_window_view(move |_, cx| Host {
+            extent: px(300.),
+            width: px(600.),
+            focus: cx.focus_handle(),
+            overlay: false,
+            max: Some(px(400.)),
+            appearance: Some(appearance),
+        });
+        draw(cx);
+        (host, cx)
+    }
+
+    fn last_stretch() -> f32 {
+        STRETCHED.with(|stretched| stretched.borrow().last().copied().unwrap_or(0.))
+    }
+
+    /// Held past its limit, the bar follows with growing resistance while the
+    /// extent stays at the limit; let go, it springs back to the limit.
+    #[gpui_kit::test]
+    fn a_divider_held_past_its_limit_stretches_and_springs_back(cx: &mut TestAppContext) {
+        let (host, cx) = open_bounded(cx, crate::MotionLevel::Tactile);
+        let at = |x: f32| point(px(x), px(50.));
+        cx.simulate_mouse_move(at(302.), None, Modifiers::default());
+        draw(cx);
+        cx.simulate_event(MouseDownEvent { position: at(302.), modifiers: Modifiers::default(), button: MouseButton::Left, click_count: 1, first_mouse: false });
+        draw(cx);
+        for x in [350., 400., 450., 502.] {
+            cx.simulate_mouse_move(at(x), Some(MouseButton::Left), Modifiers::default());
+            draw(cx);
+        }
+        assert_eq!(extent(&host, cx), px(400.));
+        // The bar's centre would be at 500: 100 past the limit, drawn about 20px past it.
+        let held = last_stretch();
+        assert!((held - crate::base::motion::rubber_band(100., 32.)).abs() < 0.5, "{held}");
+        cx.simulate_event(MouseUpEvent { position: at(502.), modifiers: Modifiers::default(), button: MouseButton::Left, click_count: 1 });
+        draw(cx);
+        let released = last_stretch();
+        assert!(released > 0. && released <= held, "{released} after {held}");
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        draw(cx);
+        assert_eq!(last_stretch(), 0.);
+        assert_eq!(extent(&host, cx), px(400.));
+    }
+
+    /// Calm (and reduced motion, which resolves to it) stops hard at the limit.
+    #[gpui_kit::test]
+    fn a_calm_divider_stops_hard_at_its_limit(cx: &mut TestAppContext) {
+        let (host, cx) = open_bounded(cx, crate::MotionLevel::Calm);
+        drag(cx, 302., 502.);
+        assert_eq!(extent(&host, cx), px(400.));
+        STRETCHED.with(|stretched| assert!(stretched.borrow().iter().all(|stretch| *stretch == 0.)));
     }
 
     /// The bar spans 300..304; a press 10px off it, on the band's edge, takes

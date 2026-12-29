@@ -14,6 +14,9 @@ pub enum ThemeDirection {
     #[default]
     Application,
     Marketing,
+    /// Long-form reading: documentation and a blog. Application's palette on
+    /// paper, with a document's type ramp (a 16px body under a 30px title).
+    Article,
 }
 
 impl ThemeDirection {
@@ -21,7 +24,7 @@ impl ThemeDirection {
     pub fn default_density(self) -> crate::Density {
         match self {
             Self::Application => crate::Density::Compact,
-            Self::Marketing => crate::Density::Comfortable,
+            Self::Marketing | Self::Article => crate::Density::Comfortable,
         }
     }
 }
@@ -237,7 +240,8 @@ struct Export {
 /// Install it once with [crate::Appearance::install] before opening windows.
 pub struct DesignSystemBundle {
     pub(crate) primary: ThemeProjection,
-    pub(crate) alternate: Option<ThemeProjection>,
+    /// The other directions the delivery carries, each distinct from the primary.
+    pub(crate) alternates: Vec<ThemeProjection>,
     pub(crate) brand: BrandAssets,
 }
 
@@ -259,18 +263,40 @@ impl DesignSystemBundle {
 
     /// Decode the native JSON export. Checks both themes, the four density
     /// levels and shared color roles before touching GPUI application state.
+    ///
+    /// The other directions arrive as `alternate_theme` (one) or
+    /// `alternate_themes` (any number); an export may carry either or both.
     pub fn from_json(json: &str, brand: BrandAssets) -> Result<Self, DesignSystemError> {
         let mut document: serde_json::Value =
             serde_json::from_str(json).map_err(DesignSystemError::InvalidJson)?;
-        let other = document
-            .as_object_mut()
-            .and_then(|map| map.remove("alternate_theme"));
+        let mut others = Vec::new();
+        if let Some(map) = document.as_object_mut() {
+            if let Some(one) = map.remove("alternate_theme") {
+                others.push(one);
+            }
+            match map.remove("alternate_themes") {
+                Some(serde_json::Value::Array(many)) => others.extend(many),
+                Some(_) => {
+                    return Err(DesignSystemError::InvalidContract(
+                        "alternate_themes must be an array".into(),
+                    ));
+                }
+                None => {}
+            }
+        }
         let primary = ThemeProjection::decode(document)?;
-        let alternate = other.map(ThemeProjection::decode).transpose()?;
-        if let Some(other) = &alternate {
-            let base = &primary.source;
+        let alternates = others
+            .into_iter()
+            .map(ThemeProjection::decode)
+            .collect::<Result<Vec<_>, _>>()?;
+        let base = &primary.source;
+        for (index, other) in alternates.iter().enumerate() {
             let next = &other.source;
-            if base.direction == next.direction
+            let repeated = base.direction == next.direction
+                || alternates[..index]
+                    .iter()
+                    .any(|earlier| earlier.source.direction == next.direction);
+            if repeated
                 || base.revision != next.revision
                 || base.brand != next.brand
                 || base.reference_width != next.reference_width
@@ -282,9 +308,18 @@ impl DesignSystemBundle {
         }
         Ok(Self {
             primary,
-            alternate,
+            alternates,
             brand,
         })
+    }
+
+    /// Whether this delivery carries `direction`, as its primary or as an alternate.
+    pub fn has_direction(&self, direction: ThemeDirection) -> bool {
+        self.primary.source.direction == direction
+            || self
+                .alternates
+                .iter()
+                .any(|theme| theme.source.direction == direction)
     }
 
     pub fn source(&self) -> &DesignSystemSource {
@@ -410,19 +445,36 @@ mod tests {
         let mut json: serde_json::Value =
             serde_json::from_str(include_str!("../assets/tokens.json")).unwrap();
         let object = json.as_object_mut().unwrap();
+        // A legacy export predates every alternate: drop the single one and the list.
         object.remove("alternate_theme");
+        object.remove("alternate_themes");
         object.remove("direction");
         let load = |doc: &serde_json::Value| {
             DesignSystemBundle::from_json(&doc.to_string(), BrandAssets::bundled())
         };
         let old = load(&json).unwrap();
         assert_eq!(old.source().direction, ThemeDirection::Application);
-        assert!(old.alternate.is_none());
+        assert!(old.alternates.is_empty());
 
-        json["alternate_theme"] = json.clone();
+        let single = json.clone();
+        json["alternate_theme"] = single.clone();
         assert!(load(&json).is_err());
         json["alternate_theme"]["direction"] = "marketing".into();
         json["alternate_theme"]["revision"] = "mismatched".into();
         assert!(load(&json).is_err());
+
+        // Any number of further directions, each distinct.
+        let mut many = single.clone();
+        let mut marketing = single.clone();
+        marketing["direction"] = "marketing".into();
+        let mut article = single;
+        article["direction"] = "article".into();
+        many["alternate_themes"] = serde_json::Value::Array(vec![marketing, article.clone()]);
+        let bundle = load(&many).unwrap();
+        assert_eq!(bundle.alternates.len(), 2);
+        assert!(bundle.has_direction(ThemeDirection::Article));
+        assert!(bundle.has_direction(ThemeDirection::Marketing));
+        many["alternate_themes"] = serde_json::Value::Array(vec![article.clone(), article]);
+        assert!(load(&many).is_err());
     }
 }

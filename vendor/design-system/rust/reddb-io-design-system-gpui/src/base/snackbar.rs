@@ -1,5 +1,10 @@
-use super::{Appearance, ButtonStyle, Scheme, TextRole, Tone, feedback::colors as feedback_colors, focus::KitFocusRing as _};
-use crate::{IconName, TypeRole as _};
+use super::{
+    Appearance, ButtonStyle, FieldSize, IconSize, Scheme, TextRole, Tone, content::icon_box,
+    feedback::colors as feedback_colors, focus::KitFocusRing as _,
+    motion::{ArrivalFrame, changed_scale, text_arrival},
+    spec_sizes::field_step,
+};
+use crate::{IconName, TypeRole as _, specs::snackbar as spec};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Div, ElementId, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, RenderOnce, Role, SharedString, Stateful,
@@ -96,6 +101,19 @@ pub struct Snackbar {
     leaving: bool,
     leading: Option<AnyElement>,
     action: Option<Button>,
+    size: FieldSize,
+    /// Where a message that changed is on its way in, and how far its mark has popped.
+    arrival: Option<ArrivalFrame>,
+    pop: f32,
+}
+
+/// The type role of a text action at each size: its label's, one step below the capsule.
+fn action_role(size: FieldSize) -> TextRole {
+    match size {
+        FieldSize::Xs | FieldSize::Sm | FieldSize::Md => TextRole::Caption,
+        FieldSize::Lg => TextRole::Label,
+        FieldSize::Xl => TextRole::Body,
+    }
 }
 
 impl Snackbar {
@@ -111,8 +129,19 @@ impl Snackbar {
             leaving: false,
             leading: None,
             action: None,
+            size: FieldSize::Md,
+            arrival: None,
+            pop: 1.,
         }
     }
+
+    /// The size of the capsule, its mark and its message, relative to Density. Defaults to `Md`.
+    /// Build its action at the same size: `text_action_sized` and its siblings.
+    pub fn size(mut self, size: FieldSize) -> Self {
+        self.size = size;
+        self
+    }
+
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = tone;
         self
@@ -159,15 +188,30 @@ impl Snackbar {
     /// The capsule then measures control-sm plus its `gap-md` padding, as the
     /// web's: 32px at Tiny, 42px at Comfortable.
     pub fn text_action(a: &Appearance, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+        Self::text_action_sized(a, FieldSize::Md, id, label)
+    }
+
+    /// [`Self::text_action`] for a Snackbar of `size`: a pill one control step below it.
+    pub fn text_action_sized(
+        a: &Appearance,
+        size: FieldSize,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+    ) -> Button {
         let label = label.into();
         let s = a.spatial();
-        let height = s.control_height_sm();
+        let height = a.control_height(Some(size.header()));
+        let inset = match size {
+            FieldSize::Xs | FieldSize::Sm => s.gap_md(),
+            FieldSize::Md | FieldSize::Lg => s.inset_sm(),
+            FieldSize::Xl => s.inset_md(),
+        };
         Button::new(id)
             .accessibility_label(label.clone())
             .keyboard_focus_ring(a.workspace_colors().focus.gpui())
             .with_size(Size::Size(height))
             .h(height)
-            .px(s.inset_sm())
+            .px(inset)
             .rounded(height / 2.)
             .outline()
             .border_1()
@@ -177,7 +221,7 @@ impl Snackbar {
             .child(
                 div()
                     .font_family(a.sans_family())
-                    .type_role_tight(a, TextRole::Caption)
+                    .type_role_tight(a, action_role(size))
                     .font_weight(FontWeight::MEDIUM)
                     .child(label),
             )
@@ -191,7 +235,19 @@ impl Snackbar {
         variant: ButtonStyle,
         cx: &App,
     ) -> Button {
-        Self::graphical_button(a, id, label, variant, cx).icon(crate::IconName::eye())
+        Self::view_action_sized(a, FieldSize::Md, id, label, variant, cx)
+    }
+
+    /// [`Self::view_action`] for a Snackbar of `size`: a circle as tall as a control of it.
+    pub fn view_action_sized(
+        a: &Appearance,
+        size: FieldSize,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        variant: ButtonStyle,
+        cx: &App,
+    ) -> Button {
+        Self::graphical_button(a, size, id, label, variant, cx).icon(crate::IconName::eye())
     }
 
     /// A circular, named action that can show any decorative element or short initials.
@@ -203,26 +259,37 @@ impl Snackbar {
         visual: impl IntoElement,
         cx: &App,
     ) -> Button {
-        Self::graphical_button(a, id, label, variant, cx)
-            .size(a.spatial().control_height_md())
-            .p_0()
-            .child(Self::visual_frame(a).child(visual))
+        Self::visual_action_sized(a, FieldSize::Md, id, label, variant, visual, cx)
     }
 
-    fn visual_frame(a: &Appearance) -> Div {
-        let (extent, _) = a.system.tokens.content_control_heights(a.density());
-        div()
-            .size(extent)
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .overflow_hidden()
-            .rounded_full()
+    /// [`Self::visual_action`] for a Snackbar of `size`: a circle as tall as a control of it.
+    pub fn visual_action_sized(
+        a: &Appearance,
+        size: FieldSize,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        variant: ButtonStyle,
+        visual: impl IntoElement,
+        cx: &App,
+    ) -> Button {
+        Self::graphical_button(a, size, id, label, variant, cx)
+            .size(Self::round(a, size))
+            .p_0()
+            .child(Self::slots(size).visual.apply(div(), a).child(visual))
+    }
+
+    fn slots(size: FieldSize) -> spec::Slots {
+        spec::resolve(spec::Props { size: field_step!(spec, size) })
+    }
+
+    /// A round action's side, never under a pointer target.
+    fn round(a: &Appearance, size: FieldSize) -> gpui::Pixels {
+        a.control_height(Some(size.controls())).max(a.spatial().target_min())
     }
 
     fn graphical_button(
         a: &Appearance,
+        size: FieldSize,
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
         variant: ButtonStyle,
@@ -230,12 +297,13 @@ impl Snackbar {
     ) -> Button {
         let label = label.into();
         let palette = a.palette();
+        let side = Self::round(a, size);
         let button = Button::new(id)
             .accessibility_label(label.clone())
             .tooltip(label)
             .keyboard_focus_ring(a.workspace_colors().focus.gpui())
-            .with_size(Size::Size(a.spatial().control_height_md()))
-            .rounded(a.spatial().control_height_md() / 2.);
+            .with_size(Size::Size(side))
+            .rounded(side / 2.);
         if !matches!(variant, ButtonStyle::Primary) {
             return button.outline();
         }
@@ -300,23 +368,30 @@ impl Snackbar {
         };
         let message_id =
             ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "message".into());
-        div()
+        // The Spec owns each size's insets, gaps, type role and the round box a picture sits in.
+        let slots = Self::slots(self.size);
+        let mark = match self.size {
+            FieldSize::Xs | FieldSize::Sm | FieldSize::Md => px(a.caption_glyph().size),
+            FieldSize::Lg => icon_box(a, IconSize::Sm),
+            FieldSize::Xl => icon_box(a, IconSize::Md),
+        };
+        let action_gap = match self.size {
+            FieldSize::Xs => a.spatial().gap_md(),
+            FieldSize::Sm => a.spatial().inset_sm(),
+            FieldSize::Md | FieldSize::Lg => a.spatial().inset_md(),
+            FieldSize::Xl => a.spatial().inset_lg(),
+        };
+        slots
+            .root
+            .apply(div(), a)
             .id(self.id)
-            .flex()
-            .items_center()
-            .gap(a.spatial().gap_md())
-            .rounded_full()
-            .border_1()
+            .pl(slots.root.resolve_padding_start(a))
             .border_color(border)
             .bg(surface)
-            .pl(a.spatial().inset_md())
-            .pr(a.control_inset())
-            .py(a.spatial().gap_md())
             .child(
-                a.text(TextRole::Caption)
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
+                slots
+                    .mark
+                    .apply(div(), a)
                     // The web's neutral mark is `text-ink-muted`; a tone takes its foreground.
                     .text_color(if matches!(self.tone, Tone::Neutral) {
                         a.palette().muted.gpui()
@@ -324,13 +399,24 @@ impl Snackbar {
                         feedback.foreground.gpui()
                     })
                     .child(match self.leading {
-                        Some(visual) => Self::visual_frame(a).child(visual).into_any_element(),
-                        None => glyph.render(px(a.caption_glyph().size)).into_any_element(),
+                        Some(visual) => slots.visual.apply(div(), a).child(visual).into_any_element(),
+                        // The box keeps its size while the glyph pops.
+                        None => div()
+                            .size(mark)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(glyph.render(mark * self.pop).flex_shrink_0())
+                            .into_any_element(),
                     }),
             )
             .child(
-                a.text(TextRole::Caption)
+                slots
+                    .message
+                    .apply_text(div(), a)
+                    .when_some(self.arrival, |message, frame| message.relative().top(frame.offset).opacity(frame.opacity))
                     .id(message_id)
+                    .test_support()
                     .when(!self.leaving, |message| {
                         message
                             .role(if matches!(self.tone, Tone::Danger) {
@@ -349,11 +435,12 @@ impl Snackbar {
                 } else {
                     button
                 };
-                div().ml(a.spatial().inset_md()).child(button)
+                div().flex_shrink_0().ml(action_gap).child(button)
             }))
     }
 
     /// Apply native placement and a single transition, keeping hover handlers on the capsule only.
+    /// Placed as an element instead, a Snackbar also brings in a message that changes while it is up.
     pub fn present_with(
         self,
         cx: &App,
@@ -431,7 +518,13 @@ impl Snackbar {
     }
 }
 impl RenderOnce for Snackbar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // "Uploading" turned "Uploaded" while the capsule is up: the words come in as an arriving
+        // row does and a mark that changes its tone pops, inside a box that keeps still.
+        let a = &self.appearance.for_app(cx);
+        let id = |part: &'static str| ElementId::from((self.id.clone(), part));
+        self.arrival = text_arrival(id("message-text"), &self.message, a, window, cx);
+        self.pop = changed_scale(a, id("mark"), self.tone as u64, window, cx);
         self.present_with(cx, |pill| pill)
     }
 }

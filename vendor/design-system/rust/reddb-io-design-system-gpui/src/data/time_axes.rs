@@ -1,8 +1,11 @@
 //! The web TimeSeries' plot geometry, ported one function at a time so both renderers
 //! reserve the same gutters, pick the same ticks and print the same labels:
-//! `timeSeriesPadding`, `axisLabelWidth`, `valueAxisGutter` and `timeSeriesAxisTicks`
-//! (`time-series.ts`, `chart.ts`), d3's `ticks` and `nice`, and the React plot's
+//! `timeSeriesPadding`, `axisLabelWidth` and `valueAxisGutter` (`time-series.ts`,
+//! `chart.ts`), d3's `ticks` and `nice`, and the React plot's
 //! (`TimeSeriesPlot.tsx`) value ticks, grid and label placement.
+use super::super::chart_paint::{paint_rect, paint_rule};
+use super::super::chart_scale::{Read, chart_ticks};
+use super::super::round_times::{time_axis, time_label_part};
 use super::*;
 use crate::Appearance;
 use gpui_kit::{ContentMask, Hsla, TextRun, font, point, size};
@@ -20,18 +23,19 @@ const TIME_TICK_CENTER_PX: f32 = CATEGORY_AXIS_GUTTER_PX - 9.;
 const VALUE_TICK_GAP_PX: f32 = 6.;
 /// The plot height each value tick asks for (`Math.floor(h / 50)`, at least two).
 const VALUE_TICK_SPACING_PX: f32 = 50.;
+/// The least room between two value labels: a caption line.
+const VALUE_TICK_LINE_PX: f64 = 16.;
 /// An axis label's baseline below its anchor: SVG `dy="0.32em"`.
 const LABEL_DY_EM: f32 = 0.32;
-const DAY_MS: i64 = 86_400_000;
 
 /// The width the widest of `labels` takes, in px.
-fn axis_label_width(labels: &[SharedString]) -> f32 {
+pub(in crate::data) fn axis_label_width(labels: &[SharedString]) -> f32 {
     let characters = labels.iter().map(|label| label.encode_utf16().count()).max().unwrap_or(0);
     (characters as f32 * AXIS_CHARACTER_EM * AXIS_TEXT_PX).ceil()
 }
 
 /// A left gutter wide enough for the value axis' widest label.
-fn value_axis_gutter(labels: &[SharedString]) -> f32 {
+pub(in crate::data) fn value_axis_gutter(labels: &[SharedString]) -> f32 {
     MIN_VALUE_GUTTER_PX.max(axis_label_width(labels) + AXIS_TICK_ROOM_PX)
 }
 
@@ -48,18 +52,22 @@ pub(super) struct Gutters {
 /// half the widest time label at each end, and the inset above and after.
 pub(super) fn gutters(
     samples: &[i64],
-    domain: (i64, i64),
+    domain: (f64, f64),
     value_labels: &[SharedString],
     format: Option<&dyn Fn(i64) -> SharedString>,
     inset: f32,
 ) -> Gutters {
+    let ends = [domain.0, domain.1].map(|end| end.round() as i64);
     let labels: Vec<SharedString> = match format {
-        Some(format) => std::iter::once(domain.0)
+        Some(format) => std::iter::once(ends[0])
             .chain(samples.iter().copied())
-            .chain(std::iter::once(domain.1))
+            .chain(std::iter::once(ends[1]))
             .map(format)
             .collect(),
-        None => [domain.0, domain.1].map(|value| time_tick(value, samples)).to_vec(),
+        None => {
+            let part = time_label_part(samples, domain);
+            ends.map(|value| iso(value)[part.clone()].to_owned().into()).to_vec()
+        }
     };
     let edge = (axis_label_width(&labels) / 2.).ceil() + 6.;
     Gutters {
@@ -71,82 +79,36 @@ pub(super) fn gutters(
 }
 
 /// `timeSeriesDomain`: the first and last sample, widened by one either side when equal.
-pub(super) fn time_domain(samples: &[i64]) -> (i64, i64) {
+pub(super) fn time_domain(samples: &[i64]) -> (f64, f64) {
     let first = samples.first().copied().unwrap_or(0);
     let last = samples.last().copied().unwrap_or(1);
-    if first == last { (first - 1, last + 1) } else { (first, last) }
+    if first == last { (first as f64 - 1., last as f64 + 1.) } else { (first as f64, last as f64) }
 }
 
-/// `formatTimeTick`: a compact UTC label that follows the span the samples cover.
-pub(super) fn time_tick(value: i64, samples: &[i64]) -> SharedString {
-    let stamp = iso(value);
-    let span = samples.last().unwrap_or(&value) - samples.first().unwrap_or(&value);
-    let step = samples.windows(2).map(|pair| pair[1] - pair[0]).min().unwrap_or(i64::MAX);
-    let text = if span < 1_000 {
-        stamp[11..23].to_owned()
-    } else if span < 60_000 {
-        stamp[11..19].to_owned()
-    } else if span < DAY_MS {
-        stamp[11..16].to_owned()
-    } else if step < DAY_MS {
-        stamp[5..16].replace('T', " ")
-    } else if span < 366 * DAY_MS {
-        stamp[5..10].to_owned()
-    } else {
-        stamp[0..10].to_owned()
-    };
-    text.into()
+/// Half a column's width in time at the sample `index`: 0.36 of the way to the nearest one.
+pub(super) fn column_half(samples: &[i64], index: usize) -> f64 {
+    let before = index.checked_sub(1).map(|at| samples[index].abs_diff(samples[at]));
+    let after = samples.get(index + 1).map(|next| next.abs_diff(samples[index]));
+    before.into_iter().chain(after).min().unwrap_or(1) as f64 * 0.36
+}
+
+/// The time the columns cover, which reaches past the first and the last sample.
+pub(super) fn column_domain(samples: &[i64]) -> Option<(f64, f64)> {
+    let last = samples.len().checked_sub(1)?;
+    Some((samples[0] as f64 - column_half(samples, 0), samples[last] as f64 + column_half(samples, last)))
 }
 
 /// `formatTimeSample`: the readout's exact UTC timestamp.
-pub(super) fn time_sample(value: i64) -> SharedString {
+pub(in crate::data) fn time_sample(value: i64) -> SharedString {
     format!("{} UTC", iso(value)[..19].replace('T', " ")).into()
 }
 
 /// `Date.prototype.toISOString`: `YYYY-MM-DDTHH:MM:SS.mmmZ`.
-fn iso(value: i64) -> String {
+pub(in crate::data) fn iso(value: i64) -> String {
     jiff::Timestamp::from_millisecond(value).map_or_else(
         |_| format!("{value:0>24}"),
         |time| format!("{}.{:03}Z", time.strftime("%Y-%m-%dT%H:%M:%S"), value.rem_euclid(1_000)),
     )
-}
-
-/// `timeSeriesDateTicks`: up to `capacity` observed timestamps, spread evenly by index.
-fn date_ticks(samples: &[i64], capacity: usize) -> Vec<i64> {
-    let count = samples.len().min(capacity.clamp(2, 12));
-    let last = samples.len().saturating_sub(1) as f64;
-    (0..count)
-        .map(|index| samples[(index as f64 * last / (count.max(2) - 1) as f64).round() as usize])
-        .collect()
-}
-
-/// `timeSeriesAxisTicks`: the most date ticks whose labels fit apart across `width`.
-pub(super) fn time_ticks(
-    samples: &[i64],
-    domain: (i64, i64),
-    width: f32,
-    format: Option<&dyn Fn(i64) -> SharedString>,
-) -> Vec<i64> {
-    let ticks = date_ticks(samples, 12);
-    if ticks.len() < 2 {
-        return ticks;
-    }
-    let span = (domain.1 - domain.0) as f64;
-    if !(span > 0. && width > 0.) {
-        return Vec::new();
-    }
-    for count in (2..=ticks.len()).rev() {
-        let candidates = if count == ticks.len() { ticks.clone() } else { date_ticks(samples, count) };
-        let labels: Vec<SharedString> = candidates
-            .iter()
-            .map(|&value| format.map_or_else(|| time_tick(value, &candidates), |format| format(value)))
-            .collect();
-        let gap = (axis_label_width(&labels) + VALUE_TICK_GAP_PX) as f64;
-        if candidates.windows(2).all(|pair| (pair[1] - pair[0]) as f64 * width as f64 / span >= gap) {
-            return candidates;
-        }
-    }
-    ticks[ticks.len() - 1..].to_vec()
 }
 
 /// d3's `nice` at its default ten ticks, as LayerChart applies `yNice`.
@@ -230,7 +192,7 @@ fn tick_spec(low: f64, high: f64, count: f64) -> (f64, f64, f64) {
 }
 
 /// d3's `ticks(low, high, count)`.
-fn ticks(low: f64, high: f64, count: f64) -> Vec<f64> {
+pub(super) fn ticks(low: f64, high: f64, count: f64) -> Vec<f64> {
     if !(count > 0.) {
         return Vec::new();
     }
@@ -249,9 +211,24 @@ fn ticks(low: f64, high: f64, count: f64) -> Vec<f64> {
         .collect()
 }
 
-/// The value ticks: d3's ticks for one per 50px of plot height, at least two.
-pub(super) fn value_ticks(domain: (f64, f64), height: f32) -> Vec<f64> {
-    ticks(domain.0, domain.1, (height / VALUE_TICK_SPACING_PX).floor().max(2.) as f64)
+/// `timeSeriesValueTicks`: round steps, one per 50px of plot height, at least two.
+pub(super) fn value_ticks(domain: (f64, f64), height: f32, read: Read) -> Vec<f64> {
+    let ticks = chart_ticks(domain, f64::from((height / VALUE_TICK_SPACING_PX).floor().max(2.)), Some(read));
+    let gap = match ticks[..] {
+        [first, second, ..] => (second - first) / (domain.1 - domain.0) * f64::from(height),
+        _ => f64::INFINITY,
+    };
+    let every = if gap > 0. { (VALUE_TICK_LINE_PX / gap).ceil().max(1.) as usize } else { 1 };
+    ticks.into_iter().step_by(every).collect()
+}
+
+/// A column's share of its sample's step.
+const BAR_FILL: f64 = 0.72;
+
+/// `timeSeriesBand`: the whole step of the sample at `cursor`, in time.
+pub(in crate::data) fn column_band(samples: &[i64], cursor: i64) -> Option<(f64, f64)> {
+    let half = column_half(samples, samples.binary_search(&cursor).ok()?) / BAR_FILL;
+    Some((cursor as f64 - half, cursor as f64 + half))
 }
 
 /// `formatChartNumber`: at most two decimals, trailing zeros dropped.
@@ -278,13 +255,21 @@ pub(super) struct Band {
 pub(super) struct Drawing {
     pub bands: Vec<Band>,
     pub samples: Vec<i64>,
-    pub domain: (i64, i64),
+    pub domain: (f64, f64),
     pub values: (f64, f64),
     pub gutters: Gutters,
+    /// Whether the axes and the grid are drawn, or the marks alone.
+    pub axes: bool,
     /// The fill's opacity, or `None` for lines alone.
     pub fill: Option<f32>,
+    /// Columns around each sample, from the band's low to its high, in place of lines.
+    pub columns: bool,
     pub curve: ChartCurve,
     pub format_time: Option<Rc<dyn Fn(i64) -> SharedString>>,
+    /// Writes the value axis.
+    pub read: Rc<dyn Fn(f64) -> SharedString>,
+    /// The inspected sample: a line over the drawing, or the step behind its column.
+    pub cursor: Option<i64>,
 }
 
 /// The explorer: the grid at each value tick, the value labels before the plot, the time
@@ -293,12 +278,14 @@ pub(super) fn explorer(a: &Appearance, drawing: Drawing) -> impl IntoElement + S
     // `stroke="var(--reddb-color-muted)"`.
     let grid = a.system.tokens.measure_colors(a.scheme()).muted_surface.gpui();
     let label = a.palette().muted.gpui();
+    let band_ground = a.palette().state_subtle().gpui();
     let family = a.text_family(TextRole::Caption);
     let text_size = a.text_size(TextRole::Caption);
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
-            let Drawing { bands, samples, domain, values, gutters, fill: area, curve, format_time } = drawing;
+            let Drawing { bands, samples, domain, values, gutters, axes, fill: area, columns, curve, format_time, read, cursor } = drawing;
+            let cursor = cursor.filter(|time| (domain.0..=domain.1).contains(&(*time as f64)));
             let plot = Bounds::new(
                 point(bounds.left() + px(gutters.left), bounds.top() + px(gutters.top)),
                 size(
@@ -306,8 +293,9 @@ pub(super) fn explorer(a: &Appearance, drawing: Drawing) -> impl IntoElement + S
                     (bounds.size.height - px(gutters.top + gutters.bottom)).max(px(0.)),
                 ),
             );
-            let span = (domain.1 - domain.0).max(1) as f32;
-            let x = |time: i64| plot.left() + plot.size.width * ((time - domain.0) as f32 / span);
+            let span = if domain.1 > domain.0 { domain.1 - domain.0 } else { 1. };
+            let at = |time: f64| plot.size.width * ((time - domain.0) / span) as f32;
+            let x = |time: i64| plot.left() + at(time as f64);
             let range = (values.1 - values.0) as f32;
             let y = |value: f64| {
                 let fraction = if range == 0. { 0.5 } else { (values.1 - value) as f32 / range };
@@ -327,25 +315,36 @@ pub(super) fn explorer(a: &Appearance, drawing: Drawing) -> impl IntoElement + S
                     }
                 }
             };
-            let value_ticks = value_ticks(values, plot.size.height.as_f32());
+            if let Some((from, to)) = cursor.filter(|_| columns).and_then(|time| column_band(&samples, time)) {
+                let (left, right) = (at(from.max(domain.0)).as_f32(), at(to.min(domain.1)).as_f32());
+                paint_rect(window, plot.origin, left, 0., right, plot.size.height.as_f32(), band_ground);
+            }
+            let value_ticks = if axes { value_ticks(values, plot.size.height.as_f32(), &*read) } else { Vec::new() };
             for &tick in &value_ticks {
                 let at = y(tick);
                 window.paint_quad(gpui_kit::fill(
                     Bounds::new(point(plot.left(), at - px(0.5)), size(plot.size.width, px(1.))),
                     grid,
                 ));
-                text(chart_number(tick).into(), plot.left() - px(VALUE_TICK_GAP_PX), at, true, window);
+                text(read(tick), plot.left() - px(VALUE_TICK_GAP_PX), at, true, window);
             }
-            let format = format_time.as_deref();
-            let ticks = time_ticks(&samples, domain, plot.size.width.as_f32(), format);
-            // `formatTimeTick(value, ticks.length > 1 ? ticks : samples)`.
-            let context = if ticks.len() > 1 { &ticks } else { &samples };
-            for &tick in &ticks {
-                let content = format.map_or_else(|| time_tick(tick, context), |format| format(tick));
-                text(content, x(tick), plot.bottom() + px(TIME_TICK_CENTER_PX), false, window);
+            if axes {
+                let times = time_axis(&samples, domain, plot.size.width.as_f32(), format_time.as_deref(), columns);
+                for (tick, content) in times.ticks.into_iter().zip(times.labels) {
+                    text(content, x(tick), plot.bottom() + px(TIME_TICK_CENTER_PX), false, window);
+                }
             }
             window.with_content_mask(Some(ContentMask { bounds: plot }), |window| {
                 for band in bands {
+                    if columns {
+                        for &(time, low, high) in band.points.iter().flatten() {
+                            let half = samples.binary_search(&time).map_or(0., |index| column_half(&samples, index));
+                            let (left, right) = (at(time as f64 - half).as_f32(), at(time as f64 + half).as_f32());
+                            let (top, bottom) = ((y(low.max(high)) - plot.top()).as_f32(), (y(low.min(high)) - plot.top()).as_f32());
+                            paint_rect(window, plot.origin, left, top, right, bottom, band.color);
+                        }
+                        continue;
+                    }
                     for segment in band.points.split(Option::is_none).filter(|segment| !segment.is_empty()) {
                         let upper = segment.iter().flatten().map(|&(time, _, high)| point(x(time), y(high)));
                         let lower: Vec<_> = segment.iter().flatten().map(|&(time, low, _)| point(x(time), y(low))).collect();
@@ -358,6 +357,10 @@ pub(super) fn explorer(a: &Appearance, drawing: Drawing) -> impl IntoElement + S
                             band.dashed,
                         );
                     }
+                }
+                if let Some(time) = cursor.filter(|_| !columns) {
+                    let position = at(time as f64).as_f32();
+                    paint_rule(window, plot.origin, true, position, plot.size.height.as_f32(), [3., 3.], label);
                 }
             });
         },
@@ -389,20 +392,30 @@ mod tests {
         }
     }
 
-    /// The web's figure: an inset around a six-row explorer, its legend toggles and its
-    /// readout row, with the gutters, ticks and labels the web computes.
+    /// The web's figure: an inset around a six-row explorer and its legend toggles, with the
+    /// gutters, ticks and labels the web computes. The readings are a tooltip's.
     #[test]
-    fn a_time_series_is_the_webs_explorer_legend_and_readout() {
+    fn a_time_series_is_the_webs_explorer_and_legend() {
         let samples = [NEW_YEAR, NEW_YEAR + HOUR, NEW_YEAR + 2 * HOUR];
         let labels = ["0".into(), "22".into()];
         // "00:00" is 40px of label: 26px of edge either side; "22" needs 30px before the plot.
         let gutters = gutters(&samples, time_domain(&samples), &labels, None, 12.);
         assert_eq!(gutters, Gutters { top: 14., right: 26., bottom: 28., left: 30. });
-        assert_eq!(time_tick(NEW_YEAR + HOUR, &samples), "01:00");
         assert_eq!(time_sample(NEW_YEAR + 2 * HOUR), "2026-01-01 02:00:00 UTC");
         // One tick per 50px, at least two: 150px is three, 196px still three.
-        assert_eq!(value_ticks(nice(0., 22.), 150.), vec![0., 10., 20.]);
-        assert_eq!(value_ticks(nice(0., 22.), 196.), vec![0., 10., 20.]);
+        let read = |value: f64| -> SharedString { chart_number(value).into() };
+        assert_eq!(value_ticks((0., 25.), 150., &read), [0., 10., 20.]);
+        assert_eq!(value_ticks((0., 25.), 220., &read), [0., 5., 10., 15., 20., 25.]);
+        // Labels in a short plot stay a line of text apart.
+        assert_eq!(value_ticks((10., 60.), 30., &read), [20., 60.]);
+        assert_eq!(value_ticks((10., 60.), 60., &read), [20., 40., 60.]);
+        // The inspected column's ground is its whole step.
+        assert_eq!(column_band(&[0, 10], 10), Some((5., 15.)));
+        assert_eq!(column_band(&[0, 10], 4), None);
+        // Columns take 0.72 of the way to the nearest sample, and the time axis holds them.
+        assert_eq!(column_domain(&[0, 100, 400]), Some((-36., 508.)));
+        assert_eq!(column_domain(&[5]), Some((4.64, 5.36)));
+        assert_eq!(column_domain(&[]), None);
 
         let mut app = HeadlessAppContext::with_asset_source(
             platform::current_platform(true).text_system(),
@@ -426,7 +439,7 @@ mod tests {
             let figure = window.find("traffic").bounds();
             assert_eq!(
                 figure.size.height,
-                s.inset_sm() * 2. + s.control_height_md() * 6. + s.control_height_sm() + s.control_height_md()
+                s.inset_sm() * 2. + s.control_height_md() * 6. + s.control_height_sm()
             );
             let series = (ElementId::from("traffic"), SharedString::from("series-0"));
             window.within("traffic").click(series.clone(), cx);

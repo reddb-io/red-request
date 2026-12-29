@@ -22,7 +22,8 @@ impl SummaryPriority {
 }
 
 /// A summary's size, from its Spec (summary-table.spec.json): the table's row height, as
-/// DataTable's. `Xs` the xs row, `Sm` the sm row, `Md` (default) the table row, `Lg` control-2xl.
+/// DataTable's. `Xs` the xs row, `Sm` the sm row, `Md` (default) the table row, `Lg` control-2xl,
+/// `Xl` row-lg.
 pub type SummaryTableSize = spec::Size;
 
 /// Keep the existing grid, selection, keyboard cursor and source IDs as the pane changes width.
@@ -49,6 +50,7 @@ impl SummaryTable {
             SummaryTableSize::Sm => DataTableSize::Sm,
             SummaryTableSize::Md => DataTableSize::Md,
             SummaryTableSize::Lg => DataTableSize::Lg,
+            SummaryTableSize::Xl => DataTableSize::Xl,
         });
         self
     }
@@ -98,7 +100,7 @@ mod tests {
             platform::current_platform(true).text_system(),
             Arc::new(crate::Assets),
         );
-        for size in [SummaryTableSize::Md, SummaryTableSize::Xs] {
+        for size in [SummaryTableSize::Md, SummaryTableSize::Xs, SummaryTableSize::Xl] {
             let (handle, a) = app.update(|cx| {
                 let a = Appearance::initialize(cx, Scheme::Dark);
                 let grid = DataTable::new(
@@ -123,6 +125,7 @@ mod tests {
                 window.render_frame(cx);
                 let row = match size {
                     SummaryTableSize::Xs => a.spatial().row_xs(),
+                    SummaryTableSize::Xl => a.spatial().row_lg(),
                     _ => a.spatial().table_row(),
                 };
                 let headings = window.find("column-headings").bounds();

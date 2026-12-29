@@ -1,5 +1,5 @@
-use super::{CollectionQuery, Field, input_group::Join};
-use crate::{Appearance, ControlSize, Density, IconName, SeriesRole, TextRole, TypeRole as _, specs::select as select_spec};
+use super::{CollectionQuery, Field, InputSize, input_group::Join, inputs::{field_line, field_step}};
+use crate::{Appearance, ControlSize, Density, IconName, SeriesRole, TextRole, TypeRole as _, specs::{SpecSlot, search_select as list_spec, select as select_spec}};
 use gpui::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce, Role,
@@ -20,6 +20,7 @@ use gpui_kit as gpui;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::{Arc, Mutex},
 };
 
 /// An empty glyph for the kit's caret slot: the trigger draws its own.
@@ -39,6 +40,9 @@ fn caret_slot(appearance: &Appearance) -> (f32, f32) {
     (glyph.size, (glyph.gap - KIT_TRIGGER_GAP).max(0.))
 }
 
+/// The chosen value's ink, set by the trigger. Options cross threads in a remote search.
+type TriggerInk = Arc<Mutex<Option<Hsla>>>;
+
 /// A choice with a stable value and a visible label.
 #[derive(Clone)]
 pub struct SelectOption {
@@ -48,6 +52,8 @@ pub struct SelectOption {
     keywords: Vec<SharedString>,
     disabled: bool,
     series: Option<SeriesRole>,
+    /// The chosen value's ink in a disabled trigger, where the kit would mute it.
+    ink: TriggerInk,
 }
 
 impl SelectOption {
@@ -60,6 +66,7 @@ impl SelectOption {
             keywords: Vec::new(),
             disabled: false,
             series: None,
+            ink: TriggerInk::default(),
         }
     }
 
@@ -90,6 +97,11 @@ impl SelectOption {
         self.disabled = disabled;
         self
     }
+
+    /// What the option shows: its value, name and description, and whether it is unavailable.
+    pub(super) fn offer(&self) -> (SharedString, SharedString, Option<SharedString>, bool) {
+        (self.value.clone(), self.label.clone(), self.description.clone(), self.disabled)
+    }
 }
 
 impl SearchableListItem for SelectOption {
@@ -97,6 +109,10 @@ impl SearchableListItem for SelectOption {
 
     fn title(&self) -> SharedString {
         self.label.clone()
+    }
+
+    fn display_title(&self) -> Option<AnyElement> {
+        self.ink.lock().unwrap().map(|ink| div().text_color(ink).child(self.label.clone()).into_any_element())
     }
 
     fn value(&self) -> &Self::Value {
@@ -173,6 +189,12 @@ impl Options {
             appearance,
         }
     }
+
+    /// Lets the trigger set the chosen value's ink.
+    fn inked(mut self, ink: &TriggerInk) -> Self {
+        self.items.iter_mut().for_each(|item| item.ink = ink.clone());
+        self
+    }
 }
 
 impl SearchableListDelegate for Options {
@@ -237,34 +259,34 @@ impl SearchableListDelegate for Options {
         _: IndexPath,
         item: &Self::Item,
         checked: bool,
-        _: &mut Window,
+        window: &mut Window,
         _: &mut App,
     ) -> Option<AnyElement> {
         let appearance = self.appearance.borrow();
-        let spacing = appearance.spatial();
-        let (kit_x, kit_y) = kit_row_inset(popup_size(appearance.density()));
-        let choice = appearance
-            .system
-            .tokens
-            .choice_spacing(appearance.density());
+        let (kit_x, kit_y) = kit_row_inset(popup_size(&appearance), window.rem_size());
+        let slots = list_slots(&appearance);
+        // The kit inks a highlighted and a disabled row, so the Spec's ink stays off.
+        let row = SpecSlot { text: None, ..slots.item };
+        let floor = row.resolve_min_height(&appearance).unwrap_or_default();
+        // One line is centred in the row's height; two stand off its edges.
+        let block = if item.description.is_some() { appearance.spatial().gap_sm() } else { px(2.) };
         Some(
-            div()
-                .flex()
+            row.apply(div(), &appearance)
                 .w_full()
                 .min_w_0()
-                // The web's row is `inset-sm` on every side and at least a `md`
-                // control tall, in a popup padded `inset-sm` inside a 1px edge.
-                // GPUI Kit pads the popup 4px and each row by its size's own
-                // inset, so the rest is added here: the label starts and the row
-                // stands where the web's do.
-                .min_h(spacing.control_height_md() - kit_y * 2.)
-                .px((px(1.) + spacing.inset_sm() * 2. - KIT_POPUP_INSET - kit_x).max(px(0.)))
-                .py((spacing.inset_sm() - kit_y).max(px(0.)))
-                .items_center()
-                .justify_between()
-                .gap(spacing.gap_md())
-                .font_family(appearance.sans_family())
-                .type_role(&appearance, TextRole::Body)
+                // The web's row is as tall as the field it opens from, in a popup
+                // inset inside a 1px edge. GPUI Kit pads the popup 4px and each row
+                // by its size's own inset, so the rest is added here: the label
+                // starts and the row stands where the web's do.
+                .min_h(floor - kit_y * 2.)
+                .px((px(1.) + slots.content.resolve_inset(&appearance) + row.resolve_padding_x(&appearance)
+                    - KIT_POPUP_INSET
+                    - kit_x)
+                    .max(px(0.)))
+                .py((block - kit_y).max(px(0.)))
+                .when_some(field_step(&appearance, appearance.control_size().into()), |row, text| {
+                    row.text_size(text).line_height(Appearance::whole_line(text, 1.25))
+                })
                 .child(
                     div()
                         .truncate()
@@ -284,18 +306,18 @@ impl SearchableListDelegate for Options {
                         // The web's `description` slot: a caption block in muted ink.
                         .when_some(item.description.clone(), |label, description| {
                             label.child(
-                                div()
-                                    .truncate()
-                                    .font_weight(FontWeight::NORMAL)
-                                    .type_role(&appearance, TextRole::Caption)
-                                    .text_color(appearance.palette().muted.gpui())
-                                    .child(description),
+                                slots.description.apply_text(div(), &appearance).truncate().child(description),
                             )
                         })
                         .test_support(),
                 )
                 .when(checked, |row| {
-                    row.child(IconName::check(px(choice.glyph)).flex_shrink_0())
+                    // The mark is the glyph of the row's own text.
+                    let glyph = match row_role(&slots, &appearance) {
+                        TextRole::Caption => appearance.caption_glyph(),
+                        _ => appearance.label_glyph(),
+                    };
+                    row.child(IconName::check(px(glyph.size)).flex_shrink_0())
                 })
                 .into_any_element(),
         )
@@ -305,18 +327,56 @@ impl SearchableListDelegate for Options {
 /// GPUI Kit's inset between a popup's edge and its rows.
 const KIT_POPUP_INSET: Pixels = px(4.);
 
-/// GPUI Kit's own inset on a popup row at each size (`list_px`, `list_py`).
-fn kit_row_inset(size: Size) -> (Pixels, Pixels) {
+/// GPUI Kit's own inset on a popup row at each size: `list_px` counts pixels, and `list_py`
+/// follows the window's root text size.
+fn kit_row_inset(size: Size, rem: Pixels) -> (Pixels, Pixels) {
     match size {
-        Size::Small => (px(5.), px(2.)),
-        Size::Large => (px(9.), px(8.)),
-        _ => (px(7.), px(4.)),
+        Size::Small => (px(5.), rem * 0.125),
+        Size::Large => (px(9.), rem * 0.5),
+        _ => (px(7.), rem * 0.25),
     }
 }
 
-/// The kit size a popup's rows take at each Density.
-pub(super) fn popup_size(density: Density) -> Size {
-    match density {
+/// The open list's Spec at the size of the field it opens from, which `appearance` carries.
+fn list_slots(appearance: &Appearance) -> list_spec::Slots {
+    let size = match appearance.control_size() {
+        ControlSize::ThreeXs => list_spec::Size::ThreeXs,
+        ControlSize::TwoXs => list_spec::Size::TwoXs,
+        ControlSize::Xs => list_spec::Size::Xs,
+        ControlSize::Sm => list_spec::Size::Sm,
+        ControlSize::Md => list_spec::Size::Md,
+        ControlSize::Lg => list_spec::Size::Lg,
+        ControlSize::Xl => list_spec::Size::Xl,
+        ControlSize::TwoXl => list_spec::Size::TwoXl,
+    };
+    list_spec::resolve(list_spec::Props { size })
+}
+
+/// The text role the list's rows take.
+fn row_role(slots: &list_spec::Slots, appearance: &Appearance) -> TextRole {
+    slots.item.resolve_role(appearance).unwrap_or(TextRole::Label)
+}
+
+/// Whether the list opens from a field below `md`, whose rows are too short for the kit's own inset.
+fn small_list(appearance: &Appearance) -> bool {
+    matches!(
+        appearance.control_size(),
+        ControlSize::ThreeXs | ControlSize::TwoXs | ControlSize::Xs | ControlSize::Sm
+    )
+}
+
+/// How far an open list grows before it scrolls: eight rows of its field, and never under eight of an `md` one.
+pub(super) fn popup_max_height(appearance: &Appearance) -> Pixels {
+    let md = appearance.spatial().control_height_md();
+    list_slots(appearance).item.resolve_min_height(appearance).unwrap_or(md).max(md) * 8.
+}
+
+/// The kit size a popup's rows take at the field's size and Density.
+pub(super) fn popup_size(appearance: &Appearance) -> Size {
+    if small_list(appearance) {
+        return Size::Small;
+    }
+    match appearance.density() {
         Density::Tiny => Size::Small,
         Density::Spacious => Size::Large,
         Density::Compact | Density::Comfortable => Size::Medium,
@@ -326,11 +386,21 @@ pub(super) fn popup_size(density: Density) -> Size {
 /// The popup's search field reads as the web's.
 pub(super) const SEARCH_PLACEHOLDER: &str = "Search options";
 
-/// The popup's width, as the web's: at least 20rem or its anchor, whichever is wider,
-/// and never wider than the window less `inset-md` on each side.
+/// The web's words for a search that finds nothing.
+pub(super) const EMPTY_TEXT: &str = "No matching options";
+
+/// A caption in place of the rows, as the web's.
+pub(super) fn empty_list(appearance: &Appearance, text: SharedString) -> gpui::Div {
+    list_slots(appearance).empty.apply_text(div(), appearance).py(appearance.spatial().inset_sm()).child(text)
+}
+
+/// The popup's width, as the web's: at least 320px (256px below `md`) or its anchor, whichever
+/// is wider, and never wider than the window less `inset-md` on each side.
 pub(super) fn popup_width(appearance: &Appearance, anchor: Pixels, window: &Window) -> Pixels {
     let available = (window.viewport_size().width - appearance.spatial().inset_md() * 2.).max(px(1.));
-    (window.rem_size() * 20.).max(anchor).min(available)
+    // The web's 16rem and 20rem on its 16px root. The window's own rem is the body text, 14px.
+    let least = if small_list(appearance) { px(256.) } else { px(320.) };
+    least.max(anchor).min(available)
 }
 
 /// Persistent selection state for a Select or Combobox.
@@ -340,6 +410,7 @@ pub struct Selection {
     longest_label: Rc<Cell<usize>>,
     /// Each option's series, for the trigger's ink once that option is chosen.
     series: Rc<RefCell<Vec<(SharedString, SeriesRole)>>>,
+    ink: TriggerInk,
     native: Entity<NativeSelection<Options>>,
     appearance: Rc<RefCell<Appearance>>,
 }
@@ -352,7 +423,8 @@ impl Selection {
         cx: &mut App,
     ) -> Self {
         let appearance = Rc::new(RefCell::new(appearance.clone()));
-        let delegate = Options::new(options, Rc::clone(&appearance));
+        let ink = TriggerInk::default();
+        let delegate = Options::new(options, Rc::clone(&appearance)).inked(&ink);
         let longest_label = Rc::new(Cell::new(delegate.longest_label()));
         let series = Rc::new(RefCell::new(delegate.series()));
         let native = cx.new(|cx| NativeSelection::new(delegate, None, window, cx).searchable(true));
@@ -362,6 +434,7 @@ impl Selection {
             appearance,
             longest_label,
             series,
+            ink,
         }
     }
 
@@ -389,11 +462,21 @@ impl Selection {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let delegate = Options::new(options, Rc::clone(&self.appearance));
+        let delegate = Options::new(options, Rc::clone(&self.appearance)).inked(&self.ink);
         self.longest_label.set(delegate.longest_label());
         *self.series.borrow_mut() = delegate.series();
         self.native
             .update(cx, |state, cx| state.set_items(delegate, window, cx));
+    }
+
+    /// Takes the focus to the trigger.
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.trigger.focus(window, cx);
+    }
+
+    /// Whether the trigger has the focus: an open list takes it.
+    pub(super) fn is_focused(&self, window: &Window) -> bool {
+        self.trigger.is_focused(window)
     }
 
     /// Subscribes to user-confirmed values. Keep the returned subscription in the view.
@@ -424,6 +507,8 @@ impl Selection {
             selection: self.clone(),
             field,
             placeholder: None,
+            search_placeholder: SEARCH_PLACEHOLDER.into(),
+            empty_text: EMPTY_TEXT.into(),
             clearable: false,
             disabled: false,
             size: None,
@@ -505,6 +590,22 @@ pub type SelectSize = select_spec::Size;
 /// shared Spec owns the weight.
 pub type SelectEmphasis = select_spec::Emphasis;
 
+/// The group step of a Select that names its own size.
+impl From<SelectSize> for ControlSize {
+    fn from(size: SelectSize) -> Self {
+        match size {
+            SelectSize::ThreeXs => Self::ThreeXs,
+            SelectSize::TwoXs => Self::TwoXs,
+            SelectSize::Xs => Self::Xs,
+            SelectSize::Sm => Self::Sm,
+            SelectSize::Md => Self::Md,
+            SelectSize::Lg => Self::Lg,
+            SelectSize::Xl => Self::Xl,
+            SelectSize::TwoXl => Self::TwoXl,
+        }
+    }
+}
+
 impl From<ControlSize> for SelectSize {
     fn from(size: ControlSize) -> Self {
         match size {
@@ -526,6 +627,8 @@ pub struct SelectionField {
     selection: Selection,
     field: Field,
     placeholder: Option<SharedString>,
+    search_placeholder: SharedString,
+    empty_text: SharedString,
     clearable: bool,
     disabled: bool,
     size: Option<SelectSize>,
@@ -539,6 +642,18 @@ impl SelectionField {
     /// Supplies the text shown before a choice is selected.
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// The hint in the open list's search field. "Search options" by default.
+    pub fn search_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.search_placeholder = placeholder.into();
+        self
+    }
+
+    /// What the open list says when no option matches the search. "No matching options" by default.
+    pub fn empty_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.empty_text = text.into();
         self
     }
 
@@ -595,12 +710,17 @@ impl SelectionField {
 }
 
 impl RenderOnce for SelectionField {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        *self.selection.appearance.borrow_mut() = self.field.appearance.clone();
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some(size) = self.size {
+            self.field = self.field.around(size.into());
+        }
+        let size = self.size.unwrap_or_else(|| self.field.appearance.control_size().into());
+        // The open list takes the field's size, as the web's does.
+        let list = self.field.appearance.with_control_size(size.into());
+        *self.selection.appearance.borrow_mut() = list.clone();
         let appearance = &self.field.appearance;
         let spacing = appearance.spatial();
         let palette = appearance.palette();
-        let size = self.size.unwrap_or_else(|| appearance.control_size().into());
         // The Spec owns the row, the edge, the radius and the size's height
         // floor and inline inset, the same as the web recipe.
         // The chosen option's series sets the value in that series' copy ink.
@@ -625,11 +745,11 @@ impl RenderOnce for SelectionField {
         };
         let anchor_width =
             window.use_keyed_state((self.field.id.clone(), "anchor-width"), cx, |_, _| px(0.));
-        let body = appearance.text_size(TextRole::Body);
+        let letters = field_step(&list, ControlSize::from(size).into())
+            .unwrap_or_else(|| list.text_size(row_role(&list_slots(&list), &list)));
         // Allow long paths to use the space beside a narrow toolbar trigger.
-        let long_label = body * (self.selection.longest_label.get() as f32 * 0.6 + 4.).min(64.);
-        let menu_width = popup_width(appearance, (*anchor_width.read(cx)).max(long_label), window);
-        let popup_size = popup_size(appearance.density());
+        let long_label = letters * (self.selection.longest_label.get() as f32 * 0.6 + 4.).min(64.);
+        let menu_width = popup_width(&list, (*anchor_width.read(cx)).max(long_label), window);
         // The Design System draws the trigger's frame and its ring: GPUI Kit's
         // rings on any focus, and the kit hands focus back to the trigger after
         // a pointer pick, so the ring stayed after a mouse choice. The web rings
@@ -652,26 +772,37 @@ impl RenderOnce for SelectionField {
             })
             .cleanable(self.clearable)
             .disabled(self.disabled)
-            .with_size(popup_size)
-            .search_placeholder(SEARCH_PLACEHOLDER)
+            .with_size(popup_size(&list))
+            .search_placeholder(self.search_placeholder)
+            .empty({
+                let (list, text) = (list.clone(), self.empty_text);
+                move |_, _| empty_list(&list, text.clone())
+            })
             .menu_width(menu_width)
-            .menu_max_h(spacing.control_height_md() * 8.);
+            .menu_max_h(popup_max_height(&list));
         let bare = self.bare && !self.field.is_invalid();
-        // The chosen value is set as a label, as the web trigger's `text-label`;
-        // the Spec applies after it, so its emphasis owns the weight.
+        // The chosen value is set as a label, as the web trigger's `text-label`, a step
+        // larger from `lg` as every field's text; the Spec applies after it, so its
+        // emphasis owns the weight.
+        let step = InputSize::from(ControlSize::from(size));
+        let large = field_step(appearance, step);
+        let line = large.map_or_else(|| appearance.text_line_height(TextRole::Label), |_| field_line(appearance, step));
         let control = control
             .font_family(appearance.sans_family())
-            .type_role(appearance, TextRole::Label);
+            .type_role(appearance, TextRole::Label)
+            .when_some(large, |control, text| control.text_size(text).line_height(line));
         let control = slots
             .root
             .apply_styled(control, appearance)
             .h(height)
             .py_0()
-            .pt(appearance.centred_line_inset(height, TextRole::Label))
+            .pt(appearance.centred_inset(height, line))
             .border_color(if bare { gpui::transparent_black() } else { self.field.border_color().gpui() })
             .bg(if self.bare { gpui::transparent_black() } else { palette.canvas.gpui() })
             .when(slots.root.text.is_none(), |control| control.text_color(palette.ink.gpui()))
             .when(self.disabled, |control| control.opacity(0.5));
+        let ink = slots.root.text.map_or(palette.ink.gpui(), |text| text.color(appearance));
+        *self.selection.ink.lock().unwrap() = self.disabled.then_some(ink);
         let control = self.join.apply(control);
         let control = super::focus::ring_when(
             control,

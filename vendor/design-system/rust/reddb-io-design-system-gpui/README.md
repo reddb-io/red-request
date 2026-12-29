@@ -15,9 +15,9 @@ reddb-io-design-system-gpui = { path = "vendor/design-system/rust/reddb-io-desig
 
 > **Performance:** ative sempre `features = ["gpui-fast"]` em aplicações desktop de produção para ligar o cache retido de sub-views e as otimizações de layout/renderização do GPUI Fast.
 
-A escolha de Kit é independente do tema. Sem `styles`, a entrega inclui as duas direções e inicia em Application. Use `styles: ["marketing"]` ou `styles: ["application"]` no manifesto para incluir apenas uma. Pins antigos podem disponibilizar somente Application.
+A escolha de Kit é independente do tema. Sem `styles`, a entrega inclui todas as direções (Application, Marketing e Article) e inicia em Application. Use `styles: ["marketing"]`, `styles: ["article"]` ou `styles: ["application"]` no manifesto para incluir apenas uma. Pins antigos podem disponibilizar somente Application, ou Application e Marketing.
 
-Com as duas projeções, use `appearance.set_theme(ThemeDirection::Marketing, cx)?;` e consulte `appearance.theme()`. A troca vale para as regiões que compartilham a mesma aparência e mantém o esquema, a densidade declarada, o movimento e o estado dos controles. Se o tema não estiver no pacote, a chamada retorna um erro e preserva o tema anterior.
+Com mais de uma projeção, use `appearance.set_theme(ThemeDirection::Marketing, cx)?;` (ou `ThemeDirection::Article`, a direção de leitura de documentação e blog: corpo de 16px, título de 30px, a paleta de Application sobre papel) e consulte `appearance.theme()`. A troca vale para as regiões que compartilham a mesma aparência e mantém o esquema, a densidade declarada, o movimento e o estado dos controles. Se o tema não estiver no pacote, a chamada retorna um erro e preserva o tema anterior.
 
 Execute `reddb_design_system_gpui::run` para carregar o tema, as fontes, as marcas e os recursos estáticos (`reddb_design_system_gpui::Assets`) antes de abrir a primeira janela. Se a aplicação tiver ícones SVG próprios, registre-os compondo `Assets::with_custom(MeusIcones)` em `gpui::application().with_assets(...)`.
 
@@ -48,20 +48,24 @@ Para usar uma configuração própria de aplicação GPUI, chame `Appearance::in
 
 - O Kit Base fornece controles, tipografia e papéis semânticos. Componentes locais recebem `&Appearance`.
 - `base::Checkbox`, `base::Switch` e `base::RadioGroup` recebem a aparência, o estado atual e as ações da aplicação. A crate aplica os tokens, o foco e os estados visuais. O [exemplo Base de preferências](examples/choice_controls.rs) mostra o uso com um checkbox misto, um switch e opções de rádio com descrição e desabilitação.
-- `base::Select` e `base::Combobox` oferecem escolha única com opções desabilitáveis. Os dois filtram por rótulo e aliases de `.keywords(...)` ao digitar. O menu pode ficar mais largo que o campo para exibir caminhos longos e cabe na largura da janela. A busca ignora acentos e aceita um erro por termo de quatro ou mais caracteres. Use `base::CollectionQuery::score` para aplicar a mesma regra a listas de comandos locais. Mantenha o controle no estado da view e use `selection()` para ler ou atualizar o valor e receber confirmações. O [exemplo de seleção](examples/selection_controls.rs) consome os dois componentes.
+- `base::Select` e `base::Combobox` oferecem escolha única com opções desabilitáveis. Os dois filtram por rótulo e aliases de `.keywords(...)` ao digitar; `search_placeholder` e `empty_text` mudam os textos da busca. O menu pode ficar mais largo que o campo para exibir caminhos longos e cabe na largura da janela. A lista abre no tamanho do campo: cada linha tem a altura, o recuo e o texto dele. A busca ignora acentos e aceita um erro por termo de quatro ou mais caracteres. Use `base::CollectionQuery::score` para aplicar a mesma regra a listas de comandos locais. Mantenha o controle no estado da view e use `selection()` para ler ou atualizar o valor e receber confirmações. O [exemplo de seleção](examples/selection_controls.rs) consome os dois componentes.
 - `base::SearchSelect` permite selecionar vários valores. Use `new` para buscar localmente ou `remote` para fornecer as opções iniciais e uma função que devolve `Task<Result<Vec<SelectOption>, SharedString>>` por consulta. O app controla o transporte e a ordem dos resultados. Use `in_field` para renderizar, `values` para ler os IDs e `on_change` para reagir a cada escolha ou remoção.
-- `base::Progress` e `base::RadialProgress` recebem um rótulo acessível e uma porcentagem de 0 a 100. Passe `None` quando o total ainda for desconhecido. Use `Tone` para indicar o significado do progresso. `base::Divider` separa conteúdo na horizontal ou na vertical. O [exemplo de progresso](examples/progress_controls.rs) mostra os três componentes.
+- `base::InlineEdit` mostra um valor salvo e o edita no lugar. Ele guarda o rascunho: Enter salva (Ctrl+Enter em várias linhas), Escape desiste, e `on_change` recebe o novo valor, que a aplicação devolve no quadro seguinte. `control` escolhe entre `Input`, `Textarea` e `Select` com `options`; `validate`, `required` e `maxlength` limitam o que pode ser salvo; `on_confirm` devolve uma `Task` que salva antes, e um `Err` mantém o rascunho aberto com o motivo; `save_on_blur` salva ao sair do campo. Uma aplicação com rascunho próprio, como um `Form` que salva vários valores juntos, passa o seu `editor` e responde a `on_edit`, `on_save`, `on_cancel` e `on_clear`.
+- `base::Progress` e `base::RadialProgress` recebem um rótulo acessível e um valor de 0 a 100, ou na escala dada em `range(min, max)`, com o texto de `format_value`. Passe `None` quando o total ainda for desconhecido. `segments` e `segment_columns` dividem a barra em partes que acendem na ordem, também em `base::Meter`. Use `Tone` para indicar o significado do progresso. `base::Divider` separa conteúdo na horizontal ou na vertical; `size`, de `Xs` a `Xl`, muda o texto do rótulo e o espaço em volta da linha. O [exemplo de progresso](examples/progress_controls.rs) mostra os três componentes.
 - `base::ToggleButton` e `base::ToggleGroup` aplicam o estado pressionado do RedDB. O grupo mantém uma escolha ativa e percorre as opções habilitadas por teclado. `base::Slider` usa `SliderState` e `SliderEvent` para valores únicos ou intervalos. Forneça `start_label` para nomear a extremidade inicial de um intervalo. Veja o [exemplo dos controles de ajuste](examples/adjustment_controls.rs).
+- `base::VoiceInput` é o botão de microfone: `recording` vem da aplicação, `on_recording_change` pede a mudança e `value` é o nível de 0 a 1. Aceita os oito tamanhos de controle e, sem `size`, segue o grupo. `base::AudioMeter` mostra o nível em segmentos ou, com `AudioMeterMode::Waveform` e `samples`, a forma de onda; `size` vai de `Xs` a `Xl` e `compact` cabe dentro de um controle. `base::RadialContent` preenche o centro de um anel com `avatar`, `title`, `value` e `description`, no mesmo `size`.
+- `base::AppearanceSwitch` põe um eixo da aparência (`AppearanceAxis`) em um `Field` com `Select`. A aplicação oferece as opções, aplica a escolha em `on_change` e a guarda. Sem `value`, os eixos `ColorScheme` e `Density` começam na aparência em volta. Veja o [exemplo dos controles de ajuste](examples/adjustment_controls.rs).
 - `base::Tabs` associa cada aba a um painel da aplicação, com seleção controlada. As setas movem o foco, e Enter ou Espaço ativa a aba. `base::Accordion` expande uma ou várias seções e percorre os cabeçalhos habilitados pelo teclado. `base::Pagination` fornece navegação local, janela de páginas e rótulos personalizáveis. Veja o [exemplo de navegação](examples/navigation_controls.rs).
-- `base::Popover` ancora um painel nomeado ao botão RedDB, com posicionamento que se ajusta ao espaço disponível, fechamento por Escape e restauração de foco. `base::Tooltip` mostra uma descrição complementar ao passar o ponteiro ou navegar pelo teclado. Veja o [exemplo dos overlays](examples/overlay_controls.rs).
-- `base::Calendar` escolhe uma data civil, e `base::RangeCalendar` escolhe um período que pode cruzar meses. `base::DatePicker` usa o Popover do Base, exibe a data escolhida e a entrega à aplicação como `base::Date`. Configure rótulos, primeiro dia da semana e limites em `CalendarOptions`. Veja o [exemplo de datas](examples/calendar_controls.rs).
-- `base::Avatar` exibe uma imagem nomeada com texto de reserva. `base::Skeleton` fornece três formas de carregamento e respeita a preferência de movimento do sistema. `base::ScrollArea` oferece uma área nomeada, com rolagem por teclado nos eixos escolhidos. Veja o [exemplo de conteúdo](examples/content_controls.rs).
+- `base::Popover` ancora um painel nomeado ao botão RedDB, com posicionamento que se ajusta ao espaço disponível, fechamento por Escape e restauração de foco. `base::Tooltip` mostra uma descrição complementar ao passar o ponteiro ou navegar pelo teclado. `Popover::content_size`, `LinkPreview::size` e `Tooltip::size` vão de `Xs` a `Xl`, com os recuos relativos à Density. Veja o [exemplo dos overlays](examples/overlay_controls.rs).
+- `base::Calendar` escolhe uma data civil, e `base::RangeCalendar` escolhe um período que pode cruzar meses. `base::DatePicker` junta um `DateField`, onde a data pode ser digitada, a um botão que abre o calendário no Popover do Base; os dois mudam o mesmo valor, e `on_change` recebe `Option<base::Date>` (`None` quando o campo é limpo). Configure rótulos, primeiro dia da semana, limites, datas indisponíveis e meses visíveis em `CalendarOptions`. `size` vai de `Xs` a `Xl` no calendário, relativo à Density, e o seletor abre um calendário do seu próprio tamanho. Veja o [exemplo de datas](examples/calendar_controls.rs).
+- `base::Avatar` exibe uma imagem nomeada com texto de reserva. `base::Skeleton` desenha as mesmas silhuetas da web (tabela, lista, gráficos, página de detalhe) para a largura que recebe, sem esticar as marcas; `size`, de `Xs` a `Xl`, reserva as linhas do componente que está carregando nesse tamanho; `fill()` repete as linhas até o fim do painel. Respeita a preferência de movimento do sistema. `base::ScrollArea` oferece uma área nomeada, com rolagem por teclado nos eixos escolhidos. Veja o [exemplo de conteúdo](examples/content_controls.rs).
+- `app::Diff` mostra linhas que o aplicativo já comparou (`DiffRow::same`, `changed`, `added` e `removed`), em uma ordem de leitura ou em dois painéis com divisor (`DiffMode::SideBySide`). `data::RecordDiff` compara dois valores campo a campo, ou dois textos linha a linha (`RecordDiffMode::Lines`), e conta o que mudou. Os dois têm `size`, de `Xs` a `Xl`, e uma linha que se junta à comparação entra uma vez.
 - `base::Kbd` formata um atalho GPUI conforme a plataforma. `base::LoadingIndicator` expõe um status de carregamento acessível, inclusive quando só o spinner está visível. O [exemplo de conteúdo](examples/content_controls.rs) demonstra os dois componentes.
 - `base::Disclosure` apresenta uma região expansível com botão acessível. `base::EmptyState` dá nome ao estado vazio e recebe texto, ícone, dica e ações da aplicação. Veja o [exemplo de resultados](examples/disclosure_controls.rs).
 - `base::NumberField` edita números com limites, incremento e rótulos acessíveis. `base::Meter` apresenta uma medição com faixa, unidade e tom semântico. Veja o [exemplo de limites](examples/measurement_controls.rs).
 - `base::Link` recebe a estratégia de navegação do aplicativo e já chega com texto sublinhado, foco e ativação por Enter. `base::LinkPreview` acrescenta uma prévia complementar por hover no desktop. Veja o [exemplo de links](examples/link_controls.rs).
-- `base::Dialog` abre uma superfície modal com título acessível, foco contido e espaço para ações. `base::Drawer` usa o mesmo contrato em uma borda da janela. Use `gpui::open_window` para instanciar a raiz nativa com navegação por Tab. Veja o [exemplo de modais](examples/modal_controls.rs).
-- `base::Navbar` reúne a Logo horizontal opcional, Links e ações na barra de desktop. Use `.logo(true)` para a Marca estática ou `.logo_link(...)` para uma rota de início. Veja o [exemplo de Navbar](examples/navbar_controls.rs).
+- `base::Dialog` abre uma superfície modal com título acessível, foco contido e espaço para ações. `base::Drawer` usa o mesmo contrato em uma borda da janela. `size` aceita `DialogSize` ou `FieldSize`, de `Xs` a `Xl`: no Drawer lateral é o quanto ele avança na janela, e no AlertDialog a medida é mais estreita a partir de `Medium`. Use `gpui::open_window` para instanciar a raiz nativa com navegação por Tab. Veja o [exemplo de modais](examples/modal_controls.rs).
+- `base::Navbar` reúne a Logo horizontal opcional, Links e ações na barra de desktop. Use `.logo(true)` para a Marca estática ou `.logo_link(...)` para uma rota de início. `size` vai de `Xs` a `Xl`, relativo à Density: os botões de janela e o do menu o acompanham, e as ações também quando montadas com a Appearance de `.controls()`. Marque o destino atual com `Link::current(true)`: a linha sob ele desliza até o próximo. `.align(NavbarAlign::Center)` centraliza os destinos. A barra fica inteira em qualquer largura; com `.collapse(NavbarCollapse::Responsive)` ela dobra os destinos e as ações atrás de um botão abaixo de 768px da própria largura. Veja o [exemplo de Navbar](examples/navbar_controls.rs).
 - `base::Alert` exibe mensagens com os cinco tons semânticos do RedDB. Use `.title(...)` para acrescentar um título. O tom `Danger` usa o papel acessível de alerta. Os demais usam o de status. `base::Badge` usa a mesma paleta em três variantes, `Tinted`, `Filled` e `Outline`. Veja o [exemplo de feedback](examples/feedback_controls.rs).
 - `base::Breadcrumbs` agrupa os itens intermediários em Mais quando falta espaço. Use `BreadcrumbOverflow::Wrap` para manter todos visíveis em várias linhas. `base::Steps` mostra etapas concluídas, atuais e futuras com rótulos localizáveis. As duas trilhas recebem rotas ou texto estático, e a etapa ou página atual mantém seu ID sem abrir um destino. Veja o [exemplo de trilhas](examples/trail_controls.rs).
 - `base::Field` reúne o rótulo, a ajuda e o erro de um controle. Use `.text_input(&state, cx)`, `NumberField::in_field(field, &state)` ou `selection().in_field(field)` em Select e Combobox. A aplicação decide quando mostrar e remover o erro. O rótulo foca o editor, e o nome acessível do controle inclui os avisos para quem chega por Tab. A mensagem de erro também aparece como alerta. O [exemplo de filtros](examples/filter_fields.rs) mostra dois campos, validação e uma ação em uma janela redimensionável.
@@ -118,21 +122,35 @@ execute `cargo run --example dashboard`.
 
 - `TimeSeries` desenha linhas ou áreas para séries nomeadas em eixos comuns. Passe
   os timestamps Unix em milissegundos e atribua um `SeriesRole` para manter as
-  cores quando a ordem das séries mudar. Com `.interactive(true)`, as setas,
-  Home e End percorrem os pontos e a legenda mostra a data e as leituras.
-  A opção `.on_select(...)` já ativa essa navegação. Ao reduzir a série
-  a um ponto, mantenha `.interactive(true)` e omita a ação para que a pessoa
-  possa consultar o dia escolhido sem reaplicar o filtro.
+  cores quando a ordem das séries mudar. A consulta já vem ativa: o ponteiro, as
+  setas, Home e End percorrem os pontos, e a dica ao lado do ponto mostra a data e
+  as leituras. `.interactive(false)` desliga a consulta. `.format(...)` escreve os
+  valores do eixo e da dica. `.readout(ChartReadout::Inline)` devolve a linha de
+  leituras abaixo do gráfico, e `Overlay` as põe em um canto, no lugar da dica.
 - `BarChart` compara categorias com barras verticais e linha de base em zero.
   Valores negativos ficam abaixo de zero. As categorias permanecem identificadas
   mesmo quando todas as medições estão ausentes. `ChartSize` usa três, seis ou dez
   linhas da densidade. `height` sobrescreve essa altura em pixels lógicos.
+  Uma única série sem nome não mostra legenda; `.legend(true)` a traz de volta.
+  `.data_table(false)` retira a tabela atrás do botão do canto, quando uma lista ao
+  lado já traz os valores. `PieChart`, `DonutChart` e `MetricChart` têm o mesmo método.
+- Nos gráficos, ampliar e explorar os dados são ícones pequenos. Eles aparecem com
+  o ponteiro ou o foco do teclado no gráfico e ficam sempre visíveis no toque.
 - `Sparkline` desenha uma tendência compacta em linha, área ou barras. A
   largura acompanha o espaço disponível. `None` e valores não finitos
   representam amostras ausentes nos três gráficos.
 - `KpiCard` recebe o valor formatado pela aplicação, um delta opcional com
   texto de comparação e uma `Sparkline`. `KpiPolarity::LowerIsBetter`
   indica, por exemplo, que uma queda na latência é uma melhora.
+  `compact(true)` entrega o cartão ao valor e à tendência: o rótulo em uma
+  linha, o delta ao lado do valor e `description` no canto superior direito,
+  em duas linhas quando tem ` · `. A `Sparkline` ocupa três linhas de
+  controle, salvo se definir `size` ou `height`. Abaixo de 20rem, a descrição
+  de um cartão com tendência fica só para leitores de tela.
+  `tone` aceita os `Tone` comuns e `KpiCardTone::Primary` ou `Secondary`, que
+  dizem quanto o indicador importa. A cor fica no cartão, na borda e no
+  gráfico, nunca no valor. `variant(KpiCardVariant::Filled)` preenche o cartão;
+  use em um só por tela.
 
 ```rust
 use reddb_design_system_gpui::data::{KpiCard, KpiPolarity, Sparkline};
@@ -161,12 +179,48 @@ O método `Appearance::with_density_typography()` está depreciado: permanece
 disponível por compatibilidade, conserva a tipografia do Theme e pode ser
 removido das chamadas sem outra alteração.
 
-Por padrão, `Sparkline` usa a altura de um controle. Em Tiny, `TimeSeries`
+Por padrão, `Sparkline` usa a altura de um controle e meio. Em Tiny, `TimeSeries`
 coloca título e legenda na mesma linha quando couberem.
 `TimeSeries` e `BarChart` podem usar `.fill_height()` em um painel com
 altura delimitada. O gráfico ocupa o espaço disponível e usa a altura de
 `size` ou `height` como mínimo para a área de plotagem. O demo permite
 comparar as curvas e as quatro densidades na mesma janela.
+
+`VizFrame` tem cinco tamanhos, de `VizFrameSize::Xs` a `Xl`: eles mudam as margens,
+os espaços e o título, e o gráfico de dentro mantém o próprio `size`. No cabeçalho,
+`.show_scale_toggle(true)` mostra as escalas Lin, Log e %, `.linked(&store)` usa a
+escala do grupo, `.exportable(true)` salva as linhas de `table_rows` em CSV e
+`.on_stream_paused_change(...)` transforma o estado ao vivo em um botão. Com
+`.expandable(true)`, o painel abre sobre a janela inteira e o gráfico cresce até
+ocupar o espaço. Esc, o botão ou um clique fora devolvem o painel ao lugar.
+
+### O quadro do dashboard
+
+`DashboardGrid` põe os blocos em colunas. Diga quantas com `columns` e quanto cada
+bloco ocupa com `DashboardTile`:
+
+```rust
+DashboardGrid::new(&appearance, "saude")
+    .columns(DashboardColumns::Twelve)
+    .tile(DashboardTile::new(consultas).span(3))
+    .tile(DashboardTile::new(latencia).span(9).key("latencia"))
+    .tile(DashboardTile::new(regioes).span_all())
+```
+
+- A largura do próprio quadro decide, não a da janela: todas as colunas a partir de
+  1280px, metade a partir de 768px e uma abaixo disso.
+- Na metade das colunas, cada linha mantém as proporções. Quatro blocos de um quarto
+  viram duas linhas de dois. `medium_span` escolhe outra largura para esse caso.
+- Os blocos de uma linha ficam da altura do mais alto. Com `key`, um bloco desliza
+  para o novo lugar quando a lista muda.
+- `.fullscreen(true)` desenha o quadro sobre a janela inteira, para uma TV. A página
+  guarda o lugar dele. Passe `on_fullscreen_change` para que Escape peça a saída.
+  Um gráfico expandido dentro dele, os diálogos e os avisos continuam por cima.
+- `.dense(true)` aproxima os blocos e tira a margem própria dos gráficos.
+- `.palette(ChartColorPreset::Brand)` troca as cores dos `SeriesRole` só nos gráficos
+  do quadro. `Theme` usa as cores de estado e `Monochrome`, tons da tinta.
+
+Sem `columns`, os blocos continuam empilhados em uma coluna.
 
 ## Barra de título com botões de janela
 
@@ -176,6 +230,9 @@ e passe `WindowControls` à `Navbar`. A barra passa a arrastar a janela e o dupl
 clique maximiza ou restaura a janela. Os botões ficam colados na borda e o fechar
 fica vermelho no hover. Cada botão marca a sua área (`WindowControlArea::Min`,
 `Max`, `Close`) para o Windows tratar o clique como um botão de janela de verdade.
+Eles têm o tamanho da `Navbar`; fora dela, use `.size(...)`, de `Xs` a `Xl`. Traduza
+os nomes com `.label`, `.minimize_label`, `.maximize_label`, `.restore_label` e
+`.close_label`.
 
 ```rust
 use reddb_design_system_gpui::base::{Navbar, WindowControlAction, WindowControls, perform_window_action};
@@ -329,6 +386,103 @@ Uma lista de capacidade vazia desabilita todos os campos daquela operação. As
 colunas omitidas de `with_column_order` seguem a ordem da declaração. Os índices
 de edição continuam se referindo à linha e à coluna no modelo de origem.
 
+Para juntar as edições antes de salvar, use `.with_staged_edits(window, cx)`. A própria
+tabela abre o campo com Enter, F2 ou clique duplo. Enter ou sair do campo guarda o texto,
+e Escape descarta. O que foi guardado aparece na célula e espera em `changes()`; depois de
+salvar, passe `set_changes(vec![])`. `.with_editable_cells(|linha, coluna| ..)` limita as
+células.
+
+### Barra de ferramentas da DataTable
+
+Cada parte da barra é pedida à parte. Sem nenhuma, a barra não aparece.
+
+```rust
+let grid = grid
+    .with_search("Buscar clientes", window, cx)
+    .with_filter_fields(window, cx)
+    .with_facets(vec![
+        TableFacet::new("status", "Status").option("active", "Ativo").option("off", "Inativo"),
+    ])
+    .with_column_picker()
+    .with_table_actions(vec![TableActionItem::new("export", "Exportar")])
+    .with_toolbar_actions(|a| Button::new(a, "new", "Novo cliente"));
+```
+
+- `with_facets` conta as linhas de cada valor. Quando o servidor é que sabe o número, use
+  `counted_option`. Os valores escolhidos ficam em etiquetas abaixo da barra.
+- Depois de `handle_event`, `last_change()` diz o que a pessoa mudou: busca, filtros,
+  ordem, página, colunas, seleção, linhas abertas ou edições. Leia o valor novo na tabela.
+- `event.table_action()` diz qual ação da tabela foi escolhida.
+
+### Linhas com menu, painel e grupos
+
+```rust
+let grid = grid
+    .with_row_key("id")
+    .with_row_href(|row| Some(format!("/clientes/{row}").into()))
+    .on_open(|href, window, cx| navegar(href, window, cx))
+    .with_row_menu(|_| vec![TableActionItem::new("archive", "Arquivar")])
+    .with_expanded_row(|row, a| detalhes(row, a))
+    .with_group_by(Some(1))
+    .with_group_summary(|_, rows| format!("{} clientes", rows.len()))
+    .with_cell("status", |_, value, a| Badge::new(a, "status", value.clone()));
+```
+
+- O menu abre no botão do fim da linha ou com o botão direito. `event.row_action()` devolve
+  a linha de origem e a ação. `with_row_actions` põe controles próprios ao lado do botão, e
+  `actions_reveal(TableActionsReveal::Hover)` só os mostra na linha em uso.
+- A tecla E abre ou fecha o painel da linha ativa. A linha aberta é reconhecida pela chave,
+  por isso continua aberta quando os dados são trocados.
+- Os grupos valem para a página mostrada e seguem a ordem das linhas.
+- A altura da linha não muda com o que está nela. Use `ControlSize::Sm` nos controles
+  próprios, para que caibam.
+
+### Carregamento, erro e tabela vazia
+
+`set_state` recebe `CollectionState`:
+
+- na primeira carga, um esqueleto ocupa o lugar das linhas; `loading_rows` diz quantas;
+- numa falha sem linhas, a mensagem e o botão de `on_retry` ocupam o lugar delas;
+- numa falha com linhas já carregadas, elas ficam e o aviso aparece por cima.
+
+`with_empty` troca o texto da tabela vazia por conteúdo do aplicativo.
+
+### Ações em várias linhas
+
+`.with_selection()` põe uma caixa em cada linha e uma no cabeçalho, que marca a página.
+Com linhas marcadas, uma barra mostra quantas são e os botões de `.with_bulk_actions`:
+
+```rust
+let grid = grid
+    .with_row_key("id")
+    .with_selection()
+    .with_bulk_actions(vec![
+        TableActionItem::new("pause", "Pausar"),
+        TableActionItem::new("delete", "Excluir").danger(),
+    ]);
+
+// No evento da tabela:
+let action = event.bulk_action().map(str::to_owned);
+view.grid.handle_event(event, &view.appearance);
+if let Some(action) = action
+    && let Some(selection) = view.grid.begin_bulk()
+{
+    view.run(action, selection.keys, cx);
+}
+
+// Quando a ação terminar:
+view.grid.finish_bulk(vec![TableBulkFailure::new("db-7").reason("Em uso")]);
+```
+
+- `begin_bulk` devolve só as linhas que os filtros ainda mostram. As que um filtro
+  escondeu continuam marcadas, contadas à parte na barra e em `hidden_keys`.
+- `finish_bulk` desmarca o que deu certo. O que falhou continua marcado, com o motivo
+  na barra, pronto para outra tentativa. Passe um vetor vazio quando tudo der certo.
+- Com a página toda marcada, a barra oferece marcar todas as linhas que atendem ao
+  filtro. Com páginas do servidor, a oferta depende de `.with_select_all_matching()`;
+  quando `all_matching` vier verdadeiro, envie `query()` em vez das chaves.
+- Sem `with_row_key` a linha é o seu índice, então `replace_rows` desmarca tudo.
+
 ### Formulários, indicadores e ações de workspace
 
 O [exemplo de operações](examples/operations_dashboard.rs) reúne os Kits Base, App
@@ -337,7 +491,8 @@ e Data em uma janela Rust. Na crate vendorizada com o Kit Data, execute
 
 - **Base.** Coloque cada campo completo (rótulo, controle e eventual mensagem)
   como filho de `ControlGroup`. Campos adjacentes quebram linha na ordem de
-  leitura. Use `.vertical()` para empilhá-los. `DateRangePicker` aceita as mesmas
+  leitura. Use `.vertical()` para empilhá-los. `DateRangePicker` tem um campo
+  para o início, outro para o fim e um botão que abre o calendário. Aceita as mesmas
   opções de limites, datas indisponíveis e idioma do calendário. O primeiro
   clique reporta um intervalo parcial e o segundo completa o intervalo e fecha
   o popup. Para buscar por período apenas quando a escolha estiver completa,
@@ -349,9 +504,23 @@ e Data em uma janela Rust. Na crate vendorizada com o Kit Data, execute
   `BreakdownBar` recebe contribuições finitas não negativas e IDs únicos.
   `.selection()` permite selecionar pelo ID sem alterar a escala e `.format()`
   exibe unidades na legenda.
+- **Menus.** `DropdownMenu`, `app::ContextMenu` e `app::Menubar` são o mesmo menu:
+  linhas com ícone, atalho e marca, grupos com nome (`MenuEntry::group`) ou sem
+  (`MenuEntry::section`). As setas, Home, End e a primeira letra percorrem as linhas,
+  Escape fecha e o foco volta para onde estava. `DropdownMenu` aceita `side`, `align`,
+  `side_offset`, `collision_padding` e, no lugar do rótulo, `trigger` ou `trigger_icon`.
+  `open` e `on_open_change` deixam a aplicação controlar os dois primeiros.
+- **Toolbar.** `app::Toolbar::new(a, id, nome, itens)` desenha cada `ToolbarItem::new(id, nome)`
+  no tamanho da barra: com `icon` mostra só o ícone e o nome vira dica, com `show_label` mostra
+  os dois. `pressed` faz um botão que liga e desliga, `expanded` anuncia o que ele abre.
+  `overflow(ToolbarOverflow::Collapse)` mantém uma linha e leva o que não cabe para o menu
+  More (`more_label`); `labels(ToolbarLabels::Below)` põe os nomes embaixo dos ícones.
+  Para um controle da aplicação use `ToolbarItem::button` ou `ToolbarItem::icon_button`:
+  ele fica na barra. Tab para uma vez nela e as setas percorrem os itens.
 - **App.** Compartilhe uma lista de `base::MenuAction` entre `base::DropdownMenu`,
-  `app::ContextMenu` e `app::CommandPalette`. Ofereça o dropdown como entrada
-  de teclado para as ações de contexto. A paleta pesquisa rótulos e aliases com
+  `app::ContextMenu` e `app::CommandPalette`. `ContextMenu::new(a, id, nome, itens)`
+  recebe o alvo em `.child(…)` e abre no botão direito, na tecla de menu e em
+  Shift+F10. Se o alvo não recebe foco, ofereça as mesmas ações em um dropdown. A paleta pesquisa rótulos e aliases com
   `CollectionQuery`. Registre `bind_shortcuts` uma vez no contexto de teclado
   do workspace e trate `OpenCommandPalette` no ancestral dos controles. O
   exemplo mostra Ctrl+K, Ctrl+P, Escape e a restauração do foco.
@@ -396,6 +565,11 @@ zoom. A marca reaparece quando o instante volta para o intervalo.
 Crie uma entidade `VizSyncStore` por domínio de tempo e observe as mudanças
 na view que monta o painel. Passe a entidade a `VizSyncGroup::linked` e
 `TimeSeries::linked` e use um identificador diferente para cada série temporal.
+`Sparkline`, `MetricChart`, `HorizonChart`, `SmallMultiples`, `PercentileFan` e
+`StateTimeline` também têm `linked` e mostram o mesmo instante. Informe
+`timestamps` nos gráficos que só recebem valores: sem eles, o gráfico compartilha a
+posição da amostra. Em `SmallMultiples` e `FunnelChart`, escolher uma parte filtra o
+grupo pelo seu id.
 Os gráficos usam milissegundos Unix. O filtro de categoria fica na consulta
 da aplicação e pode ser alterado com `VizSyncAction::Category`. O método
 `VizSyncGroup::state` continua disponível para exibir um resumo sem ações.
@@ -426,11 +600,23 @@ antigo antes de gravar os novos dados.
 
 ## Settings and explorers
 
-Use app::SettingsOverview with keyed sections and app::SettingsSection for the disclosure, count and actions. Store closed keys in the owner and use SettingsOverview::toggle_sections for filtered views. Pass a persistent data::DataTable and per-column SummaryPriority values to data::SummaryTable::new. Call resize with measured content width before rendering. Use Always for identity, Medium for status and Wide for secondary details.
+Use app::SettingsOverview with keyed sections, app::SettingsSection for the disclosure, count and actions, and app::SettingsRow for each setting. Name the size once, on the overview, and build the rest with section_with, child_with and control_with: each hands over an Appearance that carries it. Give a row's field SettingsRow::control_label as its accessible name. Store closed keys in the owner and use SettingsOverview::toggle_sections for filtered views. Pass a persistent data::DataTable and per-column SummaryPriority values to data::SummaryTable::new. Call resize with measured content width before rendering. Use Always for identity, Medium for status and Wide for secondary details.
 
-Compose app::SidebarDock around app::FilterPanel and the workspace. Retain the last expanded width, focus handle and selected item in the view. Use FilterPanel::with_controls to build the search field and categories under the local caption role. FilterPanel::search accepts the host's InputState. Chain active_filters before navigation to hide the criteria with their panel. Use results for the fixed count and reset. Keep query, selection and URL updates in the owner. See [network_activity](examples/network_activity.rs).
+Put app::FilterPanel::new(a, id, title, groups) beside the results, with a FilterGroup of CategoryFilterOptions for each question. search_label adds the search, show_active the removable tags, clearable the reset at the foot and result_label the count beside it. It keeps the query and the checked values, or takes them with query and value and reports them with on_query_change and on_value_change; on_clear reports a reset as one change. resizable(true) makes it, or a SidebarPanel, a dock a person can widen and hide. Give a chosen date range as criteria, and its field with after_group or search, built with Appearance::filter_controls_at. See [network_activity](examples/network_activity.rs).
 
-PageHeading::action_with, Form::fields and Drawer::actions_with provide standard controls even under compact parents. TableCell factories receive small controls. DataTable uses body text for records and caption for headings. Pass the same parent Appearance to Toolbar and its commands. Use ButtonVariant for emphasis.  Use CategoryFilter::interactive with empty checked values for unrestricted groups and InspectorPanel for selected details. Use ToggleOption::icon with a readable label for view choices.
+Every explorer in data takes size(FieldSize), from Xs to Xl, relative to Density; TableExplorer takes TableExplorerSize, its table's. It steps the bars, the rows, the detail, the code and the cards or chart inside together. The controls in a bar stand one step below the explorer and share one height. Pass the plain Appearance and leave its control size alone. A new entry and a detail that turns to another entry come in once, and gauges and coordinates move to a new value without passing it.
+
+QueueView, ActivityTimeline and DocumentViewer take size(FieldSize) the same way, and XmlTree takes set_size. JsonTree and TreeView reach Xl, at the heading's size. A bar of an ActivityTimeline goes to its new times without passing them, and what takes a position in a QueueView comes in where it stands.
+
+A TreeView opens and closes a branch from a press on its row, and what the branch shows comes in. on_rename puts a field in the row's place, from F2 or the row's control, and on_reorder lets the person drag a node before, after or into another. Both report what the person asked for: change the nodes in the callback, which runs once the tree's own update is over. on_expanded_change and on_selected_change hear the person only, never set_expanded or set_selected. leading and trailing draw what stands beside a name, state and on_retry carry the request behind the nodes, and set_state changes it in place.
+
+CodeField takes the eight sizes of an Input, or its region's, and one line of it is as tall as an Input of the same size. TerminalSession takes size(FieldSize): draw the cells with the font, the line and the cell width its TerminalScreen carries, which step with it. app::ShortcutHelp takes the application's ShortcutGroup values, each with its ShortcutCommand entries, and shows them inside a Dialog, with a trigger of its own or the open value you give it.
+
+DeveloperPanel and DeveloperRequestInspector take size(FieldSize), and every control in them stands one step below it: give header_actions and request_actions that step, Sm at Md. An inspector inside a panel does not read the panel's size, so name it on both. The panel rises out of its bar when it opens while it is watched.
+
+IsometricBlock and ObjectStack take size(VisualizationSize), Md by default, as the scale of the drawing: a plate of 4 by 3 units is 2, 3, 5, 7 or 10 Md controls wide. They no longer fill their parent; give them a narrower one and they shrink to it.
+
+PageHeading::action_with, Form::fields and Drawer::actions_with provide standard controls even under compact parents. TableCell factories receive small controls. DataTable uses body text for records and caption for headings. Pass the same parent Appearance to Toolbar and its commands. Use ButtonVariant for emphasis.  Use CategoryFilter with empty checked values for unrestricted groups and InspectorPanel for selected details. Use ToggleOption::icon with a readable label for view choices.
 
 ## Barra expansível e preferências rápidas
 
@@ -438,7 +624,7 @@ Na crate sincronizada em formato source, execute `cargo run --example expandable
 
 Use `.radius(ToolbarRadius::Pill)` para abrir o botão circular em uma cápsula ou `.radius(ToolbarRadius::Square)` para manter todos os cantos retos. O padrão `ToolbarRadius::Theme` usa o raio do tema. Só as extremidades externas dos controles visíveis são arredondadas, inclusive ao inverter a direção ou manter ações visíveis.
 
-Use `ExpandableToolbar::new` com IDs estáveis e comandos `ToolbarAction`. Configure `visible_actions`, `group`, `tooltip`, `pressed` e `disabled`. O gatilho e o botão de fechar aceitam ícones e rótulos próprios. Para controlar a fixação pela aplicação, combine `pinned` e `on_pinned_change`. Em `ToolbarMode::Overlay`, a barra cobre o conteúdo ao lado. Em `ToolbarMode::Push`, reserve espaço para o vizinho encolher. Ancore a barra na borda correspondente e dimensione a área para a maior densidade. A direção automática do GPUI considera a janela. Em painéis estreitos, escolha explicitamente `ToolbarDirection::Left` ou `Right`.
+Use `ExpandableToolbar::new` com IDs estáveis e comandos `ToolbarAction`. Configure `visible_actions`, `group`, `tooltip`, `pressed` e `disabled`. O gatilho e o botão de fechar aceitam ícones e rótulos próprios. `size` aceita os oito tamanhos de controle e, sem ele, a barra segue o tamanho do grupo de onde veio a Appearance. `on_open_change` avisa quando os comandos aparecem ou somem. Para controlar a fixação pela aplicação, combine `pinned` e `on_pinned_change`. Em `ToolbarMode::Overlay`, a barra cobre o conteúdo ao lado. Em `ToolbarMode::Push`, reserve espaço para o vizinho encolher. Ancore a barra na borda correspondente e dimensione a área para a maior densidade. A direção automática do GPUI considera a janela. Em painéis estreitos, escolha explicitamente `ToolbarDirection::Left` ou `Right`.
 
 As preferências usam `Navbar::actions` e `Popover::trigger_icon` alinhado ao fim. Sistema acompanha a aparência da janela, Claro e Escuro forçam o esquema. `ToggleGroup::columns(2)` acomoda as quatro densidades. A seleção atualiza a região e mantém o painel aberto.
 
@@ -446,26 +632,77 @@ As preferências usam `Navbar::actions` e `Popover::trigger_icon` alinhado ao fi
 
 | Necessidade | API em Rust | Verificação |
 | --- | --- | --- |
-| Menu recolhível e redimensionável | `SidebarRail`, `SidebarDock`, `FilterPanel` e `CategoryFilter::interactive` | Mantenha a largura ao recolher e use o rodapé para limpar filtros. |
+| Menu recolhível e redimensionável | `SidebarLayout::menu` e `SidebarMenu` | O painel guarda a largura ao recolher. Use `clearable(true)` para limpar os filtros no rodapé. |
 | Filtros e tabelas | `DataTable::set_facet_filter`, `clear_facets` e `SummaryTable` | Uma lista vazia inclui todos. As linhas simples medem 28 px em Tiny, 32 em Compact, 40 em Comfortable e 48 em Spacious. |
 | Gráficos e inspetor | `DashboardFilters`, `VizSyncStore` e `InspectorPanel` | Compartilhe a janela de tempo e a seleção. Veja [séries vinculadas](examples/linked_series.rs). |
 | Configurações e formulários | `SettingsOverview`, `SettingsSection`, `FormEditMode`, `InlineEdit` e `ToggleOption::icon` | Mantenha os valores salvos até Editar e agrupe as ações por seção. |
 
 O exemplo de barra usa uma aplicação local. Os componentes de painel e dados acima exigem os Kits App e Data na sincronização.
 
-`SidebarLayout` monta a moldura da aplicação: `header` no topo, `rail`, o menu em `sidebar`, uma coluna com a linha de título (`page_title` e `tools`), o conteúdo e o `bottom_panel`, e o `secondary_panel` na borda oposta ao trilho. A linha de título fica na mesma linha do primeiro bloco do trilho. Com `header`, o título e as ferramentas entram na linha do header. Os dois painéis aparecem com `secondary_panel_open(true)` e `bottom_panel_open(true)`; o estado é da aplicação. Os rótulos acessíveis vêm de `sidebar_label`, `secondary_panel_label` e `bottom_panel_label`.
+### Menu de uma área
+
+Use `SidebarLayout::menu` com `navigation` e `current_id`. O layout monta o trilho,
+a alça de largura e o botão flutuante. A busca fica no topo, os links rolam com
+os filtros e a barra de comandos fica no rodapé. Abaixo de 768 px, a barra
+inferior abre o mesmo menu em uma gaveta.
+
+```rust
+use reddb_design_system_gpui::app::{
+    CategoryFilterOption, FilterGroup, PrimaryNavigationItem, SidebarLayout,
+    SidebarMenu, SidebarNavigationItem, ToolbarItem,
+};
+
+let menu = SidebarMenu::new()
+    .subtitle("Production workspace")
+    .links([
+        SidebarNavigationItem::new("all", "All databases"),
+        SidebarNavigationItem::new("backups", "Backups"),
+    ])
+    .current_id("all")
+    .search("Find databases")
+    .filters([FilterGroup::new("env", "Environment", [
+        CategoryFilterOption::new("prod", "Production").count(7),
+        CategoryFilterOption::new("stage", "Staging").count(4),
+    ])])
+    .clearable(true)
+    .footer_actions([ToolbarItem::new("refresh", "Refresh")])
+    .footer_status("11 databases");
+
+SidebarLayout::new(a, "workspace")
+    .navigation([PrimaryNavigationItem::new("databases", "Databases").href("/databases")])
+    .current_id("databases")
+    .menu(menu)
+    .child(table)
+```
+
+Conecte `on_select`, `on_query_change` e `on_value_change` aos dados da tela.
+Para controlar os valores, forneça `current_id`, `query` e `value` ao menu em cada
+renderização. O `current_id` do layout identifica a área do trilho. O do menu
+seleciona o link dentro dela. Use `footer_actions` e `footer_status` no menu.
+
+O painel começa com 272 px e aceita de 208 a 400 px. Ajuste `panel_sizing` para
+mudar esses limites. Para persistir a largura, combine `panel_width` e
+`on_panel_width_change`. A alça aceita as setas, Home, End e Enter para restaurar
+a largura inicial. Use `resizable(false)` para manter o painel fixo.
+
+Para conteúdo personalizado, substitua `menu` por `sidebar_with` e use
+`menu_footer_items` para os comandos fixos. Com um trilho próprio em `rail`,
+ative `resizable(true)` para obter os dois controles independentes. Use `rail_id`
+e `panel_id` para nomear as regiões. Combine `rail_open` e `on_rail_open_change`
+para controlar o trilho. O layout continua aceitando `header`, `page_title`,
+`tools`, `secondary_panel` e `bottom_panel`.
 
 ## Device filtering and monitoring
 
 With the Application and Data kits in a development delivery, run `cargo run --example network_activity`. Use `cargo test --features test-support --example network_activity` to exercise real GPUI controls in a headless window. The production code bundle excludes examples.
 
-Use `SidebarNavigation::section`, `FilterPanel::navigation` with `FilterPlacement::Below` or `Replace`, and `CategoryFilter::grouped(true)`. The owner controls visibility and selected values. Start `FilterPlacement::Below` open, so the filters of a table sit right under the links of its area, and name them with `filter_label`. `SidebarRail` shows icons alone with the name in a tooltip. Add `.show_labels(true)` to draw the names, pass a mark and the foot of the rail to `render_between`: notices, settings and the account are `SidebarRailItem`s too, drawn as the same tile below a divider, with `SidebarRailItem::initials` for a person. Let `SidebarRail::choose` fold the menu of the open area. For a bar at the foot of the menu, pass `FilterPanel::commands` (hide, show and clear) plus your own `ToolbarItem::icon`s to `FilterPanel::tools`, use `header_tools` beside the title, and `links` instead of `navigation` to leave the toggle out of the title. Call `DataTable::set_facet_filter` with an empty vector to remove one restriction. Keep the selected row in the visible result before composing `InspectorPanel`.
+Give a `FilterPanel` the links of its area with `navigation`: the filters sit under them, there from the start, or with `FilterPlacement::Replace` take their place when asked. Name them with `filter_label`, and hold their visibility in the owner with `open` and `on_open_change` if it matters elsewhere. `size` steps the whole panel. `SidebarRail` shows icons alone with the name in a tooltip. Add `.show_labels(true)` to draw the names, a mark with `top`, and the foot of the rail with `footer_items`: notices, settings and the account are `SidebarRailItem`s too, drawn as the same tile below a divider, with `fallback` for a person's initials. An item without an `icon` shows them. Give the current area's id to `current_id`, and its surface travels to the next one. Let `SidebarRail::choose` fold the menu of the open area. The bar at the foot of the menu starts with the panel's own commands (hide, show and clear) and goes on with your `footer_items`; `header_items` stand beside the title, and `trigger` moves the toggle there. Call `DataTable::set_facet_filter` with an empty vector to remove one restriction. Keep the selected row in the visible result before composing `InspectorPanel`.
 
 `ListingSchema::read_query` and `write_query` operate on the query portion of a URL. Keep the path and fragment in the host. `Listing` uses the same JSON fields as the web codec. Normalize a deserialized listing against the schema before applying it.
 
 The monitor header keeps a single row and pins the title. Use `MonitorOptions::title_icon`, `count_icon` and `TimeSeriesDataset::icon` with bundled `IconName` values. `LegendOverflow::Scroll` lets the legend scroll. `LegendOverflow::Truncate` shortens individual entries. Hover a measurement for its full label and inspect all values through the shared cursor.
 
-Configure `TimeSeries::monitor(MonitorOptions { ..Default::default() })` with `MonitorView::Sparkline`, `Inspector` or `Activity`. Provide counts as a map keyed by epoch milliseconds. `CountPlacement` supports Overlay, Separate, Only and Off. Each `TimeSeriesDataset` accepts `shape(ChartCurve::Step)`, Linear or Smooth, and `dashed(true)`. Give each device its own stable chart id. Use `show_pause`, `show_time` and `show_age` as needed. With an explicit replay clock, advance `now` even while the view is paused. Otherwise the native clock refreshes elapsed seconds.
+Configure `TimeSeries::monitor(MonitorOptions { ..Default::default() })` with `MonitorView::Sparkline`, `Inspector` or `Activity`. They start at `sm`, `md` and `lg`: pass `size(TimeSeriesSize::Xs)` to `Xl` for another height. Provide counts as a map keyed by epoch milliseconds. `CountPlacement` supports Overlay, Separate, Only and Off. Each `TimeSeriesDataset` accepts `shape(ChartCurve::Step)`, Linear or Smooth, and `dashed(true)`. Give each device its own stable chart id. Use `show_pause`, `show_time` and `show_age` as needed. With an explicit replay clock, advance `now` even while the view is paused. Otherwise the native clock refreshes elapsed seconds.
 
 ## Texto de documentação
 

@@ -24,14 +24,16 @@ pub struct IllustrationAsset {
     pub(crate) svg: &'static str,
 }
 
-/// The artwork's width, as the web's `size`: `Sm`, `Md` and `Lg` are five, eight
-/// and twelve `md` control heights, so they follow Density; `Full` fills its parent.
+/// The artwork's width, as the web's `size`: from `Xs` to `Xl` it is three, five, eight,
+/// twelve and sixteen `md` control heights, so it follows Density; `Full` fills its parent.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum StateIllustrationSize {
+    Xs,
     Sm,
     #[default]
     Md,
     Lg,
+    Xl,
     Full,
 }
 
@@ -129,7 +131,7 @@ impl StateIllustration {
         Self { appearance: appearance.clone(), art, size: StateIllustrationSize::default(), accent: None, decorative: true, label: None }
     }
 
-    /// The artwork's width: `Sm`, `Md` (the default), `Lg` or `Full`, as the web's `size`.
+    /// The artwork's width: `Xs` to `Xl` (`Md` by default) or `Full`, as the web's `size`.
     pub fn size(mut self, size: StateIllustrationSize) -> Self {
         self.size = size;
         self
@@ -162,9 +164,11 @@ impl RenderOnce for StateIllustration {
         let a = &self.appearance;
         let control = a.spatial().control_height_md();
         let width: Option<Pixels> = match self.size {
+            StateIllustrationSize::Xs => Some(control * 3.),
             StateIllustrationSize::Sm => Some(control * 5.),
             StateIllustrationSize::Md => Some(control * 8.),
             StateIllustrationSize::Lg => Some(control * 12.),
+            StateIllustrationSize::Xl => Some(control * 16.),
             StateIllustrationSize::Full => None,
         };
         // A full-width artwork rasterises at twice the viewBox: it is drawn at

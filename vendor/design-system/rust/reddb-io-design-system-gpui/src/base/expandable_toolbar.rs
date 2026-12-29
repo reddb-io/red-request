@@ -1,5 +1,5 @@
-use super::{IconButton, roving::RovingFocus};
-use crate::Appearance;
+use super::{IconButton, motion, roving::RovingFocus};
+use crate::{Appearance, ControlSize};
 use gpui_kit::{
     App, Axis, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -109,6 +109,8 @@ struct ToolbarState {
     dismissed: bool,
     pinned: bool,
     left: bool,
+    /// Whether the application was last told the commands are shown.
+    reported: bool,
 }
 
 impl ToolbarState {
@@ -135,12 +137,14 @@ pub struct ExpandableToolbar {
     id: ElementId,
     label: SharedString,
     actions: Vec<ToolbarAction>,
+    size: Option<ControlSize>,
     direction: ToolbarDirection,
     mode: ToolbarMode,
     radius: ToolbarRadius,
     visible_actions: usize,
     pinned: Option<bool>,
     changed: Option<PinChange>,
+    opened: Option<PinChange>,
     trigger_icon: Icon,
     close_icon: Icon,
     pin_label: SharedString,
@@ -159,17 +163,25 @@ impl ExpandableToolbar {
             id: id.into(),
             label: label.into(),
             actions,
+            size: None,
             direction: ToolbarDirection::Auto,
             mode: ToolbarMode::Overlay,
             radius: ToolbarRadius::Theme,
             visible_actions: 0,
             pinned: None,
             changed: None,
+            opened: None,
             trigger_icon: Icon::default().path("reddb/icons/plus.svg"),
             close_icon: Icon::default().path("reddb/icons/x.svg"),
             pin_label: "Pin toolbar".into(),
             collapse_label: "Collapse toolbar".into(),
         }
+    }
+    /// The size of every command, relative to Density, never under the target floor. Defaults to
+    /// the control size of the region or group the Appearance came from.
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = Some(size);
+        self
     }
     pub fn direction(mut self, direction: ToolbarDirection) -> Self {
         self.direction = direction;
@@ -215,12 +227,21 @@ impl ExpandableToolbar {
         self.changed = Some(Rc::new(changed));
         self
     }
+    /// Reports the revealed commands shown or hidden, by the pointer, the keyboard or the pin.
+    pub fn on_open_change(
+        mut self,
+        changed: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.opened = Some(Rc::new(changed));
+        self
+    }
 }
 
 impl RenderOnce for ExpandableToolbar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance.for_app(cx);
-        let extent = a.control_height(None).max(a.spatial().target_min());
+        let step = self.size.unwrap_or(a.control_size());
+        let extent = a.control_height(Some(step)).max(a.spatial().target_min());
         let state = window.use_keyed_state((self.id.clone(), "toolbar"), cx, |_, _| {
             ToolbarState::default()
         });
@@ -259,7 +280,21 @@ impl RenderOnce for ExpandableToolbar {
             && state
                 .read(cx)
                 .visible(pinned, focused && window.last_input_was_keyboard());
-        let progress = super::motion::transition_progress(
+        if state.read(cx).reported != open {
+            state.update(cx, |s, _| s.reported = open);
+            if let Some(opened) = self.opened.clone() {
+                window.defer(cx, move |window, cx| opened(open, window, cx));
+            }
+        }
+        // The trigger's glyph as it is pinned or let go comes in, as the web's.
+        let turned = motion::text_arrival(
+            (self.id.clone(), "trigger-glyph").into(),
+            if pinned { "pinned" } else { "free" },
+            a,
+            window,
+            cx,
+        );
+        let progress = motion::transition_progress(
             self.id.clone(),
             open,
             a.motion_spec().slide_duration_ms,
@@ -336,10 +371,12 @@ impl RenderOnce for ExpandableToolbar {
                     self.trigger_icon
                 },
             )
+            .size(step)
+            .glyph_arrival(turned)
             .joined(corners(count))
             .selected(pinned)
             .expanded(open)
-            .managed_focus(&trigger, true)
+            .managed_focus(&trigger, focus.target(None).is_none_or(|(_, stop)| stop))
             .on_click(move |_, window, cx| toggle(!pinned, window, cx)),
         );
         let mut previous = None;
@@ -366,6 +403,7 @@ impl RenderOnce for ExpandableToolbar {
                 action.label,
                 action.icon,
             )
+            .size(step)
             .joined(corners(index + usize::from(index >= count)))
             .disabled(action.disabled || (index >= count && !open))
             .selected(action.pressed)
@@ -373,8 +411,8 @@ impl RenderOnce for ExpandableToolbar {
             if let Some(tip) = action.tooltip {
                 button = button.tooltip(tip);
             }
-            if let Some((handle, _)) = tab {
-                button = button.managed_focus(handle, true);
+            if let Some((handle, stop)) = tab {
+                button = button.managed_focus(handle, stop);
             }
             row = row.child(button);
         }

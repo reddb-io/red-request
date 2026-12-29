@@ -81,7 +81,9 @@ impl Render for Dashboard {
         options.labels = reddb_design_system_gpui::base::CalendarLabels::portuguese();
         let period = DateRangePicker::new(a, "period", "Período")
             .value(self.range)
-            .placeholder("Selecionar datas")
+            .start_label("De")
+            .end_label("Até")
+            .trigger_label("Escolher período")
             .options(options)
             .on_change(cx.listener(|v, range, _, cx| {
                 v.range = *range;
@@ -170,21 +172,21 @@ impl Render for Dashboard {
             .child(controls)
             .child(strip)
             .child(breakdown)
-            .child(ContextMenu::new(
-                "distribution-actions",
-                Histogram::new(
-                    a,
-                    "distribution",
-                    "Latência das consultas (ms)",
-                    [
-                        4., 8., 10., 11., 12., 13., 14., 15., 16., 18., 19., 22., 23., 25., 29.,
-                        32., 38., 42.,
-                    ],
-                )
-                .bins(8)
-                .size(ChartSize::Small),
-                actions,
-            ))
+            .child(
+                ContextMenu::new(a, "distribution-actions", "Latência das consultas", actions).child(
+                    Histogram::new(
+                        a,
+                        "distribution",
+                        "Latência das consultas (ms)",
+                        [
+                            4., 8., 10., 11., 12., 13., 14., 15., 16., 18., 19., 22., 23., 25., 29.,
+                            32., 38., 42.,
+                        ],
+                    )
+                    .bins(8)
+                    .size(ChartSize::Small),
+                ),
+            )
             .child(palette)
     }
 }
@@ -226,7 +228,7 @@ mod tests {
                     WindowOptions {
                         window_bounds: Some(WindowBounds::centered(
                             None,
-                            size(px(width), px(680.)),
+                            size(px(width), px(800.)),
                             cx,
                         )),
                         show: false,

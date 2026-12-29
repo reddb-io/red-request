@@ -17,7 +17,11 @@ The preview has its own RedDB file. In the existing version of Red Request, expo
 
 ## RedDB Cloud
 
-Choose **Sign in**, complete authorization in your browser, and select a ready database in an organization where you are an owner or administrator. Both free and paid databases with a RedWire TLS endpoint are eligible. **Sync now** encrypts the workspace with your sync passphrase and writes it to the selected database. Use the same passphrase to restore or sync that workspace on another device. Sync is explicit in this preview. Access tokens and the sync passphrase are held for the app session. Reconnect to the same database and enter your passphrase on a later launch. Each sync uses the existing organization-authorized customer database credential endpoint, and Cloud sign-in expires according to Auth's session policy.
+Choose **Sign in** and then **Sign in with RedDB**. Complete authorization in your browser and choose an organization where you are an owner or administrator. Search by database name or region. Both free and paid databases are eligible once their RedWire TLS endpoint is ready.
+
+If you need a database, choose **Create database** to open the selected organization's Cloud form. Return to Red Request and choose **Refresh** once the database is ready. Changing organizations clears the database selection. Choosing a database does not upload anything.
+
+**Sync now** encrypts the workspace with your sync passphrase and writes it to the selected database. Use the same passphrase to restore or sync that workspace on another device. Sync is explicit in this preview. Access tokens and the sync passphrase are held for the app session. Reconnect to the same database and enter your passphrase on a later launch. Each sync uses the existing organization-authorized customer database credential endpoint, and Cloud sign-in expires according to Auth's session policy.
 
 Concurrent nonoverlapping edits merge. If both devices changed or deleted the same item differently, the app reports a conflict and preserves both copies. The preview stores one workspace per selected database and accepts snapshots up to 1 MiB before encryption.
 
@@ -44,10 +48,12 @@ The registration uses authorization code flow, `token_endpoint_auth_method=none`
 ```powershell
 cargo fmt --package red-request-native --check
 cargo test --locked --no-default-features --lib --tests
-cargo test --locked --bin red-request
+cargo test --locked --features ui-tests --bin red-request
 ```
 
-The vendored GPUI design-system package is the `ds-sync` delivery of `reddb-io/design-system` at `v2026.12.71`, with the `gpui-fast` feature. Its receipt records the source revision and content hashes, and `.gitattributes` keeps the vendored bytes identical to the receipt. The app opens dark, at Tiny density, with calm motion, and draws its own title bar with the design system `Navbar` and `WindowControls`. Colours come from the active palette through `apps/native/src/tones.rs`.
+The GPUI picker test uses synthetic data and runs without Cloud credentials. It exercises sign-in and retry actions, keyboard search across 28 databases, changing organizations, refresh and sign-out.
+
+The vendored GPUI design-system package is the `ds-sync` delivery of `reddb-io/design-system` at `v2026.12.166`, with the `gpui-fast` feature. Its receipt records the source revision and content hashes, and `.gitattributes` keeps the vendored bytes identical to the receipt. The app opens dark, at Tiny density, with calm motion, and draws its own title bar with the design system `Navbar` and `WindowControls`. Colours come from the active palette through `apps/native/src/tones.rs`.
 
 To update it, change `version` in `design-system.manifest.json` and run `ds-sync` from a design-system checkout. Then check the app against the synced rules in `.claude/rules/reddb-design-system.md`:
 

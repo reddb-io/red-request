@@ -43,7 +43,8 @@ impl Render for Mastheads {
                             "Consultas",
                             "app://queries",
                             on_visit(),
-                        )])
+                        )
+                        .current(true)])
                         .actions(appearance.button(
                             "prefs",
                             "Preferências",
@@ -172,9 +173,11 @@ mod tests {
                     window.render_frame(cx);
                     let products = window.find("products");
                     assert_eq!(products.role(), Some(Role::Navigation));
+                    // The Mark with its clearspace takes 30px, taller than the bar itself at
+                    // Tiny; the rule under the bar is 1px more.
                     assert_eq!(
                         products.bounds().size.height,
-                        window.find("tools").bounds().size.height
+                        window.find("tools").bounds().size.height.max(px(31.))
                     );
                     // The home is the 30px mark box inside a Link, whose target reaches the
                     // floor by the same bleed above and below its body line (#1115).

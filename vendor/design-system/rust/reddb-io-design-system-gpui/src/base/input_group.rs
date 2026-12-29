@@ -10,19 +10,20 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 
-/// An InputGroup's size, relative to Density: `Xs`, `Sm`, `Md` or `Lg`. Every
+/// An InputGroup's size, relative to Density: `Xs`, `Sm`, `Md`, `Lg` or `Xl`. Every
 /// part takes it unless it names its own; the Button stops at `Sm` and takes
 /// the field's height at `Xs`.
 pub type InputGroupSize = spec::Size;
 
 impl From<ControlSize> for InputGroupSize {
     fn from(size: ControlSize) -> Self {
-        // InputGroup draws `xs`–`lg`: smaller steps take `xs`, larger take `lg`.
+        // InputGroup draws `xs`–`xl`: smaller steps take `xs`, larger take `xl`.
         match size {
             ControlSize::ThreeXs | ControlSize::TwoXs | ControlSize::Xs => Self::Xs,
             ControlSize::Sm => Self::Sm,
             ControlSize::Md => Self::Md,
-            ControlSize::Lg | ControlSize::Xl | ControlSize::TwoXl => Self::Lg,
+            ControlSize::Lg => Self::Lg,
+            ControlSize::Xl | ControlSize::TwoXl => Self::Xl,
         }
     }
 }
@@ -78,7 +79,7 @@ impl InputGroup {
         }
     }
 
-    /// Sets the size: `Xs`, `Sm`, `Md` or `Lg`. A `ControlSize` converts; unset follows the region's control size.
+    /// Sets the size: `Xs`, `Sm`, `Md`, `Lg` or `Xl`. A `ControlSize` converts; unset follows the region's control size.
     pub fn size(mut self, size: impl Into<InputGroupSize>) -> Self {
         self.size = Some(size.into());
         self
@@ -122,6 +123,7 @@ impl RenderOnce for InputGroup {
             InputGroupSize::Sm => (InputSize::Sm, SelectSize::Sm, ControlSize::Sm),
             InputGroupSize::Md => (InputSize::Md, SelectSize::Md, ControlSize::Md),
             InputGroupSize::Lg => (InputSize::Lg, SelectSize::Lg, ControlSize::Lg),
+            InputGroupSize::Xl => (InputSize::Xl, SelectSize::Xl, ControlSize::Xl),
         };
         let addon = self.addon.map(|select| {
             let select = select

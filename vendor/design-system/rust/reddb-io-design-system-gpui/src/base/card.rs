@@ -1,8 +1,9 @@
+use super::parts::word_width;
 use super::{LoadingIndicator, LoadingIndicatorSize, Tone, feedback};
 use crate::Plane;
 use crate::{Appearance, ControlSize, Surface, specs::card as spec};
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement,
+    AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, SharedString, Styled, TestSupportExt, Window, div, px,
     prelude::FluentBuilder as _, transparent_black,
 };
@@ -15,7 +16,47 @@ pub enum CardVariant {
     Plain,
 }
 
-/// Density-owned inset applied to every Card section, matching Web `CardPadding`.
+/// Size of the whole Card relative to Density, matching Web `CardSize`: its insets, title,
+/// text and rhythm, and the controls inside, one step below.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CardSize {
+    /// A dense panel beside a tool.
+    Xs,
+    Sm,
+    #[default]
+    Md,
+    Lg,
+    /// A card that leads its page.
+    Xl,
+}
+
+impl From<super::FieldSize> for CardSize {
+    fn from(size: super::FieldSize) -> Self {
+        match size {
+            super::FieldSize::Xs => Self::Xs,
+            super::FieldSize::Sm => Self::Sm,
+            super::FieldSize::Md => Self::Md,
+            super::FieldSize::Lg => Self::Lg,
+            super::FieldSize::Xl => Self::Xl,
+        }
+    }
+}
+
+impl CardSize {
+    /// The step of the controls inside, `CARD_CONTROL_SIZES` on the web.
+    fn controls(self) -> ControlSize {
+        match self {
+            Self::Xs => ControlSize::TwoXs,
+            Self::Sm => ControlSize::Xs,
+            Self::Md => ControlSize::Sm,
+            Self::Lg => ControlSize::Md,
+            Self::Xl => ControlSize::Lg,
+        }
+    }
+}
+
+/// Density-owned inset applied to every Card section, in place of the size's own, matching
+/// Web `CardPadding`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CardPadding {
     None,
@@ -51,10 +92,12 @@ pub struct Card {
     id: Option<ElementId>,
     variant: CardVariant,
     tone: Tone,
-    padding: CardPadding,
+    size: CardSize,
+    padding: Option<CardPadding>,
     radius: CardRadius,
     actions_align: CardActionsAlign,
     raised: bool,
+    lifts: bool,
     busy: bool,
     busy_label: SharedString,
     busy_label_hidden: bool,
@@ -71,14 +114,16 @@ impl Card {
         Self {
             appearance: appearance
                 .with_surface(Surface::Raised)
-                .with_control_size(ControlSize::Sm),
+                .with_control_size(CardSize::Md.controls()),
             id: None,
             variant: CardVariant::Outline,
             tone: Tone::Neutral,
-            padding: CardPadding::Md,
+            size: CardSize::Md,
+            padding: None,
             radius: CardRadius::Panel,
             actions_align: CardActionsAlign::End,
             raised: false,
+            lifts: false,
             busy: false,
             busy_label: "Loading card content".into(),
             busy_label_hidden: false,
@@ -91,8 +136,8 @@ impl Card {
         }
     }
 
-    /// Returns the Card's chrome-scoped `Appearance` (`Surface::Raised` + `ControlSize::Sm`),
-    /// matching Web `CONTROL_SIZE_CONTEXT = "sm"` inside `<Card>`.
+    /// Returns the Card's chrome-scoped `Appearance` (`Surface::Raised` and the size's control
+    /// step), matching the web's `CONTROL_SIZE_CONTEXT` inside `<Card>`.
     pub fn chrome_appearance(&self) -> Appearance {
         self.appearance.clone()
     }
@@ -104,6 +149,14 @@ impl Card {
 
     pub fn raised(mut self, raised: bool) -> Self {
         self.raised = raised;
+        self
+    }
+
+    /// Rises under the pointer and rests flat, for a card that is one link. It fills the
+    /// height it is given, so the cards of a row stay level.
+    #[allow(dead_code)] // Only the Marketing kit asks for it.
+    pub(crate) fn lifts(mut self) -> Self {
+        self.lifts = true;
         self
     }
 
@@ -140,8 +193,17 @@ impl Card {
         self
     }
 
+    /// Sets the whole Card's size; `Md` by default. Set it before `child_with`,
+    /// `header_actions_with` and `footer_with`, whose controls take its step.
+    pub fn size(mut self, size: CardSize) -> Self {
+        self.size = size;
+        self.appearance = self.appearance.with_control_size(size.controls());
+        self
+    }
+
+    /// The inset of every section, in place of the size's own.
     pub fn padding(mut self, padding: CardPadding) -> Self {
-        self.padding = padding;
+        self.padding = Some(padding);
         self
     }
 
@@ -171,7 +233,7 @@ impl Card {
         self
     }
 
-    /// Builds header actions with the Card's compact `ControlSize::Sm` chrome appearance.
+    /// Builds header actions with the Card's appearance, whose controls stand one step below its size.
     pub fn header_actions_with<E: IntoElement>(
         mut self,
         build: impl FnOnce(&Appearance) -> E,
@@ -186,7 +248,19 @@ impl Card {
         self
     }
 
-    /// Builds footer actions with the Card's compact `ControlSize::Sm` chrome appearance.
+    /// Builds body content with the Card's appearance, whose controls stand one step below its
+    /// size, as the web's controls do inside a `<Card>`. Content given through `child` keeps the
+    /// appearance it was built with.
+    pub fn child_with<E: IntoElement>(
+        mut self,
+        build: impl FnOnce(&Appearance) -> E,
+    ) -> Self {
+        let chrome = self.appearance.clone();
+        self.children.push(build(&chrome).into_any_element());
+        self
+    }
+
+    /// Builds footer actions with the Card's appearance, whose controls stand one step below its size.
     pub fn footer_with<E: IntoElement>(
         mut self,
         build: impl FnOnce(&Appearance) -> E,
@@ -204,15 +278,23 @@ impl ParentElement for Card {
 }
 
 impl RenderOnce for Card {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let a = &self.appearance.for_app(cx);
         let s = a.spatial();
         let palette = a.palette();
         let slots = spec::resolve(spec::Props {
             padding: match self.padding {
-                CardPadding::None => spec::Padding::None,
-                CardPadding::Sm => spec::Padding::Sm,
-                CardPadding::Md => spec::Padding::Md,
+                None => spec::Padding::Auto,
+                Some(CardPadding::None) => spec::Padding::None,
+                Some(CardPadding::Sm) => spec::Padding::Sm,
+                Some(CardPadding::Md) => spec::Padding::Md,
+            },
+            size: match self.size {
+                CardSize::Xs => spec::Size::Xs,
+                CardSize::Sm => spec::Size::Sm,
+                CardSize::Md => spec::Size::Md,
+                CardSize::Lg => spec::Size::Lg,
+                CardSize::Xl => spec::Size::Xl,
             },
             variant: match self.variant {
                 CardVariant::Outline => spec::Variant::Outline,
@@ -249,9 +331,10 @@ impl RenderOnce for Card {
                 .border_color(divider)
                 .bg(bg)
                 .text_color(fg)
-                .when(self.radius == CardRadius::None, |root| root.rounded(px(0.))),
+                .when(self.radius == CardRadius::None, |root| root.rounded(px(0.)))
+                .when(self.lifts, |root| root.w_full()),
             a,
-            !self.raised,
+            !self.raised && !self.lifts,
         );
         if self.raised {
             // The web's `shadow-elevation-raised`.
@@ -281,7 +364,14 @@ impl RenderOnce for Card {
             if let Some(custom) = self.header {
                 header_box = header_box.child(custom);
             } else if let Some(actions) = self.header_actions {
-                let mut meta = div().flex_1().min_w_0().flex().flex_col().gap(s.gap_sm());
+                // Actions that would cut a word of the title go under it.
+                let words = |slot: &crate::specs::SpecSlot, text: &Option<SharedString>, weight| {
+                    let role = slot.resolve_role(a).zip(text.as_ref());
+                    role.map_or(px(0.), |(role, text)| word_width(a, role, weight, text, window))
+                };
+                let medium = (self.size == CardSize::Xs).then_some(FontWeight::MEDIUM);
+                let widest = words(&slots.title, &self.title, medium).max(words(&slots.description, &self.description, None));
+                let mut meta = div().flex_1().min_w(widest).flex().flex_col().gap(slots.header.resolve_gap(a).unwrap_or(s.gap_sm()));
                 if let Some(title) = self.title {
                     meta = meta.child(slots.title.apply_text(div(), a).text_color(fg).child(title));
                 }
@@ -345,8 +435,76 @@ impl RenderOnce for Card {
         } else {
             root.into_any_element()
         };
+        // A raised Card lifts on the hover of a box that stays put, so the strip it rises from stays its own.
+        let card = if self.lifts {
+            super::motion::hover_lift_shell(card).flex().into_any_element()
+        } else if self.raised {
+            super::motion::hover_lift_shell(card).into_any_element()
+        } else {
+            card
+        };
         // A hint inside reads the Card's plane: raised, or tinted in a tone.
         let plane = if self.tone == Tone::Neutral { Plane::Raised } else { Plane::Tinted };
         crate::on_plane(plane, card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Scheme;
+    use crate::base::Button;
+    use gpui_kit::{
+        AppContext as _, Context, HeadlessAppContext, Pixels, Render, WindowOptions, open_window, platform, test::TestWindowExt as _,
+    };
+    use std::sync::Arc;
+
+    const SIZES: [CardSize; 5] = [CardSize::Xs, CardSize::Sm, CardSize::Md, CardSize::Lg, CardSize::Xl];
+
+    struct Cards(Appearance);
+
+    impl Render for Cards {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().flex().items_start().children(SIZES.iter().enumerate().map(|(index, &size)| {
+                div().flex_none().w(px(225.)).child(
+                    Card::new(&self.0)
+                        .size(size)
+                        .id(("card", index))
+                        .title("Deployment")
+                        .header_actions_with(|a| Button::new(a, ("open", index), "Open"))
+                        .child_with(|_| div().id(("body", index)).test_support().child("Healthy")),
+                )
+            }))
+        }
+    }
+
+    /// The numbers the web's Card comes out at, at Compact.
+    #[test]
+    fn a_size_sets_the_inset_and_the_controls_and_a_title_is_never_cut_by_an_action() {
+        let text = platform::current_platform(true).text_system();
+        let mut app = HeadlessAppContext::with_asset_source(text, Arc::new(crate::Assets));
+        let handle = app.update(|cx| {
+            let a = Appearance::initialize(cx, Scheme::Light).region(Some(crate::Density::Compact));
+            open_window(WindowOptions { show: false, focus: false, ..Default::default() }, cx, |_, cx| cx.new(|_| Cards(a))).unwrap().0
+        });
+        app.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let edge = px(1.);
+            let drawn: Vec<(Pixels, Pixels, bool)> = (0..SIZES.len())
+                .map(|index| {
+                    let card = window.find(("card", index)).bounds();
+                    let open = window.within(("card", index)).find(("open", index)).bounds();
+                    let body = window.within(("card", index)).find(("body", index)).bounds();
+                    // An action beside the title starts at the header's inset; under it, a line lower.
+                    (body.left() - card.left() - edge, open.size.height, open.top() - card.top() > body.left() - card.left() + edge)
+                })
+                .collect();
+            let pixels = |inset: f32, control: f32, under: bool| (px(inset), px(control), under);
+            assert_eq!(
+                drawn,
+                [pixels(6., 18., false), pixels(10., 20., false), pixels(14., 24., false), pixels(22., 28., false), pixels(22., 36., true)]
+            );
+        })
+        .unwrap();
     }
 }

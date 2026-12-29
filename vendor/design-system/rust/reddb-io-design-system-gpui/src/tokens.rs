@@ -64,6 +64,25 @@ impl Color {
         rgba(self.0).into()
     }
 
+    /// The colour let through this much, as the web's `/60` on a class.
+    pub(crate) fn alpha(self, share: f32) -> Self {
+        let [red, green, blue, alpha] = self.0.to_be_bytes();
+        Self(u32::from_be_bytes([red, green, blue, (f32::from(alpha) * share).round() as u8]))
+    }
+
+    /// This much of the colour over an opaque one, as CSS's `color-mix(in srgb, …)`.
+    pub(crate) fn mix(self, share: f32, under: Color) -> Self {
+        let over = self.0.to_be_bytes();
+        let under = under.0.to_be_bytes();
+        let share = share * f32::from(over[3]) / 255.;
+        let mut mixed = [255; 4];
+        for channel in 0..3 {
+            let (over, under) = (f32::from(over[channel]), f32::from(under[channel]));
+            mixed[channel] = (under + (over - under) * share).round() as u8;
+        }
+        Self(u32::from_be_bytes(mixed))
+    }
+
     pub(crate) fn from_hex(value: &str) -> Option<Self> {
         let hex = value.strip_prefix('#')?;
         if !hex.bytes().all(|character| character.is_ascii_hexdigit()) {
@@ -142,9 +161,22 @@ pub struct Palette {
     // The web's overlay plane; an export from before it omits it.
     pub(crate) overlay: Option<Color>,
     pub(crate) overlay_border: Option<Color>,
+    // RedDB's own red and its hover step, whatever the Theme's primary is.
+    pub(crate) brand: Option<Color>,
+    pub(crate) brand_hover: Option<Color>,
 }
 
 impl Palette {
+    /// RedDB's red, the web's `--reddb-color-brand-primary`.
+    pub fn brand(&self) -> Color {
+        self.brand.unwrap_or(self.primary)
+    }
+
+    /// The red a step darker, the web's `--reddb-color-brand-hover`.
+    pub fn brand_hover(&self) -> Color {
+        self.brand_hover.unwrap_or(self.brand())
+    }
+
     /// Text that must lead (a title): above `ink`.
     pub fn ink_strong(&self) -> Color {
         self.ink_strong.unwrap_or(self.ink)
@@ -244,7 +276,6 @@ pub struct Type {
     /// The sans once per letter spacing, for text that tracks apart from its role.
     /// Absent in an export older than them.
     pub(crate) tracked_families: Option<TrackedFamilies>,
-    skeleton_circle: Option<f32>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -344,6 +375,9 @@ pub struct SpatialRoles {
     pub row_sm: f32,
     #[serde(default)]
     pub row_md: f32,
+    /// A table row with room for two lines.
+    #[serde(default)]
+    pub row_lg: f32,
     pub control_height_sm: f32,
     pub control_height_md: f32,
     pub control_height_lg: f32,
@@ -383,6 +417,7 @@ impl SpatialRoles {
     #[inline] pub fn row_xs(self) -> Pixels { px(self.row_xs) }
     #[inline] pub fn row_sm(self) -> Pixels { px(self.row_sm) }
     #[inline] pub fn row_md(self) -> Pixels { px(self.row_md) }
+    #[inline] pub fn row_lg(self) -> Pixels { px(self.row_lg) }
     #[inline] pub fn control_height_sm(self) -> Pixels { px(self.control_height_sm) }
     #[inline] pub fn control_height_md(self) -> Pixels { px(self.control_height_md) }
     #[inline] pub fn control_height_lg(self) -> Pixels { px(self.control_height_lg) }
@@ -669,26 +704,87 @@ pub struct MotionSpec {
     /// it overshoots a little more at each level.
     #[serde(default, deserialize_with = "cubic_bezier")]
     pub spring_easing: Option<[f32; 4]>,
+    /// The bounce of the level's travel (settle) spring; 0 when nothing settles.
     pub spring_overshoot: f32,
     pub celebration_particles: usize,
-    /// The spring a moving part settles on; `None` moves nothing.
+    /// The travel spring: what a part that moves from A to B settles on (a tab
+    /// edge, a selection, a bubble following a thumb, an arriving row, a
+    /// panel); `None` moves nothing.
     #[serde(default)]
     pub settle_spring: Option<SpringName>,
+    /// The pop spring: what an in-place change springs on (a press released, a
+    /// check mark, a thumb's stretch, a badge's jump); `None` pops nothing.
+    /// A document older than it reads the level's default (`Motions::get`).
+    #[serde(default)]
+    pub pop_spring: Option<SpringName>,
     /// Delay between siblings that enter as one sequence.
     #[serde(default)]
     pub stagger_ms: u32,
+    /// Flourish: how far a released Button or Card springs past its size on the
+    /// pop spring (peak scale − 1). 0 is off.
+    #[serde(default)]
+    pub release_overshoot: f32,
+    /// Flourish: how far a Checkbox, Radio or Switch mark rocks each way, in
+    /// degrees, when its value changes. 0 is off.
+    #[serde(default)]
+    pub wiggle_deg: f32,
+    /// Flourish: how far a newly selected Tab, ToggleGroup or segment label dims
+    /// and brightens back, once (opacity). 0 is off.
+    #[serde(default)]
+    pub blink_opacity: f32,
+    /// Flourish: how far a Badge pops (peak scale − 1) when its label changes. 0 is off.
+    #[serde(default)]
+    pub jump_scale: f32,
+    /// Flourish: whether a Button's `done` and a copy confirmation fire the spark burst.
+    #[serde(default)]
+    pub success_burst: bool,
+}
+
+impl MotionSpec {
+    /// How far an arriving row rises into place, in px: 2 + 2 × the hover lift,
+    /// so 4 at tactile and expressive and 6 at playful; 0 when nothing settles.
+    /// The web `arrivalRise` (`--reddb-motion-arrival-rise`).
+    pub fn arrival_rise_px(&self) -> f32 {
+        if self.settle_spring.is_some() { 2. + 2. * self.hover_lift_px } else { 0. }
+    }
+
+    /// A level read from a document older than the pop spring (it names a
+    /// settle spring but no pop spring) takes the pop spring and the
+    /// flourishes of the level's built-in defaults.
+    fn upgraded(mut self, level: MotionLevel) -> Self {
+        if self.settle_spring.is_some() && self.pop_spring.is_none() {
+            let d = Self::default_for(level);
+            self.pop_spring = d.pop_spring;
+            self.release_overshoot = d.release_overshoot;
+            self.wiggle_deg = d.wiggle_deg;
+            self.blink_opacity = d.blink_opacity;
+            self.jump_scale = d.jump_scale;
+            self.success_burst = d.success_burst;
+        }
+        self
+    }
 }
 
 /// The spring presets shared with the web (`--reddb-spring-*`). Each level
-/// that moves settles on its own: snappy (tactile), bouncy (expressive) and
-/// springy (playful); gentle never overshoots.
+/// that moves has two: a travel spring, snappy (tactile), bouncy (expressive)
+/// and springy (playful), that overshoots only a little, and a pop spring for
+/// in-place changes, pop-soft, pop and pop-wild, that may bounce visibly
+/// because nothing moves. Gentle never overshoots.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum SpringName {
     Snappy,
     Bouncy,
     Springy,
     Gentle,
+    PopSoft,
+    Pop,
+    PopWild,
+}
+
+impl SpringName {
+    pub const ALL: [Self; 7] =
+        [Self::Snappy, Self::Bouncy, Self::Springy, Self::Gentle, Self::PopSoft, Self::Pop, Self::PopWild];
 }
 
 /// A spring named by the duration it feels like and its bounce, with the
@@ -728,10 +824,13 @@ impl SpringSpec {
 
     pub fn default_for(name: SpringName) -> Self {
         match name {
-            SpringName::Snappy => Self::new(240., 0.15),
-            SpringName::Bouncy => Self::new(400., 0.3),
-            SpringName::Springy => Self::new(440., 0.45),
+            SpringName::Snappy => Self::new(260., 0.2),
+            SpringName::Bouncy => Self::new(320., 0.28),
+            SpringName::Springy => Self::new(360., 0.36),
             SpringName::Gentle => Self::new(400., 0.),
+            SpringName::PopSoft => Self::new(220., 0.35),
+            SpringName::Pop => Self::new(260., 0.5),
+            SpringName::PopWild => Self::new(300., 0.65),
         }
     }
 
@@ -799,10 +898,29 @@ struct Springs {
     #[serde(default = "springy_default")]
     springy: SpringSpec,
     gentle: SpringSpec,
+    /// Token documents older than the pop springs fall back to the defaults.
+    #[serde(rename = "pop-soft", default = "pop_soft_default")]
+    pop_soft: SpringSpec,
+    #[serde(default = "pop_default")]
+    pop: SpringSpec,
+    #[serde(rename = "pop-wild", default = "pop_wild_default")]
+    pop_wild: SpringSpec,
 }
 
 fn springy_default() -> SpringSpec {
     SpringSpec::default_for(SpringName::Springy)
+}
+
+fn pop_soft_default() -> SpringSpec {
+    SpringSpec::default_for(SpringName::PopSoft)
+}
+
+fn pop_default() -> SpringSpec {
+    SpringSpec::default_for(SpringName::Pop)
+}
+
+fn pop_wild_default() -> SpringSpec {
+    SpringSpec::default_for(SpringName::PopWild)
 }
 
 impl Springs {
@@ -812,6 +930,9 @@ impl Springs {
             SpringName::Bouncy => self.bouncy,
             SpringName::Springy => self.springy,
             SpringName::Gentle => self.gentle,
+            SpringName::PopSoft => self.pop_soft,
+            SpringName::Pop => self.pop,
+            SpringName::PopWild => self.pop_wild,
         }
     }
 }
@@ -830,46 +951,72 @@ impl MotionSpec {
                 spring_overshoot: 0.0,
                 celebration_particles: 0,
                 settle_spring: None,
+                pop_spring: None,
                 stagger_ms: 0,
+                release_overshoot: 0.0,
+                wiggle_deg: 0.0,
+                blink_opacity: 0.0,
+                jump_scale: 0.0,
+                success_burst: false,
             },
+            // Distances stay small at every level; the levels differ in bounce
+            // and character: the travel spring, the pop spring and the flourishes.
             MotionLevel::Tactile => Self {
-                press_scale: 0.975,
+                press_scale: 0.97,
                 hover_lift_px: 1.0,
-                sheen_opacity: 0.14,
-                glow_opacity: 0.08,
-                press_duration_ms: 110,
-                slide_duration_ms: 180,
-                spring_easing: Some([0.22, 1.18, 0.36, 1.0]),
-                spring_overshoot: 0.15,
-                celebration_particles: 8,
+                sheen_opacity: 0.2,
+                glow_opacity: 0.14,
+                press_duration_ms: 120,
+                slide_duration_ms: 200,
+                spring_easing: Some([0.22, 1.2, 0.36, 1.0]),
+                spring_overshoot: 0.2,
+                celebration_particles: 14,
                 settle_spring: Some(SpringName::Snappy),
-                stagger_ms: 24,
+                pop_spring: Some(SpringName::PopSoft),
+                stagger_ms: 30,
+                release_overshoot: 0.0,
+                wiggle_deg: 0.0,
+                blink_opacity: 0.0,
+                jump_scale: 0.0,
+                success_burst: false,
             },
             MotionLevel::Expressive => Self {
                 press_scale: 0.96,
-                hover_lift_px: 2.0,
-                sheen_opacity: 0.28,
-                glow_opacity: 0.22,
+                hover_lift_px: 1.0,
+                sheen_opacity: 0.38,
+                glow_opacity: 0.32,
                 press_duration_ms: 140,
-                slide_duration_ms: 240,
-                spring_easing: Some([0.22, 1.28, 0.36, 1.0]),
-                spring_overshoot: 0.3,
-                celebration_particles: 16,
+                slide_duration_ms: 220,
+                spring_easing: Some([0.25, 1.35, 0.4, 1.0]),
+                spring_overshoot: 0.28,
+                celebration_particles: 36,
                 settle_spring: Some(SpringName::Bouncy),
-                stagger_ms: 32,
+                pop_spring: Some(SpringName::Pop),
+                stagger_ms: 40,
+                release_overshoot: 0.02,
+                wiggle_deg: 0.0,
+                blink_opacity: 0.3,
+                jump_scale: 0.08,
+                success_burst: true,
             },
             MotionLevel::Playful => Self {
-                press_scale: 0.93,
-                hover_lift_px: 3.0,
-                sheen_opacity: 0.4,
-                glow_opacity: 0.34,
-                press_duration_ms: 180,
-                slide_duration_ms: 280,
-                spring_easing: Some([0.34, 1.56, 0.64, 1.0]),
-                spring_overshoot: 0.45,
-                celebration_particles: 28,
+                press_scale: 0.95,
+                hover_lift_px: 2.0,
+                sheen_opacity: 0.6,
+                glow_opacity: 0.55,
+                press_duration_ms: 160,
+                slide_duration_ms: 240,
+                spring_easing: Some([0.3, 1.5, 0.45, 1.0]),
+                spring_overshoot: 0.36,
+                celebration_particles: 90,
                 settle_spring: Some(SpringName::Springy),
-                stagger_ms: 40,
+                pop_spring: Some(SpringName::PopWild),
+                stagger_ms: 56,
+                release_overshoot: 0.05,
+                wiggle_deg: 6.0,
+                blink_opacity: 0.6,
+                jump_scale: 0.16,
+                success_burst: true,
             },
         }
     }
@@ -1010,6 +1157,8 @@ struct Motions {
 }
 
 impl Motions {
+    /// A level as delivered; one from a document older than the pop spring
+    /// takes the pop spring and flourishes of the built-in defaults.
     fn get(&self, level: MotionLevel) -> MotionSpec {
         match level {
             MotionLevel::Calm => self.calm,
@@ -1017,6 +1166,7 @@ impl Motions {
             MotionLevel::Expressive => self.expressive,
             MotionLevel::Playful => self.playful,
         }
+        .upgraded(level)
     }
 }
 
@@ -1109,8 +1259,6 @@ impl Tokens {
                         || glyph.gap < 0.
                 })
             })
-            || t.skeleton_circle
-                .is_some_and(|size| !size.is_finite() || size <= 0.)
         {
             return Err("type contains invalid font sizes or radii".into());
         }
@@ -1236,10 +1384,6 @@ impl Tokens {
                 (px(sizes.small), px(sizes.large))
             },
         )
-    }
-
-    pub(crate) fn skeleton_circle(&self) -> Pixels {
-        px(self.typography.skeleton_circle.unwrap_or(48.))
     }
 
     pub fn palette(&self, scheme: Scheme) -> &Palette {
@@ -1388,6 +1532,7 @@ impl Tokens {
             row_xs: 0.,
             row_sm: 0.,
             row_md: 0.,
+            row_lg: 0.,
         }
         .with_introduced_steps(density)
     }
@@ -1415,10 +1560,14 @@ mod tests {
     fn the_four_levels_are_a_progression() {
         let specs = MotionLevel::ALL.map(MotionSpec::default_for);
         let settle = |s: &MotionSpec| s.settle_spring.map_or(0, |n| SpringSpec::default_for(n).settle_ms);
+        let pop = |s: &MotionSpec| s.pop_spring.map_or(0., |n| SpringSpec::default_for(n).bounce);
         for pair in specs.windows(2) {
             let (lower, higher) = (&pair[0], &pair[1]);
             assert!(higher.press_scale < lower.press_scale);
-            assert!(higher.hover_lift_px > lower.hover_lift_px);
+            // Distances stay small: the lift is the same at tactile and
+            // expressive, so it only never shrinks.
+            assert!(higher.hover_lift_px >= lower.hover_lift_px);
+            assert!(higher.arrival_rise_px() >= lower.arrival_rise_px());
             assert!(higher.sheen_opacity > lower.sheen_opacity);
             assert!(higher.glow_opacity > lower.glow_opacity);
             assert!(higher.press_duration_ms > lower.press_duration_ms);
@@ -1427,10 +1576,94 @@ mod tests {
             assert!(higher.celebration_particles > lower.celebration_particles);
             assert!(higher.stagger_ms > lower.stagger_ms);
             assert!(settle(higher) > settle(lower));
+            assert!(pop(higher) > pop(lower));
             // The press curve's overshoot handle rises with the level, as on the web.
             assert!(higher.spring_easing.unwrap()[1] > lower.spring_easing.unwrap()[1]);
+            // Flourishes start at expressive or playful: off below, so they
+            // only never shrink.
+            assert!(higher.release_overshoot >= lower.release_overshoot);
+            assert!(higher.wiggle_deg >= lower.wiggle_deg);
+            assert!(higher.blink_opacity >= lower.blink_opacity);
+            assert!(higher.jump_scale >= lower.jump_scale);
+            assert!(higher.success_burst >= lower.success_burst);
         }
         assert_eq!(specs[0].settle_spring, None);
+        assert_eq!(specs.map(|s| s.arrival_rise_px()), [0., 4., 4., 6.]);
+        // The overshoot is the travel spring's bounce.
+        for spec in &specs[1..] {
+            assert_eq!(spec.spring_overshoot, SpringSpec::default_for(spec.settle_spring.unwrap()).bounce);
+        }
+    }
+
+    #[test]
+    fn each_level_that_moves_pops_on_a_spring_of_its_own_and_calm_on_none() {
+        let pops = MotionLevel::ALL.map(|level| MotionSpec::default_for(level).pop_spring);
+        assert_eq!(
+            pops,
+            [None, Some(SpringName::PopSoft), Some(SpringName::Pop), Some(SpringName::PopWild)]
+        );
+        let peak = |name: SpringName| {
+            let spring = SpringSpec::default_for(name);
+            (0..=spring.settle_ms).map(|ms| spring.position(ms as f32 / 1000.)).fold(0., f32::max)
+        };
+        // Each pop rings more than the last and more than its level's travel spring.
+        assert!(peak(SpringName::PopSoft) < peak(SpringName::Pop));
+        assert!(peak(SpringName::Pop) < peak(SpringName::PopWild));
+        for level in [MotionLevel::Tactile, MotionLevel::Expressive, MotionLevel::Playful] {
+            let spec = MotionSpec::default_for(level);
+            assert!(peak(spec.pop_spring.unwrap()) > peak(spec.settle_spring.unwrap()), "{level:?}");
+        }
+        // The solver's settle times, as the web's `--reddb-spring-<name>-duration`.
+        assert_eq!(
+            SpringName::ALL.map(|name| SpringSpec::default_for(name).settle_ms),
+            [360, 440, 590, 570, 290, 460, 840]
+        );
+    }
+
+    #[test]
+    fn flourishes_are_off_at_calm_and_under_reduced_motion() {
+        for level in MotionLevel::ALL {
+            let spec = MotionSpec::default_for(level.resolve(true));
+            assert_eq!(spec.pop_spring, None);
+            assert_eq!(
+                (spec.release_overshoot, spec.wiggle_deg, spec.blink_opacity, spec.jump_scale, spec.success_burst),
+                (0., 0., 0., 0., false)
+            );
+        }
+        let tactile = MotionSpec::default_for(MotionLevel::Tactile);
+        assert_eq!((tactile.release_overshoot, tactile.wiggle_deg, tactile.blink_opacity), (0., 0., 0.));
+        // Expressive has the softer subset; only playful wiggles.
+        let expressive = MotionSpec::default_for(MotionLevel::Expressive);
+        assert_eq!(expressive.wiggle_deg, 0.);
+        assert!(expressive.release_overshoot > 0. && expressive.success_burst);
+        assert_eq!(MotionSpec::default_for(MotionLevel::Playful).wiggle_deg, 6.);
+    }
+
+    #[test]
+    fn a_document_older_than_the_pop_spring_reads_the_level_defaults() {
+        let level = r#"{"press_scale":0.84,"hover_lift_px":8,"sheen_opacity":0.6,"glow_opacity":0.55,
+            "press_duration_ms":220,"slide_duration_ms":340,"spring_easing":"cubic-bezier(0.3, 2.2, 0.45, 1)",
+            "spring_overshoot":0.62,"celebration_particles":90,"settle_spring":"springy","stagger_ms":80}"#;
+        let calm = r#"{"press_scale":1,"hover_lift_px":0,"sheen_opacity":0,"glow_opacity":0,
+            "press_duration_ms":0,"slide_duration_ms":0,"spring_easing":"cubic-bezier(0.2, 0, 0, 1)",
+            "spring_overshoot":0,"celebration_particles":0,"settle_spring":null,"stagger_ms":0}"#;
+        let json = format!(r#"{{"calm":{calm},"tactile":{level},"expressive":{level},"playful":{level}}}"#);
+        let motions: Motions = serde_json::from_str(&json).expect("an older motion document");
+        let playful = motions.get(MotionLevel::Playful);
+        // What it delivered stays; what it lacks comes from the defaults.
+        assert_eq!(playful.press_scale, 0.84);
+        assert_eq!(playful.pop_spring, Some(SpringName::PopWild));
+        assert_eq!(playful.wiggle_deg, 6.);
+        assert_eq!(motions.get(MotionLevel::Expressive).pop_spring, Some(SpringName::Pop));
+        assert_eq!(motions.get(MotionLevel::Calm).pop_spring, None);
+        let springs: Springs = serde_json::from_str(
+            r#"{"snappy":{"feel_ms":260,"bounce":0.25,"stiffness":405.556,"damping":30.208,"settle_ms":360},
+                "bouncy":{"feel_ms":420,"bounce":0.42,"stiffness":155.417,"damping":14.461,"settle_ms":740},
+                "gentle":{"feel_ms":400,"bounce":0,"stiffness":171.347,"damping":26.18,"settle_ms":570}}"#,
+        )
+        .expect("an older springs document");
+        assert_eq!(springs.get(SpringName::PopWild), SpringSpec::default_for(SpringName::PopWild));
+        assert_eq!(springs.get(SpringName::Pop).settle_ms, 460);
     }
 
     #[test]
@@ -1473,6 +1706,7 @@ mod tests {
         let (light, dark) = match bundle.source.direction {
             crate::ThemeDirection::Application => (0xffffffff, 0x141417ff),
             crate::ThemeDirection::Marketing => (0xf4f5f7ff, 0x07080aff),
+            crate::ThemeDirection::Article => (0xf4f5f7ff, 0x141417ff),
         };
         assert_eq!(tokens.palette(Scheme::Light).canvas.0, light);
         assert_eq!(tokens.palette(Scheme::Dark).canvas.0, dark);
@@ -1535,6 +1769,7 @@ fn fill_introduced_steps(roles: &mut SpatialRoles, density: Density) {
     fill(&mut roles.row_xs, [22., 24., 28., 32.]);
     fill(&mut roles.row_sm, [24., 28., 32., 40.]);
     fill(&mut roles.row_md, [28., 32., 40., 48.]);
+    fill(&mut roles.row_lg, [40., 48., 56., 72.]);
 }
 
 impl SpatialRoles {

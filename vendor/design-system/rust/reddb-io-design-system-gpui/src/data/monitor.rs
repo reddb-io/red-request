@@ -1,4 +1,5 @@
 //! Dense monitoring on the same canvas, cursor and keyboard model as TimeSeries.
+use super::super::chart_scale::chart_ticks;
 use super::*;
 use crate::{IconName, base::Button};
 use gpui_kit::component::tooltip::Tooltip;
@@ -104,8 +105,41 @@ struct Playback {
     ticking: bool,
 }
 
+/// `drawing` keeps its traces this far from the plot's edges.
+const TRACE_INSET: f32 = 2.;
+
 fn age(now: i64, stamp: i64) -> i64 {
     now.saturating_sub(stamp).max(0) / 1000
+}
+
+/// `monitorScale`: a round step, and a top that closes the scale on it.
+fn scale(peak: f64) -> (f64, f64) {
+    let target = if peak.is_finite() { (peak / 7.).max(1.) } else { 1. };
+    let magnitude = 10f64.powf(target.log10().floor());
+    let step = [1., 2., 3., 5.].into_iter().find(|n| n * magnitude >= target).unwrap_or(10.) * magnitude;
+    (step, (peak / step).ceil().max(3.) * step)
+}
+
+/// `monitorTicks`: round values with room for their labels: the scale's own steps when they
+/// fit, or wider ones.
+fn axis_ticks(domain: (f64, f64), step: f64, height: f32) -> Vec<f64> {
+    let room = (height / 16.).floor().clamp(2., 7.) as usize;
+    let own = (domain.1 - domain.0) / step;
+    if domain.0 == 0. && own.fract() == 0. && own > 2. && own <= room as f64 {
+        return (0..=own as usize).map(|index| index as f64 * step).collect();
+    }
+    let mut count = room;
+    let mut values = chart_ticks(domain, count as f64, None);
+    while values.len() - 1 > room && count > 1 {
+        count -= 1;
+        values = chart_ticks(domain, count as f64, None);
+    }
+    values
+}
+
+/// The most a square may take with its gap: they grow with the plot.
+fn largest_square(plot: f32) -> f32 {
+    (plot / 24.).clamp(7., 14.)
 }
 
 fn matrix(
@@ -113,6 +147,7 @@ fn matrix(
     frame: Rc<Frame>,
     selected: Option<i64>,
     overlay: bool,
+    plot: Pixels,
 ) -> impl IntoElement + Styled + use<> {
     let color = a.palette().muted.gpui();
     canvas(
@@ -126,7 +161,7 @@ fn matrix(
             let max_count = frame.counts.values().max().copied().unwrap_or(0);
             let first = frame.times[0];
             let last = *frame.times.last().unwrap();
-            let target = (height / (max_count as f32 + 1.)).clamp(1., 7.);
+            let target = (height / (max_count as f32 + 1.)).clamp(1., largest_square(f32::from(plot)));
             let n = ((width / target).ceil() as usize).clamp(1, 4096);
             let dx = width / n as f32;
             let pitch = dx.min(height / (max_count as f32 + 1.));
@@ -232,22 +267,19 @@ impl TimeSeries {
         let end = *frame.times.last().unwrap();
         let current = frame.times[cursor_index(&frame.times, active)];
         let card = opts.view == MonitorView::Sparkline;
-        let height = self.height.unwrap_or_else(|| match opts.view {
-            MonitorView::Sparkline => ChartSize::Small.height(a),
-            MonitorView::Inspector => ChartSize::Medium.height(a),
-            MonitorView::Activity => ChartSize::Large.height(a),
+        let height = self.height.unwrap_or_else(|| {
+            let size = self.size.unwrap_or(match opts.view {
+                MonitorView::Sparkline => TimeSeriesSize::Sm,
+                MonitorView::Inspector => TimeSeriesSize::Md,
+                MonitorView::Activity => TimeSeriesSize::Lg,
+            });
+            a.spatial().control_height_md() * plot_rows(size)
         });
+        let measured = range.unwrap_or(Range { min: 0., max: 0. }).include_zero();
+        let (step, top) = scale(measured.max);
         let range = match opts.value_domain {
-            Some((min, max)) if max > min && min.is_finite() && max.is_finite() => {
-                Range { min, max }
-            }
-            _ => {
-                let r = range.unwrap_or(Range { min: 0., max: 1. }).include_zero();
-                Range {
-                    min: r.min,
-                    max: r.max.max(1.),
-                }
-            }
+            Some((min, max)) if max > min && min.is_finite() && max.is_finite() => Range { min, max },
+            _ => Range { min: measured.min, max: top },
         };
         let scroll = opts.legend_overflow == LegendOverflow::Scroll;
         let header = div()
@@ -265,7 +297,7 @@ impl TimeSeries {
             .id("monitor-legend")
             .test_support()
             .flex()
-            .flex_1()
+            .ml_auto()
             .min_w_0()
             .items_center()
             .gap(a.small_gap())
@@ -290,25 +322,35 @@ impl TimeSeries {
                 )
                 .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
         };
+        if !frame.counts.is_empty() {
+            let value = frame
+                .counts
+                .get(&current)
+                .map_or_else(|| "—".into(), usize::to_string);
+            legend = legend.child(reading(
+                frame.lines.len(),
+                opts.count_icon,
+                format!("{} {}", value, opts.count_label),
+                value,
+            ));
+        }
+        let read = self.read();
         let mut traces = Vec::new();
         let colors = dataset_colors(a, &frame.lines);
         for (idx, line) in frame.lines.iter().enumerate() {
             let color = colors[idx];
-            let value = time_value_at(&line.points, current)
-                .map_or_else(|| "—".into(), super::super::plot::number);
-            let suffix = if card && frame.lines.len() <= 2 {
-                opts.unit.as_ref()
-            } else {
-                ""
-            };
-            let label = format!("{} {} {}", line.label, value, suffix);
-            legend = legend.child(
-                reading(idx, line.icon, label, format!("{} {}", value, suffix)).text_color(color),
-            );
+            let mut value = time_value_at(&line.points, current)
+                .map_or_else(|| "—".to_owned(), |value| read(value).to_string());
+            if card && frame.lines.len() <= 2 && !opts.unit.is_empty() {
+                value = format!("{value} {}", opts.unit);
+            }
+            let label = format!("{} {value}", line.label);
+            legend = legend.child(reading(idx, line.icon, label, value).text_color(color));
             traces.push(Trace {
                 color,
                 shape: line.shape,
                 dashed: line.dashed,
+                stroke: px(1.5),
                 points: line
                     .points
                     .iter()
@@ -323,17 +365,22 @@ impl TimeSeries {
         let mut plot = div().w_full().relative().h(height);
         let separate = !frame.counts.is_empty() && opts.placement == CountPlacement::Separate;
         let only = !frame.counts.is_empty() && opts.placement == CountPlacement::Only;
+        // Each value stands on its own line, in the plot the traces are drawn in.
+        let axis: Vec<(f32, SharedString)> = if card || only {
+            Vec::new()
+        } else {
+            axis_ticks((range.min, range.max), step, f32::from(height))
+                .into_iter()
+                .map(|value| {
+                    let rise = range.fraction(value) * (f32::from(height) - 2. * TRACE_INSET);
+                    (f32::from(height) - TRACE_INSET - rise, super::super::plot::number(value).into())
+                })
+                .collect()
+        };
+        plot = plot.children(axis.iter().map(|(y, _)| {
+            div().absolute().left_0().right_0().top(px(y - 0.5)).h(px(1.)).bg(a.palette().border.gpui())
+        }));
         if !frame.counts.is_empty() {
-            let value = frame
-                .counts
-                .get(&current)
-                .map_or_else(|| "—".into(), usize::to_string);
-            legend = legend.child(reading(
-                frame.lines.len(),
-                opts.count_icon,
-                format!("{} {}", value, opts.count_label),
-                value,
-            ));
             self.datasets.push(TimeSeriesDataset::new(
                 opts.count_label.clone(),
                 frame
@@ -343,7 +390,7 @@ impl TimeSeries {
             ));
             if !separate {
                 plot = plot.child(
-                    matrix(a, frame.clone(), active, !only)
+                    matrix(a, frame.clone(), active, !only, height)
                         .absolute()
                         .top_0()
                         .left_0()
@@ -355,7 +402,7 @@ impl TimeSeries {
             plot = plot.child(
                 drawing(
                     a,
-                    !card,
+                    false,
                     Marks::Traces {
                         traces,
                         curve: self.curve,
@@ -368,8 +415,9 @@ impl TimeSeries {
         }
         self.monitor = Some(opts.clone());
         let interaction = self
-            .sample_cursor(a, start, end, window, cx, Some(cursor))
+            .sample_cursor(a, start as f64, end as f64, window, cx, Some(cursor))
             .map(|p| p.0);
+        let caption = || a.text(TextRole::Caption).text_color(a.palette().muted.gpui());
         let mut body = div()
             .relative()
             .flex_1()
@@ -379,9 +427,12 @@ impl TimeSeries {
             .gap(a.small_gap())
             .child(plot);
         if separate {
+            // As tall as its squares.
+            let rows = frame.counts.values().max().copied().unwrap_or(0) as f32 + 1.;
+            let lane = height.min(px((rows * largest_square(f32::from(height))).ceil()));
             body = body
-                .child(a.text(TextRole::Caption).child(opts.count_label.clone()))
-                .child(matrix(a, frame.clone(), active, false).h(height * 0.65));
+                .child(caption().child(opts.count_label.clone()))
+                .child(matrix(a, frame.clone(), active, false, height).h(lane));
         }
         body = body.children(interaction);
         if card && frame.lines.len() > 2 {
@@ -392,28 +443,47 @@ impl TimeSeries {
             );
         }
         let mut chart = chart.child(header.child(legend));
-        if !card && !only {
-            chart = chart
-                .child(a.text(TextRole::Caption).child(opts.unit))
-                .child(
-                    div()
-                        .flex()
-                        .gap(a.small_gap())
-                        .child(axis(a, range).h(height))
-                        .child(body),
-                );
-        } else {
-            chart = chart.child(div().flex().child(body));
-        }
         if !card {
-            chart = chart.child(
+            chart = chart.child(caption().child(if only { opts.count_label.clone() } else { opts.unit.clone() }));
+        }
+        let mut column = div().flex_1().min_w_0().flex().flex_col().gap(a.small_gap()).child(div().flex().child(body));
+        if !card {
+            let time = |index: i64| start + ((end - start) as f64 * index as f64 / 4.).round() as i64;
+            let last = if end > start { 4 } else { 0 };
+            column = column.child(
                 div()
                     .flex()
                     .justify_between()
-                    .child(a.text(TextRole::Caption).child(self.monitor_time(start)))
-                    .child(a.text(TextRole::Caption).child(self.monitor_time(end))),
+                    .children((0..=last).map(|index| caption().child(self.monitor_time(time(index))))),
             );
         }
+        let labels: Vec<SharedString> = axis.iter().map(|(_, label)| label.clone()).collect();
+        chart = chart.child(
+            div()
+                .flex()
+                .gap(a.small_gap())
+                .when(!axis.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .h(height)
+                            .w(px(time_axes::axis_label_width(&labels)))
+                            .children(axis.into_iter().map(|(y, label)| {
+                                // A band around the line centres the label on it at any type size.
+                                div()
+                                    .absolute()
+                                    .right_0()
+                                    .top(px(y - 16.))
+                                    .h(px(32.))
+                                    .flex()
+                                    .items_center()
+                                    .child(caption().child(label))
+                            })),
+                    )
+                })
+                .child(column),
+        );
         if opts.show_time || opts.show_age || opts.show_pause {
             let mut footer = div()
                 .flex()
@@ -421,16 +491,13 @@ impl TimeSeries {
                 .items_center()
                 .justify_between();
             if opts.show_time {
-                footer = footer.child(a.text(TextRole::Caption).child(self.monitor_time(current)));
+                footer = footer.child(caption().child(self.monitor_time(current)));
             }
             if opts.show_age {
                 let now = opts
                     .now
                     .unwrap_or_else(|| jiff::Timestamp::now().as_millisecond());
-                footer = footer.child(
-                    a.text(TextRole::Caption)
-                        .child(format!("{}s ago", age(now, current))),
-                );
+                footer = footer.child(caption().child(format!("{}s ago", age(now, current))));
                 if opts.now.is_none() && !state.read(cx).ticking {
                     state.update(cx, |s, _| s.ticking = true);
                     let weak = state.downgrade();
@@ -475,6 +542,20 @@ impl TimeSeries {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The same values as the web's `monitor-listing.test.ts`.
+    #[test]
+    fn axis_values_stay_round_at_every_height() {
+        assert_eq!(scale(40.45), (10., 50.));
+        assert_eq!(scale(20.), (3., 21.));
+        assert_eq!(scale(0.), (1., 3.));
+        assert_eq!(axis_ticks((0., 50.), 10., 280.), [0., 10., 20., 30., 40., 50.]);
+        assert_eq!(axis_ticks((0., 50.), 10., 56.), [0., 20., 40.]);
+        assert_eq!(axis_ticks((0., 21.), 3., 280.), [0., 3., 6., 9., 12., 15., 18., 21.]);
+        assert_eq!(axis_ticks((0., 21.), 3., 56.), [0., 10., 20.]);
+        assert_eq!(axis_ticks((-15., 50.), 10., 84.), [0., 20., 40.]);
+        assert_eq!(axis_ticks((0., 1.), 1., 168.), [0., 0.2, 0.4, 0.6, 0.8, 1.]);
+    }
+
     #[test]
     fn window_limits_the_union_of_lines_and_counts() {
         let lines = || {

@@ -1,12 +1,12 @@
 //! The scroll shadow from a region's top edge: none at rest, cast over the
 //! rows once they have scrolled under it, as the web's. EventLog casts it from
 //! its framed region's top edge; InspectorPanel from its header, over the
-//! details.
+//! details. VirtualList casts it when asked, as the web's `scrollShadow`.
 use reddb_design_system_gpui::gpui as gpui_kit;
 use reddb_design_system_gpui::{
     app::InspectorPanel,
     base::{Appearance, Scheme},
-    data::{EventLog, LogEvent},
+    data::{EventLog, LogEvent, VirtualList},
 };
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
@@ -125,6 +125,51 @@ fn an_inspector_panel_header_casts_the_scroll_shadow_once_a_detail_row_has_passe
         let shade = window.find("scroll-shadow").bounds();
         assert!(shade.origin.y > panel.origin.y, "{shade:?} below the header in {panel:?}");
         assert_eq!(shade.size.width, panel.size.width);
+    })
+    .unwrap();
+}
+
+struct List {
+    appearance: Appearance,
+}
+
+impl Render for List {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let list = VirtualList::new(&self.appearance, "list", "Requests", 200, |index, _, _| {
+            div().child(format!("Request {index}")).into_any_element()
+        })
+        .row_key(|index| SharedString::from(format!("r{index}")))
+        .scroll_shadow(true);
+        div().size_full().p(px(16.)).child(list)
+    }
+}
+
+#[test]
+fn a_virtual_list_draws_only_the_rows_in_view_at_its_pitch_and_casts_the_shadow_once_one_has_passed() {
+    let mut app = app();
+    let ((handle, _), appearance) = app.update(|cx| {
+        let appearance = Appearance::initialize(cx, Scheme::Light);
+        let list = appearance.clone();
+        (gpui_kit::open_window(options(), cx, |_, cx| cx.new(|_| List { appearance: list })).unwrap(), appearance)
+    });
+    let handle: AnyWindowHandle = handle.into();
+    app.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // Six rows of two md units, as the web's defaults; each row one fixed pitch.
+        let unit = appearance.spatial().control_height_md();
+        let list = window.find("list").bounds();
+        assert!((list.size.height - unit * 12.).abs() < px(0.5), "{list:?}");
+        let (first, second) = (window.find("r0").bounds(), window.find("r1").bounds());
+        assert!((second.origin.y - first.origin.y - unit * 2.).abs() < px(0.5), "{first:?} {second:?}");
+        // Only the rows in view are drawn.
+        assert!(window.try_find("r40").is_none());
+        assert!(window.try_find("scroll-shadow").is_none());
+        wheel(window, cx, point(list.origin.x + list.size.width / 2., list.origin.y + px(40.)), unit.as_f32() * 2. * 30.);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("r0").is_none());
+        assert!(window.try_find("r30").is_some());
+        assert!(window.try_find("scroll-shadow").is_some());
     })
     .unwrap();
 }

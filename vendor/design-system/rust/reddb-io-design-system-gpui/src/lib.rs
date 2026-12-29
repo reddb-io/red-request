@@ -86,6 +86,7 @@ const BUNDLED_ICONS: &[(&str, &[u8])] = &[
     ("reddb/icons/arrow-right.svg", include_bytes!("../assets/icons/arrow-right.svg")),
     ("reddb/icons/arrow-up.svg", include_bytes!("../assets/icons/arrow-up.svg")),
     ("reddb/icons/arrow-down.svg", include_bytes!("../assets/icons/arrow-down.svg")),
+    ("reddb/icons/table.svg", include_bytes!("../assets/icons/table.svg")),
     ("reddb/icons/trash.svg", include_bytes!("../assets/icons/trash.svg")),
     ("reddb/icons/window-maximize.svg", include_bytes!("../assets/icons/window-maximize.svg")),
     ("reddb/icons/window-minimize.svg", include_bytes!("../assets/icons/window-minimize.svg")),
@@ -180,7 +181,7 @@ struct DesignSystem {
     scheme: Cell<Scheme>,
     direction: Cell<ThemeDirection>,
     primary: design_system::ThemeProjection,
-    alternate: Option<design_system::ThemeProjection>,
+    alternates: Vec<design_system::ThemeProjection>,
     marks: [Arc<RenderImage>; 2],
     symbols: Option<[Arc<RenderImage>; 2]>,
 }
@@ -190,8 +191,9 @@ struct DesignSystem {
 impl std::ops::Deref for DesignSystem {
     type Target = design_system::ThemeProjection;
     fn deref(&self) -> &Self::Target {
-        self.alternate.as_ref()
-            .filter(|theme| theme.source.direction == self.direction.get())
+        self.alternates
+            .iter()
+            .find(|theme| theme.source.direction == self.direction.get())
             .unwrap_or(&self.primary)
     }
 }
@@ -252,6 +254,8 @@ pub struct Appearance {
     surface: Surface,
     control_size: ControlSize,
     filter_controls: bool,
+    /// The size of the settings part around, which a Card or a Toolbar inside does not change.
+    settings_size: Option<base::FieldSize>,
 }
 
 /// The Brand's letter spacing (`--reddb-letter-spacing-*`), as the web's `tracking-*`.
@@ -303,6 +307,13 @@ pub(crate) trait TypeRole: Styled + Sized {
     fn type_role_tight(self, appearance: &Appearance, role: TextRole) -> Self {
         self.type_role(appearance, role)
             .line_height(Appearance::whole_line(appearance.text_size(role), appearance.tight_line_height()))
+    }
+
+    /// A supporting line a pixel under the caption, on a snug line, as the web's compact KpiCard
+    /// sets its description: two of them stand beside a label and its figure.
+    fn note_role(self, appearance: &Appearance) -> Self {
+        let (size, line) = appearance.note_text();
+        self.type_role(appearance, TextRole::Caption).text_size(size).line_height(line)
     }
 }
 
@@ -393,11 +404,12 @@ pub enum IconName {
     ArrowRight,
     ArrowUp,
     ArrowDown,
+    Table,
 }
 
 impl IconName {
     /// Every glyph, in the web's `BUILTIN_ICON_NAMES` order.
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 46] = [
         Self::Menu,
         Self::ChevronDown,
         Self::ArrowLeftFromLine,
@@ -443,6 +455,7 @@ impl IconName {
         Self::ArrowRight,
         Self::ArrowUp,
         Self::ArrowDown,
+        Self::Table,
     ];
 
     pub(crate) fn check(size: Pixels) -> Icon {
@@ -501,6 +514,7 @@ impl IconName {
             Self::ArrowRight => "arrow-right",
             Self::ArrowUp => "arrow-up",
             Self::ArrowDown => "arrow-down",
+            Self::Table => "table",
         }
     }
 
@@ -552,6 +566,7 @@ impl IconName {
             Self::ArrowRight => "reddb/icons/arrow-right.svg",
             Self::ArrowUp => "reddb/icons/arrow-up.svg",
             Self::ArrowDown => "reddb/icons/arrow-down.svg",
+            Self::Table => "reddb/icons/table.svg",
         }
     }
 
@@ -588,7 +603,7 @@ impl Appearance {
         if cx.try_global::<InstalledAppearance>().is_some() {
             return Err(DesignSystemError::AlreadyInstalled);
         }
-        let DesignSystemBundle { primary, alternate, brand } = bundle;
+        let DesignSystemBundle { primary, alternates, brand } = bundle;
         let design_system::InstalledMarks { marks, symbols } = brand.install(cx)?;
         gpui_kit::init(cx);
         // The crate's own tests only: `REDDB_TEST_REDUCE_MOTION=1` installs as a host
@@ -602,7 +617,7 @@ impl Appearance {
             scheme: Cell::new(initial_scheme),
             direction: Cell::new(primary.source.direction),
             primary,
-            alternate,
+            alternates,
             marks,
             symbols,
         });
@@ -615,6 +630,7 @@ impl Appearance {
             surface: Surface::Base,
             control_size: ControlSize::Md,
             filter_controls: false,
+            settings_size: None,
         };
         appearance.apply_theme(cx);
         cx.set_global(InstalledAppearance(appearance.clone()));
@@ -636,7 +652,13 @@ impl Appearance {
         if self.theme() == direction {
             return Ok(());
         }
-        if self.system.alternate.is_none() {
+        let delivered = self.system.primary.source.direction == direction
+            || self
+                .system
+                .alternates
+                .iter()
+                .any(|theme| theme.source.direction == direction);
+        if !delivered {
             return Err(DesignSystemError::InvalidContract(
                 format!("{direction:?} was not included in the GPUI delivery"),
             ));
@@ -730,9 +752,26 @@ impl Appearance {
         }
     }
 
+    /// Gives a settings part's size to the parts and the controls inside it.
+    pub(crate) fn with_settings_size(&self, size: base::FieldSize) -> Self {
+        Self { control_size: size.controls(), settings_size: Some(size), ..self.clone() }
+    }
+
+    /// The size of the settings part around, if one of them names its own.
+    pub(crate) fn settings_size(&self) -> Option<base::FieldSize> {
+        self.settings_size
+    }
+
     /// Filter fields share the caption role and small geometry in every density.
     pub fn filter_controls(&self) -> Self {
         Self { control_size: ControlSize::Sm, filter_controls: true, ..self.clone() }
+    }
+
+    /// The same, for a FilterPanel of `size`: its fields stand one step below it and read in the
+    /// caption role up to `Md`, as the web's.
+    pub fn filter_controls_at(&self, size: base::FieldSize) -> Self {
+        let caption = matches!(size, base::FieldSize::Xs | base::FieldSize::Sm | base::FieldSize::Md);
+        Self { control_size: size.header(), filter_controls: caption, ..self.clone() }
     }
 
     /// Start a standard form or page action group inside a compact region.
@@ -793,6 +832,15 @@ impl Appearance {
         Some((spring, std::time::Duration::from_secs_f32(ms / 1000.)))
     }
 
+    /// The spring an in-place change (a scale, an opacity, a rotation) pops on
+    /// at this motion level, and how long it runs at this Density: the web
+    /// `--reddb-motion-pop`. `None` when motion is calm or reduced.
+    pub fn pop(&self) -> Option<(SpringSpec, std::time::Duration)> {
+        let spring = self.spring(self.motion_spec().pop_spring?);
+        let ms = spring.settle_ms as f32 * self.motion_tempo();
+        Some((spring, std::time::Duration::from_secs_f32(ms / 1000.)))
+    }
+
     /// Duration multiplier for this Density: Tiny finishes sooner.
     pub fn motion_tempo(&self) -> f32 {
         self.system.tokens.motion_tempo(self.density())
@@ -811,10 +859,11 @@ impl Appearance {
         self.system.tokens.palette(self.scheme())
     }
 
-    /// Resolves a categorical series role against this appearance's Color Scheme.
+    /// Resolves a categorical series role against this appearance's Color Scheme, or against
+    /// the palette of the dashboard being laid out around it (`DashboardGrid::palette`).
     #[inline]
     pub fn series_color(&self, role: SeriesRole) -> Color {
-        self.system.tokens.series_color(self.scheme(), role)
+        base::scope::series(role).unwrap_or_else(|| self.system.tokens.series_color(self.scheme(), role))
     }
 
     /// The automatic chart color at `position` among `count` competing identities: the
@@ -915,6 +964,11 @@ impl Appearance {
         px(self.system.tokens.typography().radius)
     }
 
+    /// The small corner of a checkbox, a mark or a tab.
+    pub(crate) fn choice_radius(&self) -> Pixels {
+        self.system.tokens.typography().choice_radius.map_or(px(2.), px)
+    }
+
     pub fn panel_radius(&self) -> Pixels {
         px(self.system.tokens.typography().panel_radius)
     }
@@ -988,6 +1042,12 @@ impl Appearance {
         Self::whole_line(self.text_size(role), ratio)
     }
 
+    /// The size and the line of [`TypeRole::note_role`].
+    pub(crate) fn note_text(&self) -> (Pixels, Pixels) {
+        let size = self.text_size(TextRole::Caption) - px(1.);
+        (size, Self::whole_line(size, 1.25))
+    }
+
     /// A line height as the web sets it: the ratio times the size, on a whole
     /// pixel, a half rounding up (CSS `round(nearest)`, `wholePixelLineHeight`
     /// in the Theme). A 13px caption at 1.5 is 20px, an 11px eyebrow set snug
@@ -1009,15 +1069,20 @@ impl Appearance {
     /// "Blink layout snapping"); a build on it enables `blink-layout` and gets
     /// none, or an icon beside the line would move a pixel past the web's.
     pub(crate) fn centred_line_inset(&self, height: Pixels, role: TextRole) -> Pixels {
+        self.centred_inset(height, self.text_line_height(role))
+    }
+
+    /// [`centred_line_inset`](Self::centred_line_inset) for a line of a given height.
+    pub(crate) fn centred_inset(&self, height: Pixels, line: Pixels) -> Pixels {
         if cfg!(feature = "blink-layout") {
             return px(0.);
         }
-        let gap = f32::from(height - self.text_line_height(role));
+        let gap = f32::from(height - line);
         let whole = gap.round();
         if (gap - whole).abs() < 0.01 && (whole as i32).rem_euclid(2) == 1 { px(1.) } else { px(0.) }
     }
 
-    fn tight_line_height(&self) -> f32 {
+    pub(crate) fn tight_line_height(&self) -> f32 {
         let heights = self.system.tokens.typography().line_heights;
         heights.and_then(|heights| heights.tight).unwrap_or(1.1)
     }
@@ -1168,12 +1233,29 @@ impl Appearance {
         variant: ButtonStyle,
         icon: Option<Icon>,
     ) -> Button {
+        self.button_showing(id, label, None, variant, icon)
+    }
+
+    /// A button that shows `content` where one is given, and keeps `label` as its name.
+    pub(crate) fn button_showing(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        content: Option<AnyElement>,
+        variant: ButtonStyle,
+        icon: Option<Icon>,
+    ) -> Button {
         let palette = self.palette();
         let label = label.into();
+        let shown = content.unwrap_or_else(|| label.clone().into_any_element());
         let s = self.spatial();
         let height = self.control_height(None);
         let inset = self.control_inset();
-        let role = if self.control_size == ControlSize::Sm { TextRole::Caption } else { TextRole::Label };
+        // As `base::Button`: the caption runs up to `sm`.
+        let role = match self.control_size {
+            ControlSize::ThreeXs | ControlSize::TwoXs | ControlSize::Xs | ControlSize::Sm => TextRole::Caption,
+            ControlSize::Md | ControlSize::Lg | ControlSize::Xl | ControlSize::TwoXl => TextRole::Label,
+        };
         let motion = self.motion_spec();
         let tactile = motion.press_scale < 0.999;
         // Supply one content row aligned 1:1 with `base::Button` so GPUI Kit's default
@@ -1203,7 +1285,7 @@ impl Appearance {
                     .type_role_tight(self, role)
                     // Medium in every style, like `base::Button` and the web's Button and ToggleGroup.
                     .font_weight(FontWeight::MEDIUM)
-                    .child(label.clone()),
+                    .child(shown),
             );
         // GPUI Kit rings its Button on any focus; the Design System's ring shows after keyboard input only.
         let button = Button::new(id)

@@ -1,10 +1,9 @@
 //! High-density wallboard & NOC dashboard primitives for GPUI (3-way parity):
-//! `GaugeChart`, `DashboardGrid`, and `DashboardToolbar`.
+//! `GaugeChart` and `DashboardToolbar`; the board they sit on is in `dashboard_grid`.
 
 use super::geometry::{drawn, share};
 use crate::base::{Tone, feedback};
 use crate::viz_core::{CompactUnit, format_compact_number};
-use crate::specs::dashboard_grid as grid_spec;
 use crate::specs::gauge_chart as gauge_spec;
 use crate::specs::dashboard_toolbar as toolbar_spec;
 use crate::{Appearance, Color, SeriesRole, TextRole, TypeRole as _};
@@ -34,31 +33,26 @@ pub enum ChartColor {
 impl ChartColor {
     pub fn resolve(self, a: &Appearance) -> Color {
         let p = a.palette();
+        let fill = |tone| {
+            let colors = feedback::colors(a, tone);
+            colors.fill.unwrap_or(colors.foreground)
+        };
         match self {
             ChartColor::Series(role) => a.series_color(role),
-            ChartColor::Primary | ChartColor::Brand => p.primary,
+            ChartColor::Primary => p.primary,
+            ChartColor::Brand => p.brand(),
             ChartColor::Secondary => a.series_color(SeriesRole::Two),
             ChartColor::Success => p.success,
-            ChartColor::Warning => a.series_color(SeriesRole::Two),
+            ChartColor::Warning => fill(Tone::Warning),
             ChartColor::Danger => p.danger,
-            ChartColor::Info => a.series_color(SeriesRole::One),
+            ChartColor::Info => fill(Tone::Info),
             ChartColor::Custom(c) => c,
         }
     }
 }
 
-/// Scoped dashboard chart palette preset mirroring Web `ChartColorPreset`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ChartColorPreset {
-    #[default]
-    Series,
-    Brand,
-    Theme,
-    Monochrome,
-}
-
-/// A GaugeChart's size, relative to Density: `Xs` (the compact tile), `Sm`, `Md` (default)
-/// or `Lg`. The shared Spec owns each size's inset and rhythm; the arc's height follows it.
+/// A GaugeChart's size, relative to Density: `Xs` (the compact tile), `Sm`, `Md` (default),
+/// `Lg` or `Xl`. The shared Spec owns each size's inset and rhythm; the arc's height follows it.
 pub type GaugeChartSize = gauge_spec::Size;
 
 /// The arc's height at each size, as the web's `GAUGE_CHART_PLOT_HEIGHTS`.
@@ -68,12 +62,13 @@ fn gauge_plot_height(size: GaugeChartSize) -> Pixels {
         GaugeChartSize::Sm => 104.,
         GaugeChartSize::Md => 128.,
         GaugeChartSize::Lg => 160.,
+        GaugeChartSize::Xl => 200.,
     })
 }
 
 /// High-density radial saturation gauge for real-time NOC/TV wallboards.
 ///
-/// It draws the web's arc: a 190Â° track with warning and danger bands, the value arc
+/// It draws the web's arc: a 190° track with warning and danger bands, the value arc
 /// in the tone's fill, an optional target dot, and the value and range inside.
 #[derive(IntoElement)]
 pub struct GaugeChart {
@@ -162,7 +157,7 @@ impl GaugeChart {
     }
 }
 
-/// The web's SVG geometry: a 160 Ã— 94 view box, the arc centred at (80, 68).
+/// The web's SVG geometry: a 160 × 94 view box, the arc centred at (80, 68).
 mod gauge_geometry {
     pub const VIEW_W: f32 = 160.;
     pub const VIEW_H: f32 = 94.;
@@ -240,6 +235,7 @@ impl RenderOnce for GaugeChart {
         let a = &self.appearance;
         let p = a.palette();
         let slots = gauge_spec::resolve(gauge_spec::Props { size: self.size });
+        let room = super::room::offered();
         let span = (self.max - self.min).max(1e-9);
         let fraction = drawn(share(self.value - self.min, span)) as f32;
         let warn = drawn(share(self.warning_at - self.min, span)) as f32;
@@ -372,6 +368,7 @@ impl RenderOnce for GaugeChart {
             .test_support()
             .role(Role::Region)
             .aria_label(format!("{}: {}", self.label, formatted))
+            .when_some(room, |root, room| root.min_h(room))
             .child(
                 slots
                     .header
@@ -385,7 +382,15 @@ impl RenderOnce for GaugeChart {
                     )
                     .child(slots.tag.apply(div(), a).flex_none().child(tag)),
             )
-            .child(div().w_full().h(gauge_plot_height(self.size)).child(plot));
+            .child({
+                // Over the window the arc takes most of the room the panel offers.
+                let height = gauge_plot_height(self.size);
+                let plot = |height: Pixels| div().w_full().h(height).child(plot);
+                match room {
+                    Some(room) => div().flex_1().flex().items_center().child(plot(height.max(room * 0.6))),
+                    None => plot(height),
+                }
+            });
 
         if let Some(sub) = self.subtitle {
             if self.size != GaugeChartSize::Xs {
@@ -396,143 +401,6 @@ impl RenderOnce for GaugeChart {
             }
         }
         root
-    }
-}
-
-/// The gutter between a DashboardGrid's tiles, relative to Density, as the web's `size`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum DashboardGridSize {
-    /// The sm gap, what `dense` draws.
-    Xs,
-    /// The md gap (default).
-    #[default]
-    Sm,
-    /// The lg gap.
-    Md,
-    /// The md layout gap.
-    Lg,
-}
-
-/// High-density responsive Bento grid for NOC / TV wallboards.
-#[derive(IntoElement)]
-pub struct DashboardGrid {
-    appearance: Appearance,
-    id: ElementId,
-    label: SharedString,
-    dense: bool,
-    fullscreen: bool,
-    size: Option<DashboardGridSize>,
-    palette: ChartColorPreset,
-    /// Tiles in display order; a keyed tile slides to its new place when the keys change.
-    children: Vec<(Option<SharedString>, AnyElement)>,
-}
-
-impl DashboardGrid {
-    pub fn new(appearance: &Appearance, id: impl Into<ElementId>) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            label: "Dashboard".into(),
-            dense: false,
-            fullscreen: false,
-            size: None,
-            palette: ChartColorPreset::Series,
-            children: Vec::new(),
-        }
-    }
-
-    pub fn palette(mut self, palette: ChartColorPreset) -> Self {
-        self.palette = palette;
-        self
-    }
-
-    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
-        self.label = label.into();
-        self
-    }
-
-    /// The wallboard gutter: `Xs` unless a size is named.
-    pub fn dense(mut self, dense: bool) -> Self {
-        self.dense = dense;
-        self
-    }
-
-    /// Fills its window as a TV wallboard: the base surface, the sm inset and its own scroll.
-    pub fn fullscreen(mut self, fullscreen: bool) -> Self {
-        self.fullscreen = fullscreen;
-        self
-    }
-
-    /// The gutter between tiles, relative to Density. Defaults to `Sm`, or `Xs` when dense.
-    pub fn size(mut self, size: DashboardGridSize) -> Self {
-        self.size = Some(size);
-        self
-    }
-
-    pub fn child(mut self, element: impl IntoElement) -> Self {
-        self.children.push((None, element.into_any_element()));
-        self
-    }
-
-    pub fn children(mut self, elements: impl IntoIterator<Item = AnyElement>) -> Self {
-        self.children.extend(elements.into_iter().map(|element| (None, element)));
-        self
-    }
-
-    /// A tile with a key unique in this grid. When tiles are added, removed
-    /// or reordered, each keyed tile that stays slides from where it was drawn
-    /// to its new place on the motion level's settle spring, as the web grid's
-    /// tiles do (`layoutFlip`). Calm and reduced motion land at once.
-    pub fn keyed_child(mut self, key: impl Into<SharedString>, element: impl IntoElement) -> Self {
-        self.children.push((Some(key.into()), element.into_any_element()));
-        self
-    }
-}
-
-impl RenderOnce for DashboardGrid {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let size = self.size.unwrap_or(if self.dense { DashboardGridSize::Xs } else { DashboardGridSize::Sm });
-        let slots = grid_spec::resolve(grid_spec::Props {
-            size: match size {
-                DashboardGridSize::Xs => grid_spec::Size::Xs,
-                DashboardGridSize::Sm => grid_spec::Size::Sm,
-                DashboardGridSize::Md => grid_spec::Size::Md,
-                DashboardGridSize::Lg => grid_spec::Size::Lg,
-            },
-        });
-        // One column, as the web grid below its first container break.
-        let a = &self.appearance;
-        let keys: Vec<SharedString> = self.children.iter().filter_map(|(key, _)| key.clone()).collect();
-        let flip = window.use_keyed_state((self.id.clone(), "layout-flip"), cx, |_, _| crate::base::motion::LayoutFlip::default());
-        flip.update(cx, |flip, _| flip.begin(&keys));
-        let tiles: Vec<AnyElement> = self
-            .children
-            .into_iter()
-            .map(|(key, element)| match key {
-                Some(key) => crate::base::motion::layout_flip_item(flip.clone(), key, a, element),
-                None => element,
-            })
-            .collect();
-        let grid = slots
-            .root
-            .apply(div(), a)
-            .flex_col()
-            .id(self.id.clone())
-            .test_support()
-            .role(Role::Region)
-            .aria_label(self.label)
-            .children(tiles);
-        if !self.fullscreen {
-            return grid.into_any_element();
-        }
-        div()
-            .id(child_id(&self.id, "wallboard"))
-            .size_full()
-            .overflow_y_scroll()
-            .bg(a.palette().canvas.gpui())
-            .p(a.spatial().inset_sm())
-            .child(grid)
-            .into_any_element()
     }
 }
 
@@ -548,6 +416,8 @@ pub enum DashboardToolbarSize {
     Md,
     /// The lg control height in the label role, on the md inset.
     Lg,
+    /// The xl control height in the body role, on the md inset.
+    Xl,
 }
 
 /// One option of a DashboardToolbar facet, as the web's `DashboardFacetOption`.
@@ -780,6 +650,7 @@ impl RenderOnce for DashboardToolbar {
                 DashboardToolbarSize::Sm => toolbar_spec::Size::Sm,
                 DashboardToolbarSize::Md => toolbar_spec::Size::Md,
                 DashboardToolbarSize::Lg => toolbar_spec::Size::Lg,
+                DashboardToolbarSize::Xl => toolbar_spec::Size::Xl,
             },
         });
         // A pill never drops under the pointer target floor, as on the web.
@@ -790,6 +661,7 @@ impl RenderOnce for DashboardToolbar {
         let action_role = match self.size {
             DashboardToolbarSize::Xs | DashboardToolbarSize::Sm => TextRole::Caption,
             DashboardToolbarSize::Md | DashboardToolbarSize::Lg => a.label_role(),
+            DashboardToolbarSize::Xl => TextRole::Body,
         };
         let pill = |id: ElementId, pressed: bool| {
             slots

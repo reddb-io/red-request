@@ -1,34 +1,45 @@
 use super::roving::RovingFocus;
 use crate::{Appearance, ControlSize, TextRole, TypeRole as _, specs::toggle_group as toggle_group_spec};
 use gpui_kit::{
-    App, Axis, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    AnyElement, App, Axis, ClickEvent, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window,
     base::{LayoutDirection, LogicalStyledExt as _, Toggle, ToggleGroup as KitToggleGroup},
     div,
     prelude::FluentBuilder as _,
-    px,
+    px, transparent_black,
 };
 use std::rc::Rc;
 
 type Change<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 
-/// A controlled button that represents a persistent pressed state.
+/// A button that represents a persistent pressed state. Children, where it has any, are drawn in
+/// place of its label, which keeps naming it.
 #[derive(IntoElement)]
 pub struct ToggleButton {
     appearance: Appearance,
     id: ElementId,
     label: SharedString,
     pressed: bool,
+    // The application holds the state, or the button keeps its own here.
+    controlled: bool,
+    held: Option<Entity<bool>>,
+    allow_unpress: bool,
     icon: Option<crate::IconName>,
     disabled: bool,
     size: Option<ControlSize>,
     on_change: Option<Change<bool>>,
+    on_click: Option<Change<ClickEvent>>,
+    children: crate::Children,
+    // A Swap brings its new face in, in place of the blink.
+    swap: bool,
     // A segment of a `Filled` group: its selected fill alone marks it pressed.
     filled: bool,
     // A group's segment rounds only the group's outer corners, (start, end),
     // so its pressed fill stays square against its neighbours.
     segment: Option<(bool, bool)>,
+    // A wrapped group's segment stands alone, two pixels thick at its foot, pressed or not.
+    chip: bool,
 }
 
 /// A ToggleGroup's emphasis: `Outline` (default), edged and split by
@@ -37,24 +48,33 @@ pub struct ToggleButton {
 pub type ToggleGroupVariant = toggle_group_spec::Variant;
 
 impl ToggleButton {
-    /// Creates a toggle with a stable ID, visible label and current pressed state.
+    /// Creates a toggle with a stable ID, visible label and current pressed state. With `None`
+    /// it keeps its own state, starting from [`Self::default_pressed`].
     pub fn new(
         appearance: &Appearance,
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
-        pressed: bool,
+        pressed: impl Into<Option<bool>>,
     ) -> Self {
+        let pressed = pressed.into();
         Self {
             appearance: appearance.clone(),
             id: id.into(),
             label: label.into(),
             icon: None,
-            pressed,
+            pressed: pressed.unwrap_or(false),
+            controlled: pressed.is_some(),
+            held: None,
+            allow_unpress: true,
             disabled: false,
             size: None,
             on_change: None,
+            on_click: None,
+            children: crate::Children::new(),
+            swap: false,
             filled: false,
             segment: None,
+            chip: false,
         }
     }
 
@@ -70,9 +90,55 @@ impl ToggleButton {
         self
     }
 
-    /// Requests the next pressed state. Store it in the owning view and redraw.
+    /// The state it starts in when the application does not hold it. A later change does not
+    /// replace what a person chose.
+    pub fn default_pressed(mut self, pressed: bool) -> Self {
+        if !self.controlled {
+            self.pressed = pressed;
+        }
+        self
+    }
+
+    /// Whether activating a pressed toggle releases it. `true` by default; `false` for the only
+    /// selection of a group.
+    pub fn allow_unpress(mut self, allow: bool) -> Self {
+        self.allow_unpress = allow;
+        self
+    }
+
+    /// Requests the next pressed state. Store it in the owning view and redraw, unless the toggle
+    /// keeps its own.
     pub fn on_change(mut self, change: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(change));
+        self
+    }
+
+    /// Hears every activation, after [`Self::on_change`].
+    pub fn on_click(mut self, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(click));
+        self
+    }
+
+    /// Reads the state the toggle keeps where the application holds none.
+    pub(super) fn hold(mut self, window: &mut Window, cx: &mut App) -> Self {
+        if !self.controlled && self.held.is_none() {
+            let start = self.pressed;
+            let held = window.use_keyed_state((self.id.clone(), "pressed"), cx, |_, _| start);
+            self.pressed = *held.read(cx);
+            self.held = Some(held);
+        }
+        self
+    }
+
+    /// Whether it is pressed now, once [`Self::hold`] has read it.
+    pub(super) fn is_pressed(&self) -> bool {
+        self.pressed
+    }
+
+    /// Draws a Swap's `face`, which comes in by itself where a toggle would blink.
+    pub(super) fn swap(mut self, face: AnyElement) -> Self {
+        self.swap = true;
+        self.children.push(face);
         self
     }
 
@@ -87,6 +153,9 @@ impl ToggleButton {
         } else {
             appearance.label_role()
         };
+        // Flourish: pressed after it was drawn (a newly chosen segment), the
+        // toggle blinks once.
+        let blink = super::motion::blink(appearance, self.id.clone(), self.pressed, window, cx).filter(|_| !self.swap);
         let (button, motion) = super::motion::selection_motion(
             Toggle::new(self.id.clone()), self.id, appearance, self.disabled, window, cx,
         );
@@ -113,41 +182,99 @@ impl ToggleButton {
             .font_weight(FontWeight::MEDIUM)
             .text_color(ink)
             .styles(|state| state.disabled(|style| style.opacity(0.5)))
+            .when_some(blink, |button, opacity| button.opacity(opacity))
             .when(!self.disabled, |button| {
                 button
                     .cursor_pointer()
                     .focus_visible(move |style| super::motion::focus_ring(style, focus))
             })
-            .when_some(self.on_change, |button, change| {
-                button.on_change(move |pressed, _, window, cx| change(&pressed, window, cx))
+            .when(self.on_change.is_some() || self.on_click.is_some() || self.held.is_some(), |button| {
+                let (allow, held, change, click) = (self.allow_unpress, self.held, self.on_change, self.on_click);
+                button.on_change(move |pressed, event, window, cx| {
+                    if pressed || allow {
+                        if let Some(held) = &held {
+                            held.update(cx, |held, cx| {
+                                *held = pressed;
+                                cx.notify();
+                            });
+                        }
+                        if let Some(change) = &change {
+                            change(&pressed, window, cx);
+                        }
+                    }
+                    if let Some(click) = &click {
+                        click(event, window, cx);
+                    }
+                })
             })
             .child(face)
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(2.))
-                    .when(self.pressed && !self.filled, |indicator| indicator.bg(ink)),
-            )
+            .children((self.pressed && !self.filled).then(|| match self.segment {
+                // The web's list clips its segments to the contour, the pressed edge with them.
+                Some((start, end)) => {
+                    let inner = (radius - px(1.)).max(px(0.));
+                    let edge = div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(inner * 2. + px(2.))
+                        .when(start, |edge| edge.rounded_s(inner, cx))
+                        .when(end, |edge| edge.rounded_e(inner, cx))
+                        .bg(ink);
+                    div().absolute().left_0().right_0().bottom_0().h(px(2.)).overflow_hidden().child(edge)
+                }
+                // The button's own edge with a foot two pixels thick, round its corners. An
+                // element paints its border over its children, so the pressed one draws both.
+                None => {
+                    let foot = px(if self.chip { -2. } else { -1. });
+                    let contour = |color: Hsla| div().absolute().inset_0().rounded(radius).border_color(color);
+                    let edge = appearance.workspace_colors().edge.gpui();
+                    let edges = div().absolute().inset(px(-1.)).bottom(foot);
+                    edges.child(contour(edge).border_1()).child(contour(ink).border_b_2())
+                }
+            }))
             // Button's medium weight, pressed or not, as on the web: a press
             // changes the fill and the edge, never the label's width.
-            .child(
+            .child(if self.children.is_empty() {
                 div()
                     .when_some(self.icon, |face, icon| face.child(super::Icon::new(appearance, icon).size(super::IconSize::Text)))
-                    .when(self.icon.is_none(), |face| face.child(self.label)),
-            )
+                    .when(self.icon.is_none(), |face| face.child(self.label))
+            } else {
+                div().flex().items_center().justify_center().gap(appearance.spatial().gap_md()).children(self.children)
+            })
             .relative()
+    }
+}
+
+impl ToggleButton {
+    /// The edge at rest. Pressed, `native` draws it with its foot.
+    fn edge(&self) -> Hsla {
+        if self.pressed { transparent_black() } else { self.appearance.workspace_colors().edge.gpui() }
+    }
+
+    /// One segment of a wrapped group: its own edge, or in a `Filled` group its own ground.
+    fn chip(self, window: &mut Window, cx: &mut App) -> Toggle {
+        let (radius, filled, edge) = (self.appearance.radius(), self.filled, self.edge());
+        let ground = self.appearance.palette().border_muted().gpui();
+        self.native(window, cx).rounded(radius).map(|chip| {
+            if filled { chip.bg(ground) } else { chip.border_1().border_b_2().border_color(edge) }
+        })
+    }
+}
+
+impl ParentElement for ToggleButton {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
     }
 }
 
 impl RenderOnce for ToggleButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let radius = self.appearance.radius();
-        let edge = self.appearance.workspace_colors().edge.gpui();
-        let canvas = self.appearance.palette().canvas.gpui();
-        self.native(window, cx)
+        let button = self.hold(window, cx);
+        let (radius, edge) = (button.appearance.radius(), button.edge());
+        let canvas = button.appearance.palette().canvas.gpui();
+        button
+            .native(window, cx)
             .rounded(radius)
             .border_1()
             .border_color(edge)
@@ -199,6 +326,7 @@ pub struct ToggleGroup {
     value: Option<SharedString>,
     disabled: bool,
     label_hidden: bool,
+    wrap: bool,
     size: Option<ControlSize>,
     variant: Option<ToggleGroupVariant>,
     on_change: Option<Change<SharedString>>,
@@ -222,6 +350,7 @@ impl ToggleGroup {
             value: None,
             disabled: false,
             label_hidden: false,
+            wrap: false,
             size: None,
             variant: None,
             on_change: None,
@@ -256,6 +385,13 @@ impl ToggleGroup {
     /// Omit for a single horizontally scrollable row.
     pub fn columns(mut self, columns: usize) -> Self {
         self.columns = Some(columns.max(1));
+        self
+    }
+
+    /// Adds lines instead of scrolling when the segments do not fit, as the web's
+    /// `overflow="wrap"`. Each segment becomes a chip with its own edge.
+    pub fn wrap(mut self, wrap: bool) -> Self {
+        self.wrap = wrap;
         self
     }
 
@@ -361,7 +497,8 @@ impl RenderOnce for ToggleGroup {
                 .map(|mut button| {
                     button.icon = option.icon;
                     button.filled = filled;
-                    button.segment = Some((index == 0, index + 1 == count));
+                    button.chip = self.wrap;
+                    button.segment = (!self.wrap).then_some((index == 0, index + 1 == count));
                     button
                 })
                 .disabled(self.disabled || option.disabled)
@@ -373,7 +510,14 @@ impl RenderOnce for ToggleGroup {
                         }
                     })
                 })
-                .native(window, cx)
+                .map(|button| if self.wrap { button.chip(window, cx) } else { button.native(window, cx) });
+                if self.wrap {
+                    return button
+                        .h(height)
+                        .when_some(tab, |button, (handle, stop)| button.track_focus(handle).tab_stop(stop))
+                        .into_any_element();
+                }
+                let button = button
                 .h(segment_height)
                 // Every segment reserves the 2px pressed edge, as the web's
                 // transparent bottom border does, so its label centres above it.
@@ -394,14 +538,17 @@ impl RenderOnce for ToggleGroup {
         let group = KitToggleGroup::new(self.id)
             .aria_label(self.legend.clone())
             .flex_row_dir(cx)
-            .max_w_full()
-            .when(self.columns.is_none(), |group| group.overflow_x_scroll().track_scroll(&scroll))
-            .when(self.columns.is_some(), |group| group.flex_wrap().w_full())
-            .h(segment_height * rows as f32 + edge_width * 2.);
-        let group = slots
-            .list
-            .apply_styled(group, appearance)
-            .rounded(radius)
+            .max_w_full();
+        let group = if self.wrap {
+            group.flex().flex_wrap().gap(appearance.spatial().gap_sm())
+        } else {
+            let group = group
+                .when(self.columns.is_none(), |group| group.overflow_x_scroll().track_scroll(&scroll))
+                .when(self.columns.is_some(), |group| group.flex_wrap().w_full())
+                .h(segment_height * rows as f32 + edge_width * 2.);
+            slots.list.apply_styled(group, appearance).rounded(radius)
+        };
+        let group = group
             .on_key_down(move |event, window, cx| {
                 let axis = match event.keystroke.key.as_str() {
                     "up" | "down" => Axis::Vertical,

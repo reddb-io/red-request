@@ -1,16 +1,22 @@
 //! MetricChart: a metric's card, the web's `MetricChart.svelte` in its summary presentation.
 
+use super::chart_actions::{CHART, ChartAction};
+use super::chart_paint::{paint_rect, paint_rule};
+use super::chart_scale::value_scale;
 use super::charts::{ChartCurve, ChartSize, TimeSeries, TimeSeriesDataset};
-use super::charts::time_axes::{chart_number, nice};
+use super::charts::time_axes::{chart_number, column_band, time_sample};
 use super::plot::paint_trace;
-use crate::base::{Button, ButtonVariant, Dialog, DialogSize, Text};
-use crate::{Appearance, ControlSize, TextRole, specs::metric_chart as spec};
+use super::viz_sync::{Linked, VizSyncStore};
+use super::{VizTooltip, VizTooltipRow};
+use crate::base::{Dialog, DialogSize, Text};
+use crate::{Appearance, IconName, TextRole, specs::metric_chart as spec};
 use gpui_kit::{
-    App, Bounds, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    App, Bounds, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, accesskit::Toggled, canvas, div, fill, point, prelude::FluentBuilder as _,
     px, size,
 };
+use std::cell::Cell;
 use std::rc::Rc;
 
 pub use spec::Size as MetricChartSize;
@@ -41,10 +47,10 @@ type Format = Rc<dyn Fn(f64) -> SharedString>;
 type HiddenChange = Rc<dyn Fn(&[SharedString], &mut Window, &mut App)>;
 type ExpandedChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
-/// A metric's card: its name, the headline reading and an optional period beside an
-/// Expand action, an axis-free plot of its series, and a legend whose rows toggle each
-/// series and carry its own reading. Expand opens the series as a full chart and a
-/// table of their statistics in a dialog.
+/// A metric's card: its name, the headline reading and an optional period, an axis-free plot
+/// whose samples answer to the pointer, and, for several series, a legend whose rows toggle
+/// each one and carry its own reading. Expand waits in the corner; it opens the series as a
+/// full chart and a table of their statistics in a dialog.
 #[derive(IntoElement)]
 pub struct MetricChart {
     appearance: Appearance,
@@ -58,10 +64,12 @@ pub struct MetricChart {
     curve: ChartCurve,
     size: MetricChartSize,
     expandable: bool,
+    data_table: bool,
     expanded: Option<bool>,
     on_expanded_change: Option<ExpandedChange>,
     hidden: Option<Vec<SharedString>>,
     on_hidden_change: Option<HiddenChange>,
+    store: Option<Entity<VizSyncStore>>,
 }
 
 impl MetricChart {
@@ -84,11 +92,20 @@ impl MetricChart {
             curve: ChartCurve::default(),
             size: MetricChartSize::Sm,
             expandable: true,
+            data_table: true,
             expanded: None,
             on_expanded_change: None,
             hidden: None,
             on_hidden_change: None,
+            store: None,
         }
+    }
+
+    /// Shares the inspected sample with the other charts of a group, and follows their zoom. The
+    /// headline keeps every sample. Give each chart its own id.
+    pub fn linked(mut self, store: &Entity<VizSyncStore>) -> Self {
+        self.store = Some(store.clone());
+        self
     }
 
     /// The period or explanation below the reading.
@@ -132,6 +149,13 @@ impl MetricChart {
     /// Whether to offer the built-in expanded view; `true` by default.
     pub fn expandable(mut self, expandable: bool) -> Self {
         self.expandable = expandable;
+        self
+    }
+
+    /// Whether the expanded view lists each series' minimum, maximum, average and total under
+    /// the plot; `true` by default, as the web's `dataTable`.
+    pub fn data_table(mut self, offered: bool) -> Self {
+        self.data_table = offered;
         self
     }
 
@@ -222,6 +246,8 @@ enum Plotted {
 }
 
 struct Plot {
+    /// Every sample in time order.
+    stamps: Vec<i64>,
     series: Vec<(Hsla, Plotted)>,
     x: (f64, f64),
     y: (f64, f64),
@@ -235,6 +261,8 @@ impl Plot {
         hidden: &[SharedString],
         variant: MetricChartVariant,
         curve: ChartCurve,
+        read: &Format,
+        range: Option<(f64, f64)>,
     ) -> Option<Self> {
         let mut stamps: Vec<i64> = datasets
             .iter()
@@ -246,7 +274,7 @@ impl Plot {
         let visible = datasets.iter().filter(|(dataset, _)| !hidden.contains(dataset.name()));
         let mut series = Vec::new();
         let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-        let (mut x0, mut x1) = (first as f64, last as f64);
+        let (mut x0, mut x1) = range.unwrap_or((first as f64, last as f64));
         if variant == MetricChartVariant::Bar {
             // The web's `timeSeriesBars`: each column is 0.72 of its nearer neighbour's
             // step, stacked up from zero (or down, below it) over the series before it.
@@ -300,28 +328,49 @@ impl Plot {
             (x0, x1) = (x0 - 0.5, x1 + 0.5);
         }
         Some(Self {
+            stamps,
             series,
             x: (x0, x1),
-            y: nice(low, high),
+            y: value_scale(Some((low, high)), Some(&**read)),
             area: variant == MetricChartVariant::Area,
             curve,
         })
     }
 
-    /// The web's minimal presentation: the inset above and after the marks, none below or before.
-    fn paint(self, bounds: Bounds<Pixels>, inset: Pixels, window: &mut Window) {
+    /// The sample nearest a pointer at `x` in a figure `width` wide.
+    fn stamp_at(&self, x: f32, width: f32, inset: f32) -> Option<i64> {
+        let share = f64::from((x / (width - inset).max(1.)).clamp(0., 1.));
+        self.nearest(self.x.0 + share * (self.x.1 - self.x.0))
+    }
+
+    fn nearest(&self, time: f64) -> Option<i64> {
+        self.stamps.iter().copied().min_by(|a, b| (*a as f64 - time).abs().total_cmp(&(*b as f64 - time).abs()))
+    }
+
+    /// The web's minimal presentation: the inset above and after the marks, none below or
+    /// before. `cursor` is the inspected sample and its ground and line.
+    fn paint(&self, bounds: Bounds<Pixels>, inset: Pixels, cursor: Option<(i64, Hsla, Hsla)>, window: &mut Window) {
         let plot = Bounds::new(
             point(bounds.left(), bounds.top() + inset),
             size((bounds.size.width - inset).max(px(0.)), (bounds.size.height - inset).max(px(0.))),
         );
+        let columns = self.series.iter().any(|(_, marks)| matches!(marks, Plotted::Columns(_)));
+        let across = |time: f64| plot.size.width.as_f32() * ((time - self.x.0) / (self.x.1 - self.x.0)) as f32;
+        let tall = plot.size.height.as_f32();
+        if let Some((stamp, ground, _)) = cursor.filter(|_| columns)
+            && let Some((from, to)) = column_band(&self.stamps, stamp)
+        {
+            paint_rect(window, plot.origin, across(from.max(self.x.0)), 0., across(to.min(self.x.1)), tall, ground);
+        }
         let (x0, x1) = self.x;
         let (y0, y1) = self.y;
         let x = |v: f64| plot.left() + plot.size.width * (((v - x0) / (x1 - x0)) as f32);
         let y = |v: f64| plot.bottom() - plot.size.height * (((v - y0) / (y1 - y0)) as f32);
-        for (color, marks) in self.series {
+        for (color, marks) in &self.series {
+            let color = *color;
             match marks {
                 Plotted::Columns(columns) => {
-                    for (a, b, base, top) in columns {
+                    for &(a, b, base, top) in columns {
                         let (top, bottom) = (y(top.max(base)), y(top.min(base)));
                         if bottom > top {
                             window.paint_quad(fill(
@@ -335,18 +384,30 @@ impl Plot {
                     let baseline = self.area.then(|| y(0f64.clamp(y0, y1)));
                     for segment in points.split(Option::is_none).filter(|s| !s.is_empty()) {
                         let points = segment.iter().flatten().map(|&(t, v)| point(x(t), y(v)));
-                        paint_trace(window, points, baseline, color, 0.3, self.curve, false);
+                        paint_trace(window, points, baseline, color, 0.3, self.curve, false, px(2.));
                     }
                 }
             }
         }
+        if let Some((stamp, _, line)) = cursor.filter(|_| !columns) {
+            paint_rule(window, plot.origin, true, across(stamp as f64), tall, [3., 3.], line);
+        }
     }
+}
+
+/// The sample under the pointer, and where the pointer is in the figure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hover {
+    stamp: i64,
+    at: (f32, f32),
+    size: (f32, f32),
 }
 
 #[derive(Default)]
 struct Local {
     expanded: bool,
     hidden: Vec<SharedString>,
+    hover: Option<Hover>,
 }
 
 impl RenderOnce for MetricChart {
@@ -357,7 +418,8 @@ impl RenderOnce for MetricChart {
         let hidden = self.hidden.clone().unwrap_or_else(|| local.read(cx).hidden.clone());
         let expanded = self.expanded.unwrap_or_else(|| local.read(cx).expanded);
         // The web's `chartColor`: an explicit Series Role, else the automatic chart palette.
-        let colors = super::charts::dataset_colors(a, &self.datasets);
+        let paints = super::charts::dataset_paints(a, &self.datasets);
+        let colors = paints.iter().map(|paint| paint.gpui());
         let datasets: Vec<(TimeSeriesDataset, Hsla)> =
             self.datasets.iter().cloned().zip(colors).collect();
         let rows: Vec<Statistics> = datasets.iter().map(|(d, color)| Statistics::of(d, *color)).collect();
@@ -406,11 +468,8 @@ impl RenderOnce for MetricChart {
             );
         let expand = self.expandable.then(|| {
             let open = set_expanded.clone();
-            Button::new(a, (self.id.clone(), "expand"), "Expand")
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm)
-                .accessible_label(format!("Expand {}", self.label))
-                .on_click(move |_, window, cx| open(true, window, cx))
+            ChartAction::new((self.id.clone(), "expand"), IconName::Maximize, "Expand", format!("Expand {}", self.label))
+                .render(a, window, cx, move |window, cx| open(true, window, cx))
         });
         let header = slots
             .header
@@ -419,31 +478,87 @@ impl RenderOnce for MetricChart {
             .child(slots.actions.apply(div(), a).children(expand));
 
         let rows_height = match self.size {
-            MetricChartSize::Xs | MetricChartSize::Sm => 3.,
+            MetricChartSize::Xs => 2.,
+            MetricChartSize::Sm => 3.,
             MetricChartSize::Md => 6.,
             MetricChartSize::Lg => 10.,
+            MetricChartSize::Xl => 14.,
         };
         let height = a.spatial().control_height_md() * rows_height;
         let inset = a.spatial().inset_sm();
-        let plot = Plot::build(&datasets, &hidden, self.variant, self.curve);
+        let link = Linked::new(self.store.as_ref(), &self.id, &[]);
+        let range = link.as_ref().and_then(|link| link.range(cx));
+        let plotted: Vec<_> = match range {
+            Some(range) => datasets.iter().map(|(dataset, color)| (dataset.within(range), *color)).collect(),
+            None => datasets.clone(),
+        };
+        let plot = Plot::build(&plotted, &hidden, self.variant, self.curve, &self.format, range).map(Rc::new);
+        let hover = local.read(cx).hover.filter(|hover| {
+            plot.as_ref().is_some_and(|plot| !plot.series.is_empty() && plot.stamps.contains(&hover.stamp))
+        });
+        let tooltip = hover.map(|hover| {
+            let shown = self.datasets.iter().zip(&paints).filter(|(dataset, _)| !hidden.contains(dataset.name()));
+            let rows = shown.map(|(dataset, paint)| {
+                let value = dataset.samples().find(|(stamp, _)| *stamp == hover.stamp).and_then(|(_, value)| value);
+                VizTooltipRow::new(dataset.name().clone(), value.map_or_else(|| "No sample".into(), |value| (self.format)(value)))
+                    .swatch(*paint)
+            });
+            VizTooltip::new(a, (self.id.clone(), "tooltip"))
+                .sample(time_sample(hover.stamp), rows.collect(), self.datasets.len() == 1)
+                .anchor(hover.at.0 as f64, hover.at.1 as f64, hover.size.0 as f64, hover.size.1 as f64)
+        });
+        let set_hover = {
+            let (local, link) = (local.clone(), link.clone());
+            move |next: Option<Hover>, cx: &mut App| {
+                if let Some(link) = &link {
+                    link.share_time(next.map(|hover| hover.stamp as f64), cx);
+                }
+                local.update(cx, |state, cx| {
+                    if state.hover != next {
+                        state.hover = next;
+                        cx.notify();
+                    }
+                })
+            }
+        };
+        // Its own pointer's sample, or the one nearest its group's.
+        let inspected = hover.map(|hover| hover.stamp).or_else(|| {
+            plot.as_ref().filter(|plot| !plot.series.is_empty())?.nearest(link.as_ref()?.time(cx)?)
+        });
+        let cursor = inspected.map(|stamp| (stamp, a.palette().state_subtle().gpui(), muted));
         let figure = div()
             .id((self.id.clone(), "plot"))
             .test_support()
             .role(Role::Image)
             .aria_label(self.label.clone())
+            .relative()
             .w_full()
             .h(height)
             .when_some(plot, |figure, plot| {
-                let plot = std::cell::Cell::new(Some(plot));
-                figure.child(
-                    canvas(|_, _, _| (), move |bounds, (), window, _| {
-                        if let Some(plot) = plot.take() {
-                            plot.paint(bounds, inset, window);
+                let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+                let (measured, leave, painted) = (bounds.clone(), set_hover.clone(), plot.clone());
+                figure
+                    .on_hover(move |over, _, cx| {
+                        if !*over {
+                            leave(None, cx);
                         }
                     })
-                    .size_full(),
-                )
-            });
+                    .on_mouse_move(move |event, _, cx| {
+                        let bounds = bounds.get();
+                        let at = event.position - bounds.origin;
+                        let (at, size) = ((at.x.as_f32(), at.y.as_f32()), (bounds.size.width.as_f32(), bounds.size.height.as_f32()));
+                        let hover = plot.stamp_at(at.0, size.0, inset.as_f32()).map(|stamp| Hover { stamp, at, size });
+                        set_hover(hover, cx);
+                    })
+                    .child(
+                        canvas(
+                            move |now, _, _| measured.set(now),
+                            move |bounds, (), window, _| painted.paint(bounds, inset, cursor, window),
+                        )
+                        .size_full(),
+                    )
+            })
+            .children(tooltip);
 
         let toggle: Rc<dyn Fn(&SharedString, &mut Window, &mut App)> = {
             let local = local.clone();
@@ -523,7 +638,7 @@ impl RenderOnce for MetricChart {
                 dialog = dialog.description(description);
             }
             if expanded {
-                let table = crate::base::Table::new(
+                let table = self.data_table.then(|| crate::base::Table::new(
                     a,
                     ["Series", "Min", "Max", "Average", "Total"],
                     rows.iter()
@@ -538,21 +653,27 @@ impl RenderOnce for MetricChart {
                         })
                         .collect(),
                 )
-                .caption(format!("{}: observed sample statistics", self.label));
+                .caption(format!("{}: observed sample statistics", self.label)));
+                let detail = TimeSeries::new(a, (self.id.clone(), "detail-plot"), self.label.clone(), self.datasets.clone())
+                    .size(ChartSize::Large)
+                    .area(self.variant != MetricChartVariant::Line)
+                    .curve(self.curve)
+                    .format({
+                        let format = self.format.clone();
+                        move |value| format(value)
+                    });
+                let detail = match &self.store {
+                    Some(store) => detail.linked(store),
+                    None => detail,
+                };
                 dialog = dialog.content(
                     div()
                         .flex()
                         .flex_col()
                         .min_w_0()
                         .gap(a.spatial().layout_gap_md())
-                        .child(
-                            TimeSeries::new(a, (self.id.clone(), "detail-plot"), self.label.clone(), self.datasets.clone())
-                                .size(ChartSize::Large)
-                                .area(self.variant != MetricChartVariant::Line)
-                                .curve(self.curve)
-                                .interactive(true),
-                        )
-                        .child(table),
+                        .child(detail)
+                        .children(table),
                 );
             }
             dialog
@@ -565,9 +686,11 @@ impl RenderOnce for MetricChart {
             .test_support()
             .role(Role::Region)
             .aria_label(self.label.clone())
+            .group(CHART)
             .child(header)
             .child(figure)
-            .child(legend)
+            // One series is the headline itself: a row would say its name and number again.
+            .children((rows.len() != 1).then_some(legend))
             // The dialog's anchor stays out of the column, so it adds no gap below the legend.
             .children(detail.map(|detail| div().absolute().child(detail)))
     }
@@ -602,13 +725,9 @@ mod tests {
     }
 
     /// The web's card: a named region with its Expand action, whose legend rows hide and
-    /// restore a series; the value axis is d3's nice domain, and readings read as the web's.
+    /// restore a series; readings read as the web's.
     #[test]
     fn a_legend_row_hides_and_restores_its_series_as_the_webs_does() {
-        assert_eq!(nice(0., 53.), (0., 55.));
-        // The values d3-scale returns for the same domains.
-        assert_eq!(nice(0., 1420.), (0., 1600.));
-        assert_eq!(nice(-50., 100.), (-60., 100.));
         assert_eq!(chart_number(132.), "132");
         assert_eq!(chart_number(-0.001), "0");
 

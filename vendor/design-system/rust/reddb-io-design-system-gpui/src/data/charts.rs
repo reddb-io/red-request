@@ -2,14 +2,20 @@
 mod monitor;
 #[path = "time_axes.rs"]
 pub(super) mod time_axes;
+#[path = "histogram.rs"]
+mod histogram;
+pub use histogram::{Histogram, HistogramSize};
+pub(crate) use histogram::paint_covered;
 pub use monitor::{CountPlacement, LegendOverflow, MonitorOptions, MonitorView};
 pub use super::plot::ChartCurve;
-use super::plot::{Marks, Range, Trace, axis, drawing, empty};
-use super::{VizPinnedPoint, VizSyncAction, VizSyncStore};
-use crate::{Appearance, SeriesRole, TextRole};
+pub use super::sparkline::{Sparkline, SparklineSize, SparklineVariant};
+use super::chart_scale::value_scale;
+use super::plot::{Marks, Range, Trace, drawing, empty};
+use super::{ChartReadout, VizPinnedPoint, VizSyncAction, VizSyncStore, VizTooltip, VizTooltipRow};
+use crate::{Appearance, Color, SeriesRole, TextRole};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, Div, ElementId, Entity, FontWeight,
+    AnyElement, App, Bounds, ClickEvent, Div, ElementId, Entity,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce,
     Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled, TestSupportExt as _,
     Window, base::ObservedElement, canvas, div, px, relative,
@@ -19,6 +25,8 @@ use std::{cell::Cell, rc::Rc};
 /// Plot height expressed in rows of the current Density.
 #[derive(Clone, Copy, Default)]
 pub enum ChartSize {
+    /// Two control rows.
+    ExtraSmall,
     /// Three control rows.
     Small,
     /// Six control rows.
@@ -26,161 +34,24 @@ pub enum ChartSize {
     Medium,
     /// Ten control rows.
     Large,
+    /// Fourteen control rows.
+    ExtraLarge,
 }
 
 impl ChartSize {
     fn height(self, appearance: &Appearance) -> Pixels {
-        appearance.spatial().control_height_md()
-            * match self {
-                Self::Small => 3.,
-                Self::Medium => 6.,
-                Self::Large => 10.,
-            }
+        appearance.spatial().control_height_md() * self.rows()
     }
-}
 
-/// The trend marks used by a Sparkline.
-#[derive(Clone, Copy, Default)]
-pub enum SparklineVariant {
-    #[default]
-    Line,
-    Area,
-    Bar,
-}
-
-/// A fluid, axis-free trend for a card, table cell, or compact metric.
-#[derive(IntoElement)]
-pub struct Sparkline {
-    appearance: Appearance,
-    id: ElementId,
-    label: SharedString,
-    values: Vec<Option<f64>>,
-    height: Option<Pixels>,
-    series: SeriesRole,
-    variant: SparklineVariant,
-    curve: ChartCurve,
-    inset: bool,
-}
-
-impl Sparkline {
-    /// Creates a line trend. `None` or a non-finite reading leaves a gap.
-    pub fn new<V: Into<Option<f64>>>(
-        appearance: &Appearance,
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        values: impl IntoIterator<Item = V>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            label: label.into(),
-            values: values
-                .into_iter()
-                .map(|value| finite(value.into()))
-                .collect(),
-            height: None,
-            series: SeriesRole::One,
-            variant: SparklineVariant::Line,
-            curve: ChartCurve::default(),
-            inset: true,
+    /// The web's `CHART_ROWS`.
+    pub(crate) fn rows(self) -> f32 {
+        match self {
+            Self::ExtraSmall => 2.,
+            Self::Small => 3.,
+            Self::Medium => 6.,
+            Self::Large => 10.,
+            Self::ExtraLarge => 14.,
         }
-    }
-
-    /// Drops the figure's own inset, for a host that already pads its content, such as a
-    /// KpiCard, a VizFrame or a dense DashboardGrid. The web's `--reddb-composition-inset: 0px`.
-    pub fn bare(mut self) -> Self {
-        self.inset = false;
-        self
-    }
-
-    /// Overrides the default height, one and a half control rows at the current Density.
-    pub fn height(mut self, height: Pixels) -> Self {
-        self.height = positive_height(height);
-        self
-    }
-
-    /// Applies a categorical series role.
-    pub fn series(mut self, series: SeriesRole) -> Self {
-        self.series = series;
-        self
-    }
-
-    /// Chooses line, area, or bar marks.
-    pub fn variant(mut self, variant: SparklineVariant) -> Self {
-        self.variant = variant;
-        self
-    }
-
-    /// Selects smooth or straight interpolation for lines and areas. Bars are unchanged.
-    pub fn curve(mut self, curve: ChartCurve) -> Self {
-        self.curve = curve;
-        self
-    }
-}
-
-impl RenderOnce for Sparkline {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        // The web's `ROWS`: one and a half of the Density's control height, rounded.
-        let height = self
-            .height
-            .unwrap_or_else(|| (a.spatial().control_height_md() * 1.5).round());
-        let readings = Range::from_values(self.values.iter().copied().flatten());
-        let trend = div()
-            .id(self.id)
-            .test_support()
-            .role(Role::Image)
-            .aria_label(self.label)
-            .aria_description(readings.map_or_else(|| "No samples".to_owned(), Range::summary))
-            .w_full()
-            .min_w_0()
-            .when(self.inset, |trend| trend.p(a.spatial().inset_sm()));
-        let Some(readings) = readings else {
-            return trend.child(empty(a).h(height));
-        };
-        let color = a.series_color(self.series).gpui();
-        let range = match self.variant {
-            SparklineVariant::Line => readings,
-            SparklineVariant::Area | SparklineVariant::Bar => readings.include_zero(),
-        };
-        let marks = match self.variant {
-            // The web's columns: 0.72 of a slot, inset 2px like the line.
-            SparklineVariant::Bar => Marks::Bars {
-                width: 0.72,
-                inset: true,
-                values: self
-                    .values
-                    .into_iter()
-                    .map(|value| value.map(|value| range.fraction(value)))
-                    .collect(),
-                baseline: range.fraction(0.),
-                color,
-            },
-            SparklineVariant::Line | SparklineVariant::Area => {
-                let last = self.values.len().saturating_sub(1);
-                let points = self
-                    .values
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, value)| {
-                        let x = if last == 0 {
-                            0.5
-                        } else {
-                            index as f32 / last as f32
-                        };
-                        value.map(|value| (x, range.fraction(value)))
-                    })
-                    .collect();
-                Marks::Traces {
-                    traces: vec![Trace { color, points, shape: None, dashed: false }],
-                    curve: self.curve,
-                    area_baseline: matches!(self.variant, SparklineVariant::Area)
-                        .then(|| range.fraction(0.)),
-                    area_opacity: 0.25,
-                }
-            }
-        };
-        trend.child(drawing(a, false, marks).h(height))
     }
 }
 
@@ -288,6 +159,13 @@ impl TimeSeriesDataset {
     }
 
     /// Each sample's timestamp and reading, in time order; `None` is a gap.
+    /// The samples inside a time range.
+    pub(super) fn within(&self, (from, to): (f64, f64)) -> Self {
+        let mut inside = self.clone();
+        Rc::make_mut(&mut inside.points).retain(|point| (from..=to).contains(&(point.timestamp as f64)));
+        inside
+    }
+
     pub(super) fn samples(&self) -> impl Iterator<Item = (i64, Option<f64>)> + '_ {
         self.points.iter().map(|point| (point.timestamp, point.value))
     }
@@ -346,39 +224,64 @@ fn natural_order(a: &str, b: &str) -> std::cmp::Ordering {
 /// Each dataset's paint: its explicit Series Role, otherwise the web's automatic chart
 /// palette by sorted name (`chartColor` over `automaticChartPalette`).
 pub(super) fn dataset_colors(a: &Appearance, datasets: &[TimeSeriesDataset]) -> Vec<gpui_kit::Hsla> {
+    dataset_paints(a, datasets).into_iter().map(|paint| paint.gpui()).collect()
+}
+
+/// As [`dataset_colors`], for the parts that take a DS color.
+pub(super) fn dataset_paints(a: &Appearance, datasets: &[TimeSeriesDataset]) -> Vec<Color> {
     let names: Vec<&str> = datasets.iter().map(|dataset| dataset.label.as_ref()).collect();
     let (positions, count) = automatic_chart_positions(&names);
     datasets
         .iter()
         .zip(positions)
         .map(|(dataset, position)| {
-            dataset
-                .series
-                .map_or_else(|| a.chart_color(position, count), |role| a.series_color(role))
-                .gpui()
+            dataset.series.map_or_else(|| a.chart_color(position, count), |role| a.series_color(role))
         })
         .collect()
 }
 
+/// Where the tooltip stands in the plot: at the pointer, or at the sample the keyboard chose.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct PlotHover {
+    at: Option<(f32, f32)>,
+    keyboard: bool,
+    /// The plot's size, for a chart whose cursor another one of its group moves.
+    size: (f32, f32),
+}
+
 type SelectTime = Rc<dyn Fn(i64, &mut Window, &mut App)>;
+type FormatValue = Rc<dyn Fn(f64) -> SharedString>;
 type HiddenChange = Rc<dyn Fn(Vec<SharedString>, &mut Window, &mut App)>;
 
-/// A TimeSeries' four sizes, each relative to Density (`time-series.spec.json`): `Xs` a
-/// compact tile with a three-row plot and a tighter legend and readout, `Sm` three rows,
-/// `Md` six and `Lg` ten.
+/// A TimeSeries' five sizes, each relative to Density (`time-series.spec.json`): `Xs` a
+/// compact tile with a two-row plot and a tighter readout, `Sm` three rows, `Md` six,
+/// `Lg` ten and `Xl` fourteen.
 pub type TimeSeriesSize = crate::specs::time_series::Size;
+
+/// The plot's rows of md controls: the web's `CHART_ROWS`.
+fn plot_rows(size: TimeSeriesSize) -> f32 {
+    match size {
+        TimeSeriesSize::Xs => 2.,
+        TimeSeriesSize::Sm => 3.,
+        TimeSeriesSize::Md => 6.,
+        TimeSeriesSize::Lg => 10.,
+        TimeSeriesSize::Xl => 14.,
+    }
+}
 
 impl From<ChartSize> for TimeSeriesSize {
     fn from(size: ChartSize) -> Self {
         match size {
+            ChartSize::ExtraSmall => Self::Xs,
             ChartSize::Small => Self::Sm,
             ChartSize::Medium => Self::Md,
             ChartSize::Large => Self::Lg,
+            ChartSize::ExtraLarge => Self::Xl,
         }
     }
 }
 
-/// The web TimeSeries' marks. Columns stay the web's own for now.
+/// The web TimeSeries' marks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TimeSeriesVariant {
     /// Each series' own range, drawn as a line.
@@ -388,6 +291,8 @@ pub enum TimeSeriesVariant {
     Area,
     /// Contributions stacked around zero, each band filled at 0.7 under its top edge.
     StackedArea,
+    /// Columns around each sample, stacked around zero.
+    Bar,
 }
 
 /// A native chart for one or more named numeric series over time.
@@ -399,11 +304,14 @@ pub struct TimeSeries {
     label: SharedString,
     datasets: Vec<TimeSeriesDataset>,
     size: Option<TimeSeriesSize>,
+    minimal: Option<bool>,
     height: Option<Pixels>,
     fill_height: bool,
     variant: TimeSeriesVariant,
     curve: ChartCurve,
+    format: Option<FormatValue>,
     format_time: Option<Rc<dyn Fn(i64) -> SharedString>>,
+    readout: ChartReadout,
     hidden: Option<Vec<SharedString>>,
     on_hidden_change: Option<HiddenChange>,
     store: Option<Entity<VizSyncStore>>,
@@ -426,14 +334,17 @@ impl TimeSeries {
             datasets: datasets.into_iter().collect(),
             monitor: None,
             size: None,
+            minimal: None,
             height: None,
             fill_height: false,
             variant: TimeSeriesVariant::Line,
             curve: ChartCurve::default(),
-            interactive: false,
+            interactive: true,
             on_select: None,
             store: None,
+            format: None,
             format_time: None,
+            readout: ChartReadout::default(),
             hidden: None,
             on_hidden_change: None,
         }
@@ -476,7 +387,7 @@ impl TimeSeries {
         self
     }
 
-    /// The datasets (by label) the plot and readout leave out. The legend restores them.
+    /// The datasets (by label) the plot and the readings leave out. The legend restores them.
     /// Omitted, the chart keeps its own.
     pub fn hidden_series(mut self, hidden: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
         self.hidden = Some(hidden.into_iter().map(Into::into).collect());
@@ -492,8 +403,8 @@ impl TimeSeries {
         self
     }
 
-    /// Keeps samples explorable even without a selection callback. Static by default.
-    /// A selection callback always enables exploration.
+    /// Reads each sample with the pointer and the keyboard; `true` by default. A selection
+    /// callback always enables it.
     pub fn interactive(mut self, enabled: bool) -> Self {
         self.interactive = enabled;
         self
@@ -513,25 +424,47 @@ impl TimeSeries {
         self
     }
 
-    /// Formats the time axis and the readout's sample. Omitted, the axis prints compact UTC
-    /// labels that follow the span (the web's `formatTimeTick`) and the readout the exact
-    /// UTC timestamp.
+    /// Drops the axes, the grid and their gutters, as the web's `presentation="minimal"`.
+    /// Omitted, `Xs` does without a height of its own, and the other sizes keep them.
+    pub fn minimal(mut self, minimal: bool) -> Self {
+        self.minimal = Some(minimal);
+        self
+    }
+
+    /// Where the readings go: a tooltip by default, or a line under the plot.
+    pub fn readout(mut self, readout: ChartReadout) -> Self {
+        self.readout = readout;
+        self
+    }
+
+    /// Formats the value axis and the readings. Omitted, at most two decimals.
+    pub fn format(mut self, format: impl Fn(f64) -> SharedString + 'static) -> Self {
+        self.format = Some(Rc::new(format));
+        self
+    }
+
+    /// Formats the time axis and the readings' sample. Omitted, the axis prints compact UTC
+    /// labels and the readings the exact UTC timestamp. The axis picks the times: round ones.
     pub fn format_time(mut self, format: impl Fn(i64) -> SharedString + 'static) -> Self {
         self.format_time = Some(Rc::new(format));
         self
     }
 
-    /// The readout's and the explorer's label for a sample.
+    fn read(&self) -> FormatValue {
+        self.format.clone().unwrap_or_else(|| Rc::new(|value| time_axes::chart_number(value).into()))
+    }
+
+    /// The readings' and the explorer's label for a sample.
     fn sample_label(&self, time: i64) -> SharedString {
         self.format_time.as_ref().map_or_else(|| time_axes::time_sample(time), |format| format(time))
     }
 
-    /// A monitor's time labels: the caller's, or UTC month, day and time.
+    /// A monitor's time labels: the caller's, or the UTC time as the web's `monitorTime`.
     fn monitor_time(&self, time: i64) -> SharedString {
         self.format_time.as_ref().map_or_else(
             || {
                 jiff::Timestamp::from_millisecond(time)
-                    .map(|stamp| stamp.strftime("%m-%d %H:%M").to_string())
+                    .map(|stamp| stamp.strftime("%H:%M:%S").to_string())
                     .unwrap_or_else(|_| time.to_string())
                     .into()
             },
@@ -547,11 +480,17 @@ impl TimeSeries {
         })
     }
 
+    fn hover_state(&self, window: &mut Window, cx: &mut App) -> Entity<PlotHover> {
+        window.use_keyed_state((self.id.clone(), "time-hover"), cx, |_, _| PlotHover::default())
+    }
+
+    /// The layer that inspects the samples. A monitor passes its own cursor, and draws its
+    /// own readings and rule.
     fn sample_cursor(
         &self,
         a: &Appearance,
-        start: i64,
-        end: i64,
+        start: f64,
+        end: f64,
         window: &mut Window,
         cx: &mut App,
         cursor_state: Option<Entity<(gpui_kit::FocusHandle, Option<i64>)>>,
@@ -567,7 +506,14 @@ impl TimeSeries {
             .collect();
         times.sort_unstable();
         times.dedup();
+        // No samples, or a zoom between two of them: there is nothing to inspect.
+        if times.is_empty() {
+            return None;
+        }
+        let monitored = cursor_state.is_some();
+        let hover = (!monitored).then(|| self.hover_state(window, cx));
         let state = cursor_state.unwrap_or_else(|| self.cursor_state(window, cx));
+        let read = self.read();
         let (focus, local) = state.read(cx).clone();
         let cursor = shared_cursor(self.store.as_ref(), local, cx);
         let index = cursor_index(&times, cursor);
@@ -576,14 +522,14 @@ impl TimeSeries {
             .store
             .as_ref()
             .and_then(|store| store.read(cx).snapshot().pinned_point.as_ref())
-            .filter(|p| p.x >= start as f64 && p.x <= end as f64);
+            .filter(|p| p.x >= start && p.x <= end);
         let mut reading = self.sample_label(current).to_string();
         for dataset in &self.datasets {
             let point = time_value_at(&dataset.points, current);
             reading.push_str(&format!(
                 ", {}: {}",
                 dataset.label,
-                point.map_or_else(|| "No sample".to_owned(), super::plot::number)
+                point.map_or_else(|| "No sample".into(), |value| read(value))
             ));
             if let Some(detail) = anchor.and_then(|pin| dataset.pin_detail(pin, current)) {
                 reading.push_str(", ");
@@ -595,7 +541,8 @@ impl TimeSeries {
 
         let times = Rc::new(times);
         let last_index = times.len() - 1;
-        let live = self.monitor.is_some() && self.store.is_none();
+        let follows = self.store.is_none();
+        let live = monitored && follows;
         let follow = state.clone();
         let leave = state.clone();
         let hover_times = times.clone();
@@ -641,8 +588,10 @@ impl TimeSeries {
         let keyboard = activate.clone();
         let pointer_focus = focus.clone();
         let ring = a.workspace_colors().focus.gpui();
-        let position = time_fraction(cursor.unwrap_or(current), start, end);
-        let crosshair = self.store.is_some() && cursor.is_some_and(|t| t >= start && t <= end);
+        // The columns' domain ends between two milliseconds.
+        let fraction = move |time: i64| if start == end { 0.5 } else { ((time as f64 - start) / (end - start)) as f32 };
+        let position = fraction(cursor.unwrap_or(current));
+        let crosshair = self.store.is_some() && cursor.is_some_and(|t| (start..=end).contains(&(t as f64)));
         let pinned = anchor.map(|p| p.x.round() as i64);
         let pointer_state = state.clone();
         let source = self.id.clone();
@@ -659,6 +608,27 @@ impl TimeSeries {
         let preview = *drag.read(cx);
         let cancel = drag.clone();
         let drag_escape = drag.clone();
+        let (hover_leave, hover_move, hover_key, hover_size) = (hover.clone(), hover.clone(), hover.clone(), hover);
+        let key_bounds = bounds.clone();
+        // The readings stand beside the pointer, wherever the plot is.
+        let point_at = {
+            let bounds = bounds.clone();
+            move |at: gpui_kit::Point<Pixels>, cx: &mut App| {
+                let Some(hover) = &hover_move else { return };
+                let plot = bounds.get();
+                let at = at - plot.origin;
+                let at = Some((at.x.as_f32(), at.y.as_f32()));
+                let size = (plot.size.width.as_f32(), plot.size.height.as_f32());
+                hover.update(cx, |hover, _| *hover = PlotHover { at, keyboard: false, size });
+            }
+        };
+        let point_linked = point_at.clone();
+        let leave_plot = move |cx: &mut App| {
+            if let Some(hover) = &hover_leave {
+                hover.update(cx, |hover, _| hover.at = None);
+            }
+        };
+        let leave_linked = leave_plot.clone();
         Some((
             div()
                 .absolute()
@@ -666,7 +636,24 @@ impl TimeSeries {
                 .left_0()
                 .size_full()
                 .when(select.is_some() || link.is_some(), |el| el.cursor_pointer())
-                .child(canvas(move |rect, _, _| measure.set(rect), |_, (), _, _| {}).size_full())
+                .child(
+                    canvas(
+                        move |rect, _, cx| {
+                            measure.set(rect);
+                            let size = (rect.size.width.as_f32(), rect.size.height.as_f32());
+                            if let Some(hover) = hover_size.filter(|hover| hover.read(cx).size != size) {
+                                cx.defer(move |cx| {
+                                    hover.update(cx, |hover, cx| {
+                                        hover.size = size;
+                                        cx.notify();
+                                    })
+                                });
+                            }
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .size_full(),
+                )
                 .when_some(preview, |el, (start, current)| {
                     el.child(
                         div()
@@ -683,14 +670,14 @@ impl TimeSeries {
                         div()
                             .absolute()
                             .top_0()
-                            .left(relative(time_fraction(t, start, end)))
+                            .left(relative(fraction(t)))
                             .h_full()
                             .w(px(1.))
                             .bg(a.palette().muted.gpui()),
                     )
                 })
                 .when(
-                    crosshair || (live && local.is_some()) || (link.is_none() && focus.is_focused(window)),
+                    monitored && (crosshair || (live && local.is_some()) || (link.is_none() && focus.is_focused(window))),
                     |el| {
                         el.child(
                             div()
@@ -707,14 +694,21 @@ impl TimeSeries {
                 .test_support()
                 .track_focus(&focus)
                 .focus_visible(move |style| style.border_1().border_color(ring))
-                .when(live, |el| el
+                .when(follows, |el| el
                     .on_hover(move |over, window, cx| {
                         if !*over {
-                            leave.update(cx, |state, _| state.1 = None);
+                            if live {
+                                leave.update(cx, |state, _| state.1 = None);
+                            }
+                            leave_plot(cx);
                             window.refresh();
                         }
                     })
                     .on_mouse_move(move |event, window, cx| {
+                        if !live {
+                            point_at(event.position, cx);
+                            window.refresh();
+                        }
                         if let Some(x) = plot_timestamp(hover_bounds.get(), event.position.x, start, end) {
                             let t = hover_times[nearest_timestamp(&hover_times, x.round() as i64)];
                             if follow.read(cx).1 != Some(t) {
@@ -735,6 +729,7 @@ impl TimeSeries {
                     let release = drag.clone();
                     el.on_hover(move |over, _, cx| {
                         if !*over {
+                            leave_linked(cx);
                             send_hover(&leave_store, &leave_source, None, cx);
                         }
                     })
@@ -745,6 +740,7 @@ impl TimeSeries {
                             window.refresh();
                             return;
                         }
+                        point_linked(event.position, cx);
                         if let Some(x) =
                             plot_timestamp(hover_bounds.get(), event.position.x, start, end)
                         {
@@ -817,8 +813,11 @@ impl TimeSeries {
                     let index = cursor_index(&keys, cursor);
                     let last = keys.len() - 1;
                     let next = match event.keystroke.key.as_str() {
-                        "escape" if live => {
+                        "escape" if live || follows && state.read(cx).1.is_some() => {
                             state.update(cx, |state, _| state.1 = None);
+                            if let Some(hover) = &hover_key {
+                                hover.update(cx, |hover, _| hover.at = None);
+                            }
                             window.refresh();
                             cx.stop_propagation();
                             return;
@@ -845,6 +844,12 @@ impl TimeSeries {
                         }
                         _ => return,
                     };
+                    if let Some(hover) = &hover_key {
+                        let plot = key_bounds.get().size;
+                        let size = (plot.width.as_f32(), plot.height.as_f32());
+                        let at = Some((fraction(keys[next]) * size.0, 0.));
+                        hover.update(cx, |hover, _| *hover = PlotHover { at, keyboard: true, size });
+                    }
                     if let Some(store) = &key_link {
                         send_hover(store, &key_source, Some(keys[next]), cx);
                     } else {
@@ -881,18 +886,14 @@ impl RenderOnce for TimeSeries {
         let a = &self.appearance;
         let size = self.size.unwrap_or(TimeSeriesSize::Md);
         let slots = crate::specs::time_series::resolve(crate::specs::time_series::Props { size });
-        // The web's `CHART_ROWS`; `xs` keeps `sm`'s three, and an unsized chart six.
-        let rows = match size {
-            TimeSeriesSize::Xs | TimeSeriesSize::Sm => 3.,
-            TimeSeriesSize::Md => 6.,
-            TimeSeriesSize::Lg => 10.,
-        };
-        let height = self.height.unwrap_or_else(|| a.spatial().control_height_md() * rows);
+        // An unsized chart keeps six rows.
+        let height = self.height.unwrap_or_else(|| a.spatial().control_height_md() * plot_rows(size));
         let local = window.use_keyed_state((self.id.clone(), "time-series-hidden"), cx, |_, _| {
             Vec::<SharedString>::new()
         });
         let hidden = self.hidden.clone().unwrap_or_else(|| local.read(cx).clone());
-        let colors = dataset_colors(a, &self.datasets);
+        let paints = dataset_paints(a, &self.datasets);
+        let colors: Vec<_> = paints.iter().map(|paint| paint.gpui()).collect();
         let visible: Vec<usize> = (0..self.datasets.len())
             .filter(|&index| !hidden.contains(&self.datasets[index].label))
             .collect();
@@ -909,11 +910,13 @@ impl RenderOnce for TimeSeries {
                 .iter()
                 .flat_map(|dataset| dataset.points.iter().filter_map(|point| point.value)),
         );
+        let columns = self.variant == TimeSeriesVariant::Bar;
         let domain = viewport
-            .map(|(from, to)| (from.floor() as i64, to.ceil() as i64))
+            .map(|(from, to)| (from.floor(), to.ceil()))
+            .or_else(|| time_axes::column_domain(&samples).filter(|_| columns))
             .unwrap_or_else(|| time_axes::time_domain(&samples));
-        let stacked = self.variant == TimeSeriesVariant::StackedArea;
-        // `barDomain` for stacked areas: each sample's positive and negative sums, from zero.
+        let stacked = columns || self.variant == TimeSeriesVariant::StackedArea;
+        // `barDomain` for columns and stacked areas: each sample's positive and negative sums, from zero.
         let extremes = if stacked {
             let (low, high) = samples.iter().fold((0f64, 0f64), |(low, high), &time| {
                 let (mut below, mut above) = (0., 0.);
@@ -929,10 +932,14 @@ impl RenderOnce for TimeSeries {
             })
             .map(|range| (range.min, range.max))
         };
-        let value_labels: Vec<SharedString> = extremes
-            .map(|(low, high)| vec![time_axes::chart_number(low).into(), time_axes::chart_number(high).into()])
-            .unwrap_or_default();
-        let values = extremes.map_or((0., 1.), |(low, high)| time_axes::nice(low, high));
+        let read = self.read();
+        let values = value_scale(extremes, Some(&*read));
+        let minimal = self.minimal.unwrap_or(size == TimeSeriesSize::Xs && self.height.is_none() && !self.fill_height);
+        let room = super::room::offered();
+        // The value labels widen the start gutter only, so the plot's height is known before them.
+        let upright = time_axes::gutters(&samples, domain, &[], self.format_time.as_deref(), a.spatial().inset_sm().as_f32());
+        let value_labels: Vec<SharedString> =
+            time_axes::value_ticks(values, height.as_f32() - upright.top - upright.bottom, &*read).into_iter().map(|tick| read(tick)).collect();
         let gutters = time_axes::gutters(
             &samples,
             domain,
@@ -940,6 +947,12 @@ impl RenderOnce for TimeSeries {
             self.format_time.as_deref(),
             a.spatial().inset_sm().as_f32(),
         );
+        let gutters = if minimal {
+            let inset = a.spatial().inset_sm().as_f32();
+            time_axes::Gutters { top: inset, right: inset, bottom: 0., left: 0. }
+        } else {
+            gutters
+        };
         // Stacked bands keep only the samples every shown series has (`timeSeriesAreas`).
         let complete: Vec<i64> = samples
             .iter()
@@ -948,7 +961,10 @@ impl RenderOnce for TimeSeries {
             .collect();
         let mut positive = std::collections::HashMap::<i64, f64>::new();
         let mut negative = std::collections::HashMap::<i64, f64>::new();
-        let bands = visible
+        // A hidden series keeps its place in a stack of columns (`timeSeriesBars`), and a
+        // missing sample leaves the others where they are.
+        let drawn: Vec<usize> = if columns { (0..self.datasets.len()).collect() } else { visible.clone() };
+        let bands = drawn
             .iter()
             .map(|&index| {
                 let dataset = &self.datasets[index];
@@ -956,7 +972,7 @@ impl RenderOnce for TimeSeries {
                     samples
                         .iter()
                         .map(|&time| {
-                            let value = time_value_at(&dataset.points, time).filter(|_| complete.contains(&time))?;
+                            let value = time_value_at(&dataset.points, time).filter(|_| columns || complete.contains(&time))?;
                             let sums = if value < 0. { &mut negative } else { &mut positive };
                             let low = *sums.get(&time).unwrap_or(&0.);
                             sums.insert(time, low + value);
@@ -972,26 +988,71 @@ impl RenderOnce for TimeSeries {
                 };
                 time_axes::Band { color: colors[index], points, dashed: dataset.dashed, shape: dataset.shape }
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let bands = bands.into_iter().zip(&drawn).filter(|(_, index)| visible.contains(index)).map(|(band, _)| band).collect();
         let fill = match self.variant {
-            TimeSeriesVariant::Line => None,
+            TimeSeriesVariant::Line | TimeSeriesVariant::Bar => None,
             TimeSeriesVariant::Area => Some(0.3),
             TimeSeriesVariant::StackedArea => Some(0.7),
         };
         let interaction = self.sample_cursor(a, domain.0, domain.1, window, cx, None).map(|(overlay, _)| overlay);
-        let cursor = if interaction.is_some() {
+        let explores = interaction.is_some();
+        let cursor = if explores {
             let local = self.cursor_state(window, cx).read(cx).1;
             shared_cursor(self.store.as_ref(), local, cx)
         } else {
             None
         };
         let sample = (!samples.is_empty()).then(|| samples[cursor_index(&samples, cursor)]);
+        let pin = self
+            .store
+            .as_ref()
+            .and_then(|store| store.read(cx).snapshot().pinned_point.clone())
+            .filter(|pin| (domain.0..=domain.1).contains(&pin.x));
+        // The tooltip follows the pointer. Without one it stands at the sample the keyboard
+        // chose, or at the one another chart of the group is showing.
+        let tooltip = explores.then(|| {
+            let focused = self.cursor_state(window, cx).read(cx).0.is_focused(window);
+            let hover = *self.hover_state(window, cx).read(cx);
+            let shared = self.store.is_some() && hover.size.0 > 0.;
+            let at = hover.at.filter(|_| !hover.keyboard || focused).or_else(|| {
+                let time = cursor.filter(|time| shared && (domain.0..=domain.1).contains(&(*time as f64)))?;
+                Some((((time as f64 - domain.0) / (domain.1 - domain.0)) as f32 * hover.size.0, 0.))
+            })?;
+            let sample = sample.filter(|_| !visible.is_empty())?;
+            let rows = visible.iter().map(|&index| {
+                let dataset = &self.datasets[index];
+                let value = time_value_at(&dataset.points, sample).map_or_else(|| "No sample".into(), |value| read(value));
+                let row = VizTooltipRow::new(dataset.label.clone(), value).swatch(paints[index]);
+                match pin.as_ref().and_then(|pin| dataset.pin_detail(pin, sample)) {
+                    Some(detail) => row.detail(detail),
+                    None => row,
+                }
+            });
+            let alone = self.datasets.len() == 1 && pin.is_none();
+            let tooltip = VizTooltip::new(a, (self.id.clone(), "tooltip"))
+                .sample(self.sample_label(sample), rows.collect(), alone)
+                .anchor(
+                    f64::from(at.0 + gutters.left),
+                    f64::from(at.1 + gutters.top),
+                    f64::from(hover.size.0 + gutters.left + gutters.right),
+                    f64::from(hover.size.1 + gutters.top + gutters.bottom),
+                );
+            Some(match &pin {
+                Some(pin) => tooltip.subtitle(format!("Compare vs {}", pin.label)),
+                None => tooltip,
+            })
+        });
+        let tooltip = tooltip.flatten();
+        let inspecting = tooltip.is_some();
+        // An overlay readout holds the same values in the plot's corner.
+        let tooltip = tooltip.filter(|_| self.readout != ChartReadout::Overlay);
 
         let explorer = div()
             .relative()
             .w_full()
             .flex_none()
-            .map(|explorer| if self.fill_height { explorer.flex_1().min_h(height) } else { explorer.h(height) })
+            .map(|explorer| if self.fill_height || room.is_some() { explorer.flex_1().min_h(height) } else { explorer.h(height) })
             .child(
                 time_axes::explorer(
                     a,
@@ -1001,9 +1062,13 @@ impl RenderOnce for TimeSeries {
                         domain,
                         values,
                         gutters,
+                        axes: !minimal,
                         fill,
+                        columns,
                         curve: self.curve,
                         format_time: self.format_time.clone(),
+                        read: read.clone(),
+                        cursor,
                     },
                 )
                 .size_full(),
@@ -1016,7 +1081,21 @@ impl RenderOnce for TimeSeries {
                     .right(px(gutters.right))
                     .bottom(px(gutters.bottom))
                     .child(overlay)
-            }));
+            }))
+            .when(visible.is_empty() && !self.datasets.is_empty(), |explorer| {
+                explorer.child(
+                    a.text(TextRole::Caption)
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p(a.spatial().inset_sm())
+                        .text_color(a.palette().muted.gpui())
+                        .child("All series hidden. Use the legend to restore them."),
+                )
+            })
+            .children(tooltip);
 
         let toggle: Rc<dyn Fn(&SharedString, &mut Window, &mut App)> = {
             let controlled = self.hidden.is_some();
@@ -1078,7 +1157,8 @@ impl RenderOnce for TimeSeries {
             }));
 
         let reading_value = |text: SharedString| slots.reading_value.apply_text(div(), a).child(text);
-        let readout = slots
+        let overlay = self.readout == ChartReadout::Overlay;
+        let readout = (self.readout == ChartReadout::Inline || overlay && inspecting).then(|| slots
             .readout
             .apply(div(), a)
             // The web's tighter row gap when the readings wrap.
@@ -1088,16 +1168,14 @@ impl RenderOnce for TimeSeries {
                 let dataset = &self.datasets[index];
                 let value = sample
                     .and_then(|time| time_value_at(&dataset.points, time))
-                    .map_or_else(|| "No sample".into(), |value| SharedString::from(time_axes::chart_number(value)));
+                    .map_or_else(|| "No sample".into(), |value| read(value));
                 // `{label} <strong>{value}</strong>`: a space's width apart.
                 div()
                     .flex()
                     .child(SharedString::from(format!("{}\u{a0}", dataset.label)))
                     .child(reading_value(value))
             }))
-            .when(visible.is_empty(), |readout| {
-                readout.child(div().child("All series hidden. Use the legend to restore them."))
-            });
+            .when(overlay, |readout| super::chart_actions::over_plot(a, readout)));
 
         slots
             .root
@@ -1107,11 +1185,14 @@ impl RenderOnce for TimeSeries {
             .role(Role::Group)
             .aria_label(self.label.clone())
             .aria_description(readings.map_or_else(|| "No samples".to_owned(), Range::summary))
-            .p(a.spatial().inset_sm())
+            .p(super::room::inset(a))
             .when(self.fill_height, |chart| chart.h_full().flex_1())
-            .child(explorer)
-            .child(legend)
-            .child(readout)
+            .when_some(room, |chart, room| chart.flex_1().min_h(room))
+            .map(|chart| if overlay {
+                chart.child(explorer.children(readout)).child(legend)
+            } else {
+                chart.child(explorer).child(legend).children(readout)
+            })
     }
 }
 
@@ -1135,18 +1216,18 @@ fn send_hover(store: &Entity<VizSyncStore>, id: &ElementId, stamp: Option<i64>, 
     });
 }
 
-fn plot_timestamp(rect: Bounds<Pixels>, x: Pixels, start: i64, end: i64) -> Option<f64> {
+fn plot_timestamp(rect: Bounds<Pixels>, x: Pixels, start: f64, end: f64) -> Option<f64> {
     if rect.size.width <= px(0.) {
         return None;
     }
     let padding = px(2.).min(rect.size.width / 2.).min(rect.size.height / 2.);
     let plot = rect.inset(padding);
     let fraction = ((x - plot.left()) / plot.size.width.max(px(1.))).clamp(0., 1.);
-    Some(start as f64 + f64::from(fraction) * (end as f64 - start as f64))
+    Some(start + f64::from(fraction) * (end - start))
 }
 
 fn cursor_index(times: &[i64], cursor: Option<i64>) -> usize {
-    cursor.map_or(times.len() - 1, |stamp| nearest_timestamp(times, stamp))
+    cursor.map_or(times.len().saturating_sub(1), |stamp| nearest_timestamp(times, stamp))
 }
 
 // Search the actual sampled timestamps rather than evenly spaced slots.
@@ -1172,275 +1253,6 @@ fn time_fraction(timestamp: i64, start: i64, end: i64) -> f32 {
     (offset as f64 / span as f64) as f32
 }
 
-/// A labeled comparison category in a BarChart.
-pub struct BarCategory {
-    label: SharedString,
-    value: Option<f64>,
-}
-
-impl BarCategory {
-    /// Creates a category. Missing readings reserve a slot with no bar.
-    pub fn new(label: impl Into<SharedString>, value: impl Into<Option<f64>>) -> Self {
-        Self {
-            label: label.into(),
-            value: finite(value.into()),
-        }
-    }
-}
-
-/// A single-series comparison chart with a zero baseline and signed values.
-#[derive(IntoElement)]
-pub struct BarChart {
-    appearance: Appearance,
-    id: ElementId,
-    label: SharedString,
-    categories: Vec<BarCategory>,
-    horizontal: bool,
-    contiguous: bool,
-    size: ChartSize,
-    height: Option<Pixels>,
-    fill_height: bool,
-    series: SeriesRole,
-}
-
-impl BarChart {
-    /// Creates a vertical bar chart in the caller's category order.
-    pub fn new(
-        appearance: &Appearance,
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        categories: impl IntoIterator<Item = BarCategory>,
-    ) -> Self {
-        Self {
-            appearance: appearance.clone(),
-            id: id.into(),
-            label: label.into(),
-            categories: categories.into_iter().collect(),
-            horizontal: false,
-            contiguous: false,
-            size: ChartSize::Medium,
-            height: None,
-            fill_height: false,
-            series: SeriesRole::One,
-        }
-    }
-
-    /// Sets the plot height scale relative to the current Density.
-    pub fn size(mut self, size: ChartSize) -> Self {
-        self.size = size;
-        self
-    }
-
-    /// Overrides the Density-based plot height, or its minimum when filling the parent.
-    pub fn height(mut self, height: Pixels) -> Self {
-        self.height = positive_height(height);
-        self
-    }
-
-    /// Fills a bounded parent vertically, keeping the nominal plot height as a minimum.
-    pub fn fill_height(mut self) -> Self {
-        self.fill_height = true;
-        self
-    }
-
-    /// Applies a categorical series role.
-    pub fn series(mut self, role: SeriesRole) -> Self {
-        self.series = role;
-        self
-    }
-}
-
-impl BarChart {
-    /// Render labeled horizontal comparisons with a shared zero baseline.
-    /// Each row has a distinct categorical role and an always-visible reading.
-    pub fn horizontal(mut self) -> Self {
-        self.horizontal = true;
-        self
-    }
-}
-
-fn horizontal_bars(
-    a: &Appearance,
-    categories: Vec<BarCategory>,
-    range: Range,
-    height: Pixels,
-    fill: bool,
-) -> Div {
-    let gap = a.small_gap();
-    let row_height = a.spatial().control_height_md();
-    let zero = range.fraction(0.);
-    let hover = a.palette().hover.gpui();
-    let count = categories.len();
-    let plot = div()
-        .flex()
-        .flex_col()
-        .gap(gap)
-        .justify_center()
-        .children(categories.into_iter().enumerate().map(|(index, category)| {
-            let value = category.value.map_or_else(|| "—".into(), super::plot::number);
-            let end = category.value.map_or(zero, |v| range.fraction(v));
-            let series = SeriesRole::CATEGORICAL;
-            let color = a.series_color(series[index % series.len()]).gpui();
-            div()
-                .id(("category", index))
-                .test_support()
-                .role(Role::Group)
-                .aria_label(format!("{}, {value}", category.label))
-                .flex()
-                .items_center()
-                .h(row_height)
-                .gap(gap)
-                .px(gap)
-                .rounded(a.radius())
-                .hover(move |style| style.bg(hover))
-                .child(
-                    a.text(TextRole::Caption)
-                        .w(relative(0.16))
-                        .truncate()
-                        .child(category.label),
-                )
-                .child(
-                    div().flex_1().min_w_0().relative().h(row_height - gap)
-                        .bg(a.palette().sunken.gpui())
-                        .child(div().absolute().h_full()
-                            .left(relative(zero.min(end)))
-                            .w(relative((end - zero).abs()))
-                            .bg(color)),
-                )
-                .child(
-                    a.text(TextRole::Body)
-                        .w(relative(0.18))
-                        .text_right()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(value),
-                )
-        }));
-    plot_height(plot, height.max((row_height + gap) * count as f32), fill)
-}
-
-impl RenderOnce for BarChart {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = &self.appearance;
-        let height = self.height.unwrap_or_else(|| self.size.height(a));
-        let readings =
-            Range::from_values(self.categories.iter().filter_map(|category| category.value));
-        let title = plot_title(a, self.label.clone());
-        let chart = figure(a, self.id, self.label, readings, self.fill_height).child(title);
-        if self.horizontal && let Some(range) = readings {
-            return chart.child(horizontal_bars(
-                a, self.categories, range.include_zero(), height, self.fill_height,
-            ));
-        }
-        let labels = div()
-            .flex()
-            .children(self.categories.iter().enumerate().map(|(index, category)| {
-                let value = category
-                    .value
-                    .map_or_else(|| "No sample".to_owned(), super::plot::number);
-                div()
-                    .id(("category", index))
-                    .test_support()
-                    .role(Role::Group)
-                    .aria_label(format!("{}, {value}", category.label))
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        a.text(TextRole::Caption)
-                            .text_color(a.palette().muted.gpui())
-                            .text_center()
-                            .truncate()
-                            .child(category.label.clone()),
-                    )
-            }));
-        let Some(readings) = readings else {
-            // A known category with no reading is distinct from an empty chart.
-            return chart
-                .child(plot_height(empty(a), height, self.fill_height))
-                .when(!self.categories.is_empty(), |chart| chart.child(labels));
-        };
-        let range = readings.include_zero();
-        let marks = Marks::Bars {
-            width: if self.contiguous { 1. } else { 0.65 },
-            inset: false,
-            values: self
-                .categories
-                .iter()
-                .map(|category| category.value.map(|value| range.fraction(value)))
-                .collect(),
-            baseline: range.fraction(0.),
-            color: a.series_color(self.series).gpui(),
-        };
-        chart.child(plot_with_axes(
-            a,
-            height,
-            self.fill_height,
-            range,
-            marks,
-            labels,
-            None,
-        ))
-    }
-}
-
-fn plot_height<E: Styled>(plot: E, height: Pixels, fill: bool) -> E {
-    if fill {
-        plot.flex_1().min_h(height)
-    } else {
-        plot.h(height)
-    }
-}
-
-fn plot_with_axes(
-    a: &Appearance,
-    height: Pixels,
-    fill: bool,
-    range: Range,
-    marks: Marks,
-    labels: Div,
-    interaction: Option<AnyElement>,
-) -> Div {
-    let gap = a.small_gap();
-    let caption_height = a.text_line_height(TextRole::Caption);
-    div()
-        .flex()
-        .gap(gap)
-        .when(fill, |plot| {
-            plot.flex_1().min_h(height + caption_height + gap)
-        })
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap(gap)
-                .child(plot_height(axis(a, range), height, fill))
-                .child(div().h(caption_height).flex_none()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(gap)
-                .child(plot_height(
-                    div()
-                        .relative()
-                        .w_full()
-                        .child(drawing(a, true, marks).h_full())
-                        .children(interaction),
-                    height,
-                    fill,
-                ))
-                .child(
-                    labels
-                        .h(caption_height)
-                        .line_height(caption_height)
-                        .flex_none(),
-                ),
-        )
-}
-
 fn figure(
     a: &Appearance,
     id: ElementId,
@@ -1462,122 +1274,12 @@ fn figure(
         .when(fill, |chart| chart.h_full().flex_1())
 }
 
-fn plot_title(a: &Appearance, label: SharedString) -> Div {
-    a.text(TextRole::Heading)
-        .font_weight(FontWeight::MEDIUM)
-        .child(label)
-}
-
 fn finite(value: Option<f64>) -> Option<f64> {
     value.filter(|value| value.is_finite())
 }
 
 fn positive_height(height: Pixels) -> Option<Pixels> {
     (height.as_f32().is_finite() && height.as_f32() > 0.).then_some(height)
-}
-
-/// Distribution of finite readings across equal-width intervals. The maximum belongs to the last bin.
-#[derive(IntoElement)]
-pub struct Histogram {
-    a: Appearance,
-    id: ElementId,
-    label: SharedString,
-    values: Vec<f64>,
-    bins: u16,
-    size: ChartSize,
-    series: SeriesRole,
-}
-impl Histogram {
-    pub fn new(
-        a: &Appearance,
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        values: impl IntoIterator<Item = f64>,
-    ) -> Self {
-        Self {
-            a: a.clone(),
-            id: id.into(),
-            label: label.into(),
-            values: values.into_iter().filter(|v| v.is_finite()).collect(),
-            bins: 10,
-            size: ChartSize::Medium,
-            series: SeriesRole::One,
-        }
-    }
-    pub fn bins(mut self, bins: u16) -> Self {
-        self.bins = bins.max(1);
-        self
-    }
-    pub fn size(mut self, size: ChartSize) -> Self {
-        self.size = size;
-        self
-    }
-    pub fn series(mut self, series: SeriesRole) -> Self {
-        self.series = series;
-        self
-    }
-}
-fn histogram_categories(values: &[f64], bins: u16) -> Vec<BarCategory> {
-    let Some((&first, rest)) = values.split_first() else {
-        return Vec::new();
-    };
-    let (lo, hi) = rest
-        .iter()
-        .fold((first, first), |(lo, hi), &x| (lo.min(x), hi.max(x)));
-    if hi == lo {
-        return vec![BarCategory::new(lo.to_string(), values.len() as f64)];
-    }
-    let n = usize::from(bins.max(1));
-    let mut counts = vec![0usize; n];
-    let span = hi - lo;
-    for &x in values {
-        let t = if span.is_finite() {
-            (x - lo) / span
-        } else {
-            (x * 0.5 - lo * 0.5) / (hi * 0.5 - lo * 0.5)
-        };
-        counts[((t * n as f64) as usize).min(n - 1)] += 1;
-    }
-    let edge = |i: usize| {
-        let t = i as f64 / n as f64;
-        if i == n {
-            hi
-        } else if span.is_finite() {
-            lo + span * t
-        } else {
-            lo * (1. - t) + hi * t
-        }
-    };
-    counts
-        .into_iter()
-        .enumerate()
-        .map(|(i, count)| {
-            let (start, end) = (edge(i), edge(i + 1));
-            let precision = (1. - (end - start).abs().log10().floor()).clamp(0., 15.) as usize;
-            let display = |x: f64| {
-                if x != 0. && x.abs() < 1e-14 {
-                    format!("{x:e}")
-                } else {
-                    format!("{x:.precision$}")
-                }
-            };
-            BarCategory::new(format!("{}–{}", display(start), display(end)), count as f64)
-        })
-        .collect()
-}
-impl RenderOnce for Histogram {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let mut chart = BarChart::new(
-            &self.a,
-            self.id,
-            self.label,
-            histogram_categories(&self.values, self.bins),
-        )
-        .size(self.size)
-        .series(self.series);
-        chart.contiguous = true;
-        chart
-    }
 }
 
 #[cfg(test)]
@@ -1644,24 +1346,6 @@ mod tests {
 }
 
 #[cfg(test)]
-mod histogram_tests {
-    use super::*;
-    #[test]
-    fn bins_keep_the_upper_edge_single_values_and_extreme_ranges() {
-        let counts = |v: &[f64], n| {
-            histogram_categories(v, n)
-                .into_iter()
-                .map(|c| c.value.unwrap() as usize)
-                .collect::<Vec<_>>()
-        };
-        assert!(counts(&[], 10).is_empty());
-        assert_eq!(counts(&[3., 3.], 10), vec![2]);
-        assert_eq!(counts(&[0., 1., 2., 3., 4.], 2), vec![2, 3]);
-        assert_eq!(counts(&[-f64::MAX, 0., f64::MAX], 2), vec![1, 2]);
-    }
-}
-
-#[cfg(test)]
 mod sparkline_tests {
     use super::*;
     use crate::Scheme;
@@ -1678,11 +1362,13 @@ mod sparkline_tests {
                 .w(px(240.))
                 .child(Sparkline::new(a, "figure", "Figure", [1., 3., 2.]))
                 .child(Sparkline::new(a, "bare", "Bare", [1., 3., 2.]).bare())
+                .child(Sparkline::new(a, "cell", "Cell", [1., 3., 2.]).bare().size(SparklineSize::Xs))
         }
     }
 
     /// The web's figure: one and a half control rows of drawing inside `inset_sm`,
-    /// which a host that already pads its content drops with `bare`.
+    /// which a host that already pads its content drops with `bare`. The Spec's `xs`
+    /// draws one row.
     #[test]
     fn a_sparkline_is_inset_like_the_webs_figure_unless_bare() {
         let mut app = HeadlessAppContext::with_asset_source(
@@ -1706,6 +1392,7 @@ mod sparkline_tests {
             let figure = window.find_by_label("Figure").bounds();
             assert_eq!(figure.size.height, rows + inset * 2.);
             assert_eq!(window.find_by_label("Bare").bounds().size.height, rows);
+            assert_eq!(window.find_by_label("Cell").bounds().size.height, a.spatial().control_height_md().round());
         })
         .unwrap();
     }
